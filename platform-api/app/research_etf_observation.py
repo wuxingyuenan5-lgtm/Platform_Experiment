@@ -711,6 +711,38 @@ def read_observation():
     }
 
 
+def read_flow_observation():
+    """Return only the reference fields consumed by the capital overview chart.
+
+    The full observation also carries minute/live snapshots and support-study
+    payloads.  Those remain available from the legacy endpoint; this projection
+    keeps the daily broad-flow chart's data contract while avoiding that transfer.
+    """
+    payload = read_observation()
+    reference = payload.get("reference", {})
+    broad = reference.get("broadData")
+    if isinstance(broad, dict):
+        broad = {
+            key: broad[key]
+            for key in ("dates", "cats", "series", "coverage")
+            if key in broad
+        }
+    innovation = reference.get("broadInnovationRatio")
+    if isinstance(innovation, dict) and isinstance(innovation.get("rows"), list):
+        innovation = {**innovation, "rows": innovation["rows"][-1:]}
+    return {
+        "reference": {
+            "broadData": broad,
+            "indexPrices": reference.get("indexPrices"),
+            "nativeCoverage": reference.get("nativeCoverage"),
+            "broadInnovationRatio": innovation,
+        },
+        "summary": payload.get("summary"),
+        "live": {},
+        "sources": {"reference": payload.get("sources", {}).get("reference", {})},
+    }
+
+
 async def run_periodic():
     while True:
         try:

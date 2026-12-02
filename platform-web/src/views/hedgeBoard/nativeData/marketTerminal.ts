@@ -45,6 +45,7 @@ export interface TerminalTableColumn {
 
 export interface TerminalTableRow {
   observationDate?: string;
+  frequency?: string;
   asOf?: string;
   source?: string;
   sourceUrl?: string;

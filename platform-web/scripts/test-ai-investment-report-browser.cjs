@@ -66,11 +66,12 @@ async function main() {
   });
   try {
     await page.goto(origin + '/#/hedge-board/us?view=ai');
-    const entry = page.getByRole('button', { name: '兴证AI投资专题 · 本次新增', exact: true });
+    const entry = page.getByRole('button', { name: '历史资料', exact: true });
     await expect(entry).toBeVisible({ timeout: 90000 });
     await entry.click();
-    await expect(page.getByRole('heading', { name: '从资本开支，追踪景气兑现' })).toBeVisible();
-    const nav = page.getByRole('navigation', { name: '新增专题分类' });
+    await page.locator('details.ai-archive > summary').click();
+    await expect(page.getByRole('heading', { name: '策略研究笔记 · AI投资篇' })).toBeVisible();
+    const nav = page.getByRole('navigation', { name: '研报专题分类' });
     const groups = [
       '资本开支与高频验证',
       '历史周期与盈利',
@@ -149,7 +150,7 @@ async function main() {
     }
     await page.screenshot({ path: path.join(output, 'mobile.png') });
     await page.setViewportSize({ width: 1440, height: 1050 });
-    await page.getByRole('button', { name: '产业总览', exact: true }).click();
+    await page.getByRole('button', { name: '产业链公司', exact: true }).click();
     await expect(page.getByRole('heading', { name: '产业链财务比较', exact: true })).toBeVisible();
     await expect(page.locator('.investment-report')).toHaveCount(0);
     unavailable = true;
@@ -157,7 +158,7 @@ async function main() {
     await expect(entry).toBeVisible({ timeout: 60000 });
     await entry.click();
     await expect(page.locator('.investment-report')).toBeVisible();
-    await expect(page.getByRole('heading', { name: '从资本开支，追踪景气兑现' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '策略研究笔记 · AI投资篇' })).toBeVisible();
     assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
     console.log(

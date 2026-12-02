@@ -21,13 +21,6 @@
         note="M1自2025年起存在统计口径调整；月度日期为所属月份，不是公告日。"
       />
       <p class="source">{{ macroSource(['cn_m2_yoy', 'cn_tsf_stock_yoy', 'cn_m1_yoy']) }}</p>
-      <FinancingChart
-        title="M2与社融存量增速差"
-        :rows="data.moneyCreditGap"
-        :lines="[line('value', 'M2同比−社融存量同比', '百分点', '#2563eb', true)]"
-        allow-table
-        note="同月M2同比减社融存量同比，社融包含政府债券。"
-      />
     </template>
   </section>
 </template>
@@ -63,14 +56,12 @@
   onMounted(load);
   onBeforeUnmount(() => controller?.abort());
 
-  const line = (
-    key: string,
-    name: string,
-    unit: string,
-    color: string,
-    bar = false,
-    right = false,
-  ): FinanceLine => ({ key, name, unit, color, bar, right });
+  const line = (key: string, name: string, unit: string, color: string): FinanceLine => ({
+    key,
+    name,
+    unit,
+    color,
+  });
   const rateLines = [
     line('cn_dr007', 'DR007', '%', '#2563eb'),
     line('cn_omo_7d', '7天逆回购利率', '%', '#d49b26'),

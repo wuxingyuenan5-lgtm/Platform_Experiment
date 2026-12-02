@@ -12,7 +12,7 @@ account changes, so this module resolves the concrete symbol at runtime:
 3. Only candidates that ``symbol_select`` and expose a non-zero bid/ask tick
    are accepted.
 
-The resolution is cached per (login, server) so repeated snapshots do not
+The resolution is cached per account, server and logical symbol so repeated snapshots do not
 re-enumerate the terminal.
 """
 
@@ -21,9 +21,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-# Process-local cache: (login, server) -> resolution. Keyed by account identity
-# because the same terminal process can switch servers/accounts.
-_symbol_cache: dict[tuple[str, str], Mt5SymbolResolution] = {}
+# A single terminal may switch accounts and quote several instruments.
+_symbol_cache: dict[tuple[str, str, str], Mt5SymbolResolution] = {}
 
 
 @dataclass(frozen=True)
@@ -86,16 +85,13 @@ def resolve_mt5_symbol(
     Otherwise symbols are enumerated and ranked.  ``cache_key`` should be
     ``(login, server)`` to reuse the result across snapshot polls.
     """
-    if cache_key is not None and cache_key in _symbol_cache:
-        cached = _symbol_cache[cache_key]
-        if require_tick:
-            if not _has_live_tick(mt5_module, cached.symbol):
-                # Stale or dead symbol: drop cache and re-resolve.
-                del _symbol_cache[cache_key]
-            else:
+    scope = (*cache_key, base_symbol.upper()) if cache_key is not None else None
+    if scope is not None:
+        cached = _symbol_cache.get(scope)
+        if cached is not None:
+            if not require_tick or _has_live_tick(mt5_module, cached.symbol):
                 return cached
-        else:
-            return cached
+            _symbol_cache.pop(scope, None)
 
     resolution = _resolve_uncached(
         mt5_module=mt5_module,
@@ -103,8 +99,8 @@ def resolve_mt5_symbol(
         preferred=preferred,
         require_tick=require_tick,
     )
-    if resolution is not None and cache_key is not None:
-        _symbol_cache[cache_key] = resolution
+    if resolution is not None and scope is not None:
+        _symbol_cache[scope] = resolution
     return resolution
 
 
@@ -133,17 +129,9 @@ def _resolve_uncached(
     if not symbols:
         return None
 
-    candidates = [
-        getattr(item, "name", None)
-        for item in symbols
-        if getattr(item, "name", None)
-    ]
+    candidates = [getattr(item, "name", None) for item in symbols if getattr(item, "name", None)]
     base_upper = base_symbol.upper()
-    matching = [
-        name
-        for name in candidates
-        if base_upper in str(name).upper()
-    ]
+    matching = [name for name in candidates if base_upper in str(name).upper()]
     matching.sort(key=lambda name: (_candidate_rank(name, base_upper), str(name)))
     for candidate in matching:
         if require_tick and not _has_live_tick(mt5_module, candidate):

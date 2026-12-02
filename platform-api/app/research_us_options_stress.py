@@ -1,5 +1,5 @@
 """Read a same-session snapshot of the producer's U.S. options observations."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
@@ -21,6 +21,7 @@ SERIES = {
 }
 RATIOS = {'vixeqVix': ('vixeq', 'vix'), 'vixVxv': ('vix', 'vix3m'), 'vix9dVix': ('vix9d', 'vix')}
 EXPOSURES = ('spxGex', 'dealerGamma', 'netDelta')
+PUT_CALL_FIELDS = ('pcEquity', 'pcTotal', 'pcIndex')
 
 
 def _series(series_id: str) -> dict:
@@ -65,3 +66,21 @@ def read_options_stress() -> dict[str, object]:
         'readings': {key: str(value) if value is not None else None for key, value in values.items()},
         'term': {key: str(value) if value is not None else None for key, value in term.items()},
     }
+
+
+def read_put_call_history() -> list[dict[str, str]]:
+    today = datetime.now(ZoneInfo('America/New_York')).date()
+    cutoff = (today - timedelta(days=5 * 366)).isoformat()
+    history: dict[str, dict[str, str]] = {}
+    for field in PUT_CALL_FIELDS:
+        for point in _series(SERIES[field]).get('observations', []):
+            day = point.get('date')
+            if not day or not (cutoff <= day <= today.isoformat()):
+                continue
+            try:
+                value = Decimal(str(point.get('value')))
+            except InvalidOperation:
+                continue
+            if value.is_finite() and value >= 0:
+                history.setdefault(day, {'date': day})[field] = str(value)
+    return [history[day] for day in sorted(history)]

@@ -8,20 +8,364 @@ No HTTP read rebuilds this projection or contacts a venue.
 import hashlib
 import json
 from collections import Counter
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from app.strategy_research_database import connection, read_only_connection
 from app.strategy_research_repository import assert_sqlite_safe, now, root_path
-from app.strategy_research_series import quantile, seconds_series, time_ms
+from app.strategy_research_series import (
+    FUNDING_BASIS_METHOD,
+    FUNDING_PAIR,
+    normalize_funding_archive_row,
+    quantile,
+    seconds_series,
+    time_ms,
+)
 
 # The funding page currently exposes these paired instruments.  Keeping the
 # list in the projection worker (rather than in the Web client) makes the
 # persisted basis read model the single owner of the supported universe.
 FUNDING_BASIS_SYMBOLS = ("XAUT", "BTC", "ETH", "CRCL", "MSTR")
 
+# The v0.18.0 research universe is distinct from execution-eligible pairs.
+FUNDING_RESEARCH_GROUPS = (
+    ("crypto", "主流加密", ("BTC", "ETH", "SOL", "DOGE")),
+    ("commodity", "商品", ("XAU", "XAUT", "XAG")),
+    ("us_equity", "美股及ETF", ("NVDA", "SPCX", "QQQ", "MSTR", "CRCL")),
+    ("cn_related", "A股相关", ("KSTR", "UNITREE", "ZHONGJI", "CXMT")),
+)
+FUNDING_RESEARCH_SYMBOLS = frozenset(
+    symbol for _, _, items in FUNDING_RESEARCH_GROUPS for symbol in items
+)
+DAY_MS = 86_400_000
+HOUR_MS = 3_600_000
+HISTORY_BUCKETS = {"5m": 300_000, "15m": 900_000, "1h": HOUR_MS, "4h": 4 * HOUR_MS, "1d": DAY_MS}
+HISTORY_WINDOW_DAYS = {"7d": 7, "30d": 30, "90d": 90}
+
+
+def history_window_start(window, now_ms):
+    if window == "3y":
+        today = datetime.fromtimestamp(now_ms / 1000, UTC)
+        day = 28 if (today.month, today.day) == (2, 29) else today.day
+        return int(today.replace(year=today.year - 3, day=day).timestamp() * 1000)
+    return now_ms - HISTORY_WINDOW_DAYS[window] * DAY_MS if window != "all" else 0
+
+
+def cross_spread_history(window, now_ms, resolution="15m"):
+    """Read archived paired observations, never synthesize a leg from another source."""
+    pair = "cross-gold"
+    # A coverage-only flag concerns the minute, not the co-observed quote at
+    # its close. Do not admit rows with any clock, stale or numeric flag.
+    candidate = """
+        SELECT at_ms, payload_json FROM research_strategy_projection p
+        WHERE kind='spread_minute' AND entity=? AND at_ms BETWEEN ? AND ?
+          AND json_type(payload_json, '$.values.midSpread.close')='text'
+          AND NOT EXISTS (
+            SELECT 1 FROM json_each(p.payload_json, '$.quality')
+            WHERE value NOT IN ('observation_gap','collector_partial_minute')
+          )
+    """
+    paired_closes = """
+        SELECT c.at_ms, json_extract(p.payload_json, '$.close') AS perpetual,
+            json_extract(c.payload_json, '$.close') AS broker,
+            json_extract(c.payload_json, '$.source') AS source
+        FROM research_strategy_projection c
+        CROSS JOIN research_strategy_projection p
+        ON p.kind='funding_research_candle' AND p.entity='XAUTUSDT:linear:trade:5'
+            AND p.at_ms=c.at_ms
+        WHERE c.kind='mt5_research_candle' AND c.entity='XAUUSD+:M5'
+            AND c.at_ms BETWEEN ? AND ?
+    """
+    with read_only_connection() as db:
+        minute_first, minute_last = db.execute(
+            "SELECT MIN(at_ms), MAX(json_extract(payload_json, '$.lastObservedMs')) FROM ("
+            + candidate
+            + ")",
+            (pair, 0, now_ms),
+        ).fetchone()
+        point_first, point_last = db.execute(
+            "SELECT MIN(at_ms), MAX(at_ms) FROM research_strategy_projection "
+            "WHERE kind='spread_valid' AND entity=? AND at_ms<=?",
+            (pair, now_ms),
+        ).fetchone()
+        # Research close prices are served alongside, and never as, paired quotes.
+        close_first = (
+            db.execute(
+                "SELECT at_ms FROM (" + paired_closes + ") ORDER BY at_ms LIMIT 1", (0, now_ms)
+            ).fetchone()
+            if window == "all"
+            else None
+        )
+        first = min(
+            (
+                x
+                for x in (minute_first, point_first, close_first[0] if close_first else None)
+                if x is not None
+            ),
+            default=now_ms,
+        )
+        through = max((x for x in (minute_last, point_last) if x is not None), default=None)
+        lo = first if window == "all" else history_window_start(window, now_ms)
+        bucket_ms = HISTORY_BUCKETS[resolution]
+
+        minutes = db.execute(
+            "SELECT payload_json, at_ms / ? AS bucket FROM (" + candidate + ") "
+            "GROUP BY bucket, json_array_length(payload_json, '$.quality') > 0 "
+            "HAVING at_ms=MAX(at_ms) ORDER BY bucket",
+            (bucket_ms, pair, lo // 60000 * 60000, now_ms),
+        ).fetchall()
+        points = db.execute(
+            "SELECT payload_json, at_ms / ? AS bucket FROM research_strategy_projection "
+            "WHERE kind='spread_valid' AND entity=? AND at_ms BETWEEN ? AND ? "
+            "AND json_type(payload_json, '$.ohlc.midSpread.close')='text' "
+            "GROUP BY bucket HAVING at_ms=MAX(at_ms) ORDER BY bucket",
+            (bucket_ms, pair, lo, now_ms),
+        ).fetchall()
+        closes = db.execute(
+            "SELECT at_ms, perpetual, broker, source, (at_ms-1)/? AS bucket FROM ("
+            + paired_closes
+            + ") GROUP BY bucket HAVING at_ms=MAX(at_ms) ORDER BY at_ms",
+            (bucket_ms, lo, now_ms),
+        ).fetchall()
+
+    displayed = {}
+    for entries, minute in ((points, False), (minutes, True)):
+        for raw, _ in entries:
+            row = json.loads(raw)
+            at = int(row["lastObservedMs"] if minute else row["timeMs"])
+            if not lo <= at <= now_ms:
+                continue
+            bucket = at // bucket_ms * bucket_ms
+            fields = row["values" if minute else "ohlc"]
+            sample = (
+                ("partial_minute_close" if row["quality"] else "minute_close")
+                if minute
+                else "paired_sample"
+            )
+            # Partial minutes add coverage only where no verified sample exists.
+            old = displayed.get(bucket)
+            if old and (old["sample"] != "partial_minute_close", old["at"]) >= (
+                sample != "partial_minute_close",
+                at,
+            ):
+                continue
+            displayed[bucket] = {
+                "at": at,
+                "bucket": bucket,
+                "sample": sample,
+                **{key: fields[key]["close"] for key in ("midSpread", "buySpread", "sellSpread")},
+            }
+
+    series = [displayed[key] for key in sorted(displayed)]
+    valid_points = [row for row in series if row["sample"] != "partial_minute_close"]
+    values = [Decimal(row["midSpread"]) for row in valid_points]
+    # Classify only display intervals short enough to represent an intraday session.
+    session_distribution = None
+    if bucket_ms <= HOUR_MS:
+        sessions = {"asia": [], "europe": [], "us": []}
+        for row in valid_points:
+            hour = (row["at"] // HOUR_MS + 8) % 24
+            session = "asia" if 8 <= hour < 16 else "europe" if 16 <= hour < 21 else "us"
+            sessions[session].append(Decimal(row["midSpread"]))
+        session_distribution = {
+            session: {
+                "sampleCount": len(items),
+                "p10": quantile(items, ".1"),
+                "p50": quantile(items, ".5"),
+                "p90": quantile(items, ".9"),
+            }
+            for session, items in sessions.items()
+        }
+    return {
+        "windowStart": lo,
+        "windowEnd": now_ms,
+        "bucketMs": bucket_ms,
+        "archiveThrough": through,
+        "points": series,
+        "closePoints": [
+            {
+                "at": stamp,
+                "bucket": bucket * bucket_ms,
+                "spread": str(Decimal(perpetual) - Decimal(broker)),
+                "fromTicks": source == "mt5-native-ticks-last-bid",
+            }
+            for stamp, perpetual, broker, source, bucket in closes
+        ],
+        "sessionDistribution": session_distribution,
+        "distribution": {
+            "sampleCount": len(values),
+            "p10": quantile(values, ".1"),
+            "p25": quantile(values, ".25"),
+            "p50": quantile(values, ".5"),
+            "p75": quantile(values, ".75"),
+            "p90": quantile(values, ".9"),
+        },
+    }
+
+
+def _funding_candle_points(entity, lo, hi, bucket):
+    closes = {}
+    with read_only_connection() as db:
+        keyword = "funding_research_candle"
+        five = entity + ":5"
+
+        def add(kind, key, start, end, *, native_interval=False):
+            if start > end:
+                return
+            if native_interval:
+                rows = db.execute(
+                    "SELECT at_ms, json_extract(payload_json, '$.close') "
+                    "FROM research_strategy_projection "
+                    "WHERE kind=? AND entity=? AND at_ms BETWEEN ? AND ? ORDER BY at_ms",
+                    (kind, key, start, end),
+                )
+            else:
+                rows = db.execute(
+                    "SELECT p.at_ms, json_extract(p.payload_json, '$.close') "
+                    "FROM (SELECT MAX(at_ms) AS at_ms FROM research_strategy_projection "
+                    "WHERE kind=? AND entity=? AND at_ms BETWEEN ? AND ? GROUP BY (at_ms-1)/?) b "
+                    "CROSS JOIN research_strategy_projection p ON "
+                    "p.kind=? AND p.entity=? AND p.at_ms=b.at_ms",
+                    (kind, key, start, end, bucket, kind, key),
+                )
+            closes.update((stamp, close) for stamp, close in rows if close is not None)
+
+        for suffix, interval in ((":D", DAY_MS), (":60", HOUR_MS), (":5", HISTORY_BUCKETS["5m"])):
+            add(keyword, entity + suffix, lo, hi, native_interval=interval >= bucket)
+        if bucket < DAY_MS:
+            first = db.execute(
+                "SELECT at_ms FROM research_strategy_projection "
+                "WHERE kind=? AND entity=? AND at_ms BETWEEN ? AND ? ORDER BY at_ms LIMIT 1",
+                (keyword, five, lo, hi),
+            ).fetchone()
+            if first is None:
+                add("historical_candle", entity, lo, hi)
+            else:
+                last = db.execute(
+                    "SELECT at_ms FROM research_strategy_projection "
+                    "WHERE kind=? AND entity=? AND at_ms BETWEEN ? AND ? "
+                    "ORDER BY at_ms DESC LIMIT 1",
+                    (keyword, five, lo, hi),
+                ).fetchone()[0]
+                # One-minute sources precede the native M5 archive or extend its live tail.
+                add("historical_candle", entity, lo, first[0] - HISTORY_BUCKETS["5m"])
+                add("historical_candle", entity, last + 1, hi)
+    return closes
+
+
+def _last_per_bucket(values, bucket):
+    result = {}
+    for stamp, value in sorted(values.items()):
+        result[(stamp - 1) // bucket * bucket] = value
+    return result
+
+
+def funding_research_history(symbol, view, resolution, lo, hi):
+    bucket = HISTORY_BUCKETS[resolution]
+    perp = f"{symbol}USDT"
+    if view == "borrow":
+        return {
+            "bucketMs": bucket,
+            "borrowRows": read_projection(
+                "borrow_profile", "Bybit", lo, hi, interval_ms=bucket, close_buckets=False
+            ),
+        }
+    linear = _funding_candle_points(perp + ":linear:trade", lo, hi, bucket)
+    if view == "oi":
+        daily = {
+            int(row["closeTimeMs"]): row["close"]
+            for row in read_projection("funding_research_candle", perp + ":linear:trade:D", lo, hi)
+        }
+        return {
+            "bucketMs": bucket,
+            "price": list(_last_per_bucket(linear, bucket).items()),
+            "openInterest": [
+                [stamp, row["openInterest"], linear.get(stamp, daily.get(stamp))]
+                for row in read_projection("funding_research_oi", perp, lo, hi)
+                for stamp in [int(row["timestamp"])]
+            ],
+        }
+    if view == "trend":
+        totals = {}
+        settlements = read_projection("funding_settlement", perp, min(lo, hi - 30 * DAY_MS), hi)
+        for row in settlements:
+            payload = row["payload"]
+            at = int(payload["fundingRateTimestamp"])
+            if at < lo:
+                continue
+            stamp = at // bucket * bucket
+            total, count = totals.get(stamp, (Decimal(0), 0))
+            totals[stamp] = (total + Decimal(payload["fundingRate"]), count + 1)
+        recent = [
+            Decimal(r["payload"]["fundingRate"])
+            for r in settlements
+            if int(r["payload"]["fundingRateTimestamp"]) >= hi - 30 * DAY_MS
+        ]
+        positive = sorted((rate for rate in recent if rate > 0), reverse=True)
+        top_count = (len(recent) + 9) // 10
+        streak = 0
+        for rate in reversed(recent):
+            if rate <= 0:
+                break
+            streak += 1
+        return {
+            "bucketMs": bucket,
+            "price": [[stamp, value] for stamp, value in _last_per_bucket(linear, bucket).items()],
+            "funding": [[stamp, str(total), count] for stamp, (total, count) in totals.items()],
+            "latestPrice": linear[max(linear)] if linear else None,
+            "latestPriceAt": max(linear, default=None),
+            "stats": {
+                "count": len(recent),
+                "total": str(sum(recent)) if recent else None,
+                "streak": streak if recent else None,
+                "concentration": str(sum(positive[:top_count]) / sum(positive))
+                if positive
+                else None,
+            },
+        }
+    spot = _funding_candle_points(perp + ":spot:trade", lo, hi, bucket)
+    index = _funding_candle_points(perp + ":linear:index", lo, hi, bucket)
+    close_basis = {
+        stamp: {
+            "closeBasis": str(Decimal(spot[stamp]) - Decimal(linear[stamp])),
+            "spotIndex": str(Decimal(spot[stamp]) - Decimal(index[stamp]))
+            if stamp in index
+            else None,
+            "perpIndex": str(Decimal(linear[stamp]) - Decimal(index[stamp]))
+            if stamp in index
+            else None,
+        }
+        for stamp in spot.keys() & linear.keys()
+    }
+    rows = _last_per_bucket(close_basis, bucket)
+    # BTC is the existing funding L1 research pair. Candle closes never
+    # substitute for point-in-time executable bid/ask basis.
+    if symbol == "BTC":
+        for observed in read_projection(
+            "spread_valid", FUNDING_PAIR, lo, hi, interval_ms=bucket, close_buckets=False
+        ):
+            stamp = int(observed["timeMs"]) // bucket * bucket
+            rows.setdefault(stamp, {}).update(
+                {
+                    key: (observed.get("ohlc", {}).get(key) or {}).get("close")
+                    for key in ("midSpread", "buySpread", "sellSpread")
+                }
+            )
+    return {
+        "bucketMs": bucket,
+        "basis": [{"at": stamp, **row} for stamp, row in sorted(rows.items())],
+    }
+
 
 def read_projection(
-    kind, entity=None, start=0, end=9223372036854775807, interval_ms=None, limit=None
+    kind,
+    entity=None,
+    start=0,
+    end=9223372036854775807,
+    interval_ms=None,
+    limit=None,
+    *,
+    close_buckets=True,
 ):
     clauses, args = ["kind=?", "at_ms>=?", "at_ms<=?"], [kind, start, end]
     if entity is not None:
@@ -30,11 +374,12 @@ def read_projection(
     with read_only_connection() as db:
         where = " AND ".join(clauses)
         if interval_ms:
+            stamp = "(at_ms-1)" if close_buckets else "at_ms"
             rows = db.execute(
                 "SELECT p.payload_json FROM ("
                 "SELECT entity,MAX(at_ms) AS at_ms FROM research_strategy_projection WHERE "
                 + where
-                + " GROUP BY entity, (at_ms-1)/?) b CROSS JOIN research_strategy_projection p "
+                + f" GROUP BY entity, {stamp}/?) b CROSS JOIN research_strategy_projection p "
                 "WHERE p.kind=? "
                 "AND p.entity=b.entity AND p.at_ms=b.at_ms ORDER BY p.at_ms,p.entity",
                 [*args, interval_ms, kind],
@@ -212,7 +557,7 @@ def project_next():
     for item in table.to_pylist():
         event = json.loads(item["event_json"])
         if item["layer"] == "derived":
-            rows.append(event)
+            rows.append(normalize_funding_archive_row(event))
         elif item["layer"] == "raw" and item["kind"] == "market_scan":
             market_scan_rows.append(event)
     # The original raw scan includes perpetuals without a spot listing too.
@@ -241,6 +586,14 @@ def project_next():
         if kind in {"quote_minute", "spread_minute"}:
             put(kind, r["entity"], r["bucketStartMs"], r)
         elif kind == "historical_candle":
+            interval = int(r["intervalMs"])
+            if (
+                interval in (HISTORY_BUCKETS["5m"], HOUR_MS)
+                and not r.get("quality")
+                and r["symbol"].removesuffix("USDT") in FUNDING_RESEARCH_SYMBOLS
+            ):
+                entity = f"{r['symbol']}:{r['category']}:{r['priceType']}:{interval // 60_000}"
+                put("funding_research_candle", entity, r["closeTimeMs"], r)
             if (
                 int(r["intervalMs"]) == 86400000
                 and not r.get("quality")
@@ -260,6 +613,8 @@ def project_next():
             put(kind, "cross-gold", int(r["sourceTimeMs"]) // 60000 * 60000, r)
         elif kind == "funding_settlement":
             put(kind, r["payload"]["symbol"], r["payload"]["fundingRateTimestamp"], r)
+        elif kind == "funding_open_interest":
+            put("funding_research_oi", r["symbol"], r["timestamp"], r)
         elif kind in ("funding_scan", "funding_indication"):
             symbol = r["payload"]["symbol"]
             put("funding_latest", symbol, 0, r)
@@ -345,7 +700,8 @@ def project_next():
                         "timeMs": str(stamp),
                         "validDurationMs": 60000,
                         "quality": [],
-                        "ohlc": {"midSpread": {"close": str(linear_close - spot_close)}},
+                        "ohlc": {"midSpread": {"close": str(spot_close - linear_close)}},
+                        "basisDefinition": FUNDING_BASIS_METHOD,
                         "basisSource": "same_bucket_historical_closes",
                         "linearClose": str(linear_close),
                         "spotClose": str(spot_close),
@@ -358,7 +714,10 @@ def project_next():
             assert_sqlite_safe(db)
             db.executemany(
                 "INSERT INTO research_strategy_projection VALUES(?,?,?,?) "
-                "ON CONFLICT(kind,entity,at_ms) DO UPDATE SET payload_json=excluded.payload_json",
+                "ON CONFLICT(kind,entity,at_ms) DO UPDATE SET payload_json=excluded.payload_json "
+                "WHERE excluded.kind<>'funding_latest' OR "
+                "json_extract(excluded.payload_json,'$.receivedAt') >= "
+                "json_extract(research_strategy_projection.payload_json,'$.receivedAt')",
                 values[offset : offset + 500],
             )
     with connection() as db:
@@ -443,7 +802,8 @@ def project_funding_basis_next(batch_size: int = 5000):
                 "timeMs": str(stamp),
                 "validDurationMs": 60000,
                 "quality": [],
-                "ohlc": {"midSpread": {"close": str(linear_close - spot_close)}},
+                "ohlc": {"midSpread": {"close": str(spot_close - linear_close)}},
+                "basisDefinition": FUNDING_BASIS_METHOD,
                 "basisSource": "same_bucket_historical_closes",
                 "linearClose": str(linear_close),
                 "spotClose": str(spot_close),
@@ -575,9 +935,10 @@ def history_chart(prices, settlements, broker, display_ms, funding_indications=N
     return chart
 
 
-def spread_chart(rows):
+def spread_chart(rows, pair="cross-gold"):
     series = []
-    for key, name in (("midSpread", "中间价差"), ("buySpread", "买价差"), ("sellSpread", "卖价差")):
+    unit = "基差" if pair == FUNDING_PAIR else "价差"
+    for key, prefix in (("midSpread", "中间"), ("buySpread", "买"), ("sellSpread", "卖")):
         points = []
         previous = None
         for row in rows:
@@ -591,7 +952,7 @@ def spread_chart(rows):
             previous = bucket
         series.append(
             {
-                "name": name,
+                "name": prefix + unit,
                 "type": "line",
                 "axis": 0,
                 "selected": key == "midSpread",

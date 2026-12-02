@@ -5,9 +5,29 @@
       >{{ error }} <button type="button" @click="load">重试</button></p
     >
     <div class="card">
-      <div class="section-heading">
-        <h2>公募持仓</h2>
-        <div class="holding-controls" role="group" aria-label="仓位口径">
+      <header class="section-heading">
+        <div class="archive-title">
+          <h2>公募持仓档案</h2>
+          <small v-if="overview?.collectionStatus === 'paused'" class="source"
+            >披露档案暂停更新</small
+          >
+        </div>
+        <nav class="holding-controls" aria-label="公募档案视图">
+          <button
+            v-for="(label, key) in archiveViews"
+            :key="key"
+            type="button"
+            :aria-pressed="archiveView === key"
+            @click="archiveView = key"
+            >{{ label }}</button
+          >
+        </nav>
+        <div
+          v-if="archiveView === 'position'"
+          class="holding-controls"
+          role="group"
+          aria-label="仓位口径"
+        >
           <button
             type="button"
             :aria-pressed="positionView === 'reported'"
@@ -21,86 +41,92 @@
             >估算仓位</button
           >
         </div>
-        <label v-if="positionView === 'reported' && overview">
+        <label
+          v-if="
+            overview &&
+            (archiveView === 'allocation' ||
+              archiveView === 'stocks' ||
+              (archiveView === 'position' && positionView === 'reported'))
+          "
+        >
           报告期
           <select v-model="selectedPeriod" aria-label="报告期" :disabled="loading" @change="load">
             <option v-for="d in overview.dates" :key="d" :value="d">{{ d }}</option>
           </select>
         </label>
-        <small
-          v-if="positionView === 'reported' && overview?.collectionStatus === 'paused'"
-          class="source"
-          >历史归档</small
-        >
-      </div>
-      <MarketMonitorPanel
-        v-if="positionView === 'estimated'"
-        section="fund"
-        :refresh-key="refreshKey"
-      />
-      <template v-else-if="overview">
-        <div class="metrics">
-          <article
-            ><span>样本股票仓位</span><strong>{{ fmt(overview.summary?.stockPct, '%') }}</strong
-            ><small
-              >{{ overview.summary?.fundCount || 0 }} 个同日有效组合 · 净资产加权</small
-            ></article
-          >
-          <article
-            ><span>股票仓位环比</span
-            ><strong>{{ signed(overview.summary?.stockChangePp, ' 个百分点') }}</strong
-            ><small>{{ overview.summary?.commonCount || 0 }} 个两期可比组合</small></article
-          >
-          <article
-            ><span>样本净资产</span><strong>{{ yi(overview.summary?.navYuan) }}</strong
-            ><small>同日有效组合 · 亿元</small></article
-          >
-          <article
-            ><span>样本现金占净比</span><strong>{{ fmt(overview.summary?.cashPct, '%') }}</strong
-            ><small>{{ overview.summary?.cashPctCount || 0 }} 个有披露值的组合</small></article
-          >
-        </div>
-        <VibeTimeChart
-          v-if="overview.history.length"
-          title="样本仓位历史"
-          frequency="quarterly"
-          y-label="占净资产（%）"
-          :precision="2"
-          :initial-window="12"
-          :dates="overview.history.map((r) => r.date)"
-          :series="overviewSeries"
+      </header>
+      <template v-if="archiveView === 'position'">
+        <MarketMonitorPanel
+          v-if="positionView === 'estimated'"
+          section="fund"
+          :refresh-key="refreshKey"
         />
-        <details
-          ><summary>历史样本覆盖与来源</summary
-          ><p class="source">
-            {{ overview.source || '天天基金公开基金档案' }}
-            <template v-if="overview.generatedAt"> · {{ time(overview.generatedAt) }}</template>
-            <template v-if="overview.status !== 'ready'">
-              · 覆盖 {{ overview.collectedCount || 0 }} / {{ overview.expectedCount || 0 }} 个组合
-            </template> </p
-          ><div class="table-scroll" tabindex="0" role="region" aria-label="公募历史覆盖"
-            ><table
-              ><thead
-                ><tr
-                  ><th>报告期</th><th>有效组合</th><th>股票仓位</th><th>净资产 / 亿元</th></tr
-                ></thead
-              ><tbody
-                ><tr v-for="r in overview.history" :key="r.date"
-                  ><th>{{ r.date }}</th
-                  ><td>{{ r.fundCount }}</td
-                  ><td>{{ fmt(r.stockPct, '%') }}</td
-                  ><td>{{ yi(r.navYuan) }}</td></tr
-                ></tbody
-              ></table
-            ></div
-          ></details
-        >
+        <template v-else-if="overview">
+          <div class="metrics">
+            <article
+              ><span>样本股票仓位</span><strong>{{ fmt(overview.summary?.stockPct, '%') }}</strong
+              ><small
+                >{{ overview.summary?.fundCount || 0 }} 个同日有效组合 · 净资产加权</small
+              ></article
+            >
+            <article
+              ><span>股票仓位环比</span
+              ><strong>{{ signed(overview.summary?.stockChangePp, ' 个百分点') }}</strong
+              ><small>{{ overview.summary?.commonCount || 0 }} 个两期可比组合</small></article
+            >
+            <article
+              ><span>样本净资产</span><strong>{{ yi(overview.summary?.navYuan) }}</strong
+              ><small>同日有效组合 · 亿元</small></article
+            >
+            <article
+              ><span>样本现金占净比</span><strong>{{ fmt(overview.summary?.cashPct, '%') }}</strong
+              ><small>{{ overview.summary?.cashPctCount || 0 }} 个有披露值的组合</small></article
+            >
+          </div>
+          <VibeTimeChart
+            v-if="overview.history.length"
+            title="样本仓位历史"
+            frequency="quarterly"
+            y-label="占净资产（%）"
+            :precision="2"
+            :initial-window="12"
+            :dates="overview.history.map((r) => r.date)"
+            :series="overviewSeries"
+          />
+          <details
+            ><summary>历史样本覆盖与来源</summary
+            ><p class="source">
+              {{ overview.source || '天天基金公开基金档案' }}
+              <template v-if="overview.generatedAt"> · {{ time(overview.generatedAt) }}</template>
+              <template v-if="overview.status !== 'ready'">
+                · 覆盖 {{ overview.collectedCount || 0 }} / {{ overview.expectedCount || 0 }} 个组合
+              </template>
+            </p>
+            ><p class="definition"
+              >公开档案样本包括普通股票型、偏股混合与灵活配置基金。当前目录回看存在幸存者偏差。</p
+            >
+            <div class="table-scroll" tabindex="0" role="region" aria-label="公募历史覆盖"
+              ><table
+                ><thead
+                  ><tr
+                    ><th>报告期</th><th>有效组合</th><th>股票仓位</th><th>净资产 / 亿元</th></tr
+                  ></thead
+                ><tbody
+                  ><tr v-for="r in overview.history" :key="r.date"
+                    ><th>{{ r.date }}</th
+                    ><td>{{ r.fundCount }}</td
+                    ><td>{{ fmt(r.stockPct, '%') }}</td
+                    ><td>{{ yi(r.navYuan) }}</td></tr
+                  ></tbody
+                ></table
+              ></div
+            ></details
+          >
+        </template>
       </template>
-    </div>
-    <template v-if="overview">
-      <section class="card">
+      <section v-else-if="overview && archiveView === 'allocation'">
         <div class="section-heading"
-          ><h3>行业配置</h3
+          ><h3>基金组合行业配置</h3
           ><label
             >市场
             <select v-model="industryMarket"
@@ -109,9 +135,7 @@
             ></label
           ></div
         >
-        <p class="definition"
-          >占样本基金净资产比例；季度变化使用两期行业表完整的相同组合。两地行业分类分别展示。</p
-        >
+        <p class="definition">占样本基金净资产比例。环比使用两期均有完整行业披露的同一批组合。</p>
         <div class="table-scroll" tabindex="0" role="region" aria-label="公募行业配置">
           <table
             ><thead
@@ -139,7 +163,7 @@
           >
         </div>
       </section>
-      <section class="card">
+      <section v-else-if="overview && archiveView === 'stocks'">
         <div class="section-heading"
           ><h3>前十大重仓股汇总</h3
           ><label
@@ -179,169 +203,172 @@
           >再显示20只</button
         >
       </section>
-      <section class="card">
-        <div class="section-heading"
-          ><h3>基金追踪</h3
-          ><label
-            >查找基金
-            <input v-model="fundSearch" type="search" placeholder="基金、代码、现任经理" /></label
-        ></div>
-        <div
-          v-if="fundSearch.trim()"
-          class="table-scroll fund-list"
-          tabindex="0"
-          role="region"
-          aria-label="基金列表"
-        >
-          <table
-            ><thead
-              ><tr
-                ><th>基金</th><th>现任经理</th><th>股票仓位</th><th>净资产 / 亿元</th
-                ><th>最新报告期</th></tr
-              ></thead
-            ><tbody>
-              <tr
-                v-for="fund in funds"
-                :key="fund.code"
-                :class="{ selected: selectedCode === fund.code }"
-                ><th
-                  ><button type="button" @click="selectFund(fund.code)"
-                    >{{ fund.name }}<small>{{ fund.code }} · {{ fund.type }}</small></button
-                  ></th
-                ><td>{{ fund.manager || '—' }}</td
-                ><td>{{ fmt(fund.stockPct, '%') }}</td
-                ><td>{{ yi(fund.navYuan) }}</td
-                ><td>{{ fund.date }}</td></tr
-              >
-              <tr v-if="!funds.length"><td colspan="5">暂无匹配基金</td></tr>
-            </tbody></table
-          >
-        </div>
-        <button
-          v-if="fundSearch.trim() && fundLimit < filteredFunds.length"
-          type="button"
-          class="more"
-          @click="fundLimit += 20"
-          >再显示20只基金</button
-        >
-      </section>
-      <section v-if="selectedCode" ref="detailHost" class="card detail" aria-label="单基金历史">
-        <p v-if="detailLoading" role="status">正在读取基金历史…</p>
-        <p v-if="detailError" class="notice" role="alert"
-          >基金历史读取失败 <button type="button" @click="selectFund(selectedCode)">重试</button></p
-        >
-        <template v-if="detail">
+      <template v-else-if="overview">
+        <section>
           <div class="section-heading"
-            ><div
-              ><h3>{{ detail.fund.name }}</h3
-              ><p
-                >{{ detail.data.profile?.company }} · 现任经理
-                {{ detail.data.profile?.manager || '—' }}</p
-              ></div
+            ><h3>基金档案查询</h3
             ><label
-              >持仓截至
-              <select v-model="detailPeriod"
-                ><option v-for="d in detailDates" :key="d" :value="d">{{ d }}</option></select
-              ></label
-            ></div
+              >查找基金
+              <input v-model="fundSearch" type="search" placeholder="基金、代码、现任经理" /></label
+          ></div>
+          <div
+            v-if="fundSearch.trim()"
+            class="table-scroll fund-list"
+            tabindex="0"
+            role="region"
+            aria-label="基金列表"
           >
-          <p v-if="detail.status !== 'ready'" class="notice"
-            >部分来源尚未更新，以下保留各自原始日期的数据。</p
-          >
-          <p class="source"
-            >最近采集 {{ time(detail.attemptedAt) }} · 股票明细
-            {{ holding?.coverage === 'full' ? '中报 / 年报完整列表' : '季度重仓披露' }} ·
-            {{ holding?.date || '暂无明细' }}</p
-          >
-          <div class="report-links"
-            ><a
-              v-for="report in selectedReports"
-              :key="report.url"
-              :href="report.url"
-              target="_blank"
-              rel="noopener noreferrer"
-              >{{ report.title }} · 公告 {{ report.publishedAt }} ↗</a
-            ><span v-if="!selectedReports.length">本期报告公告日期尚未取得</span></div
-          >
-          <p class="definition"
-            >经理观点见原始报告的“管理人报告”；报告期末仓位与公告日期分别保留。</p
-          >
-          <VibeTimeChart
-            v-if="detailHistory.length"
-            :key="detail.fund.code"
-            :title="`${detail.fund.name} · 仓位历史`"
-            frequency="quarterly"
-            y-label="占净资产（%）"
-            :precision="2"
-            :initial-window="12"
-            :dates="detailHistory.map((r) => r.date)"
-            :series="detailSeries"
-          />
-          <h4>规模与申赎 · {{ detail.fund.code }} 代表份额</h4>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="基金申赎历史"
-            ><table
+            <table
               ><thead
                 ><tr
-                  ><th>报告期</th><th>申购 / 亿份</th><th>赎回 / 亿份</th><th>期末份额 / 亿份</th
-                  ><th>净资产 / 亿元</th></tr
+                  ><th>基金</th><th>现任经理</th><th>股票仓位</th><th>净资产 / 亿元</th
+                  ><th>最新报告期</th></tr
                 ></thead
-              ><tbody
-                ><tr v-for="r in (detail.data.sizes || []).slice(0, 12)" :key="r.date"
-                  ><th>{{ r.date }}</th
-                  ><td>{{ yi(r.subscriptions) }}</td
-                  ><td>{{ yi(r.redemptions) }}</td
-                  ><td>{{ yi(r.shares) }}</td
-                  ><td>{{ yi(r.navYuan) }}</td></tr
-                ></tbody
-              ></table
-            ></div
-          >
-          <p class="definition"
-            >仅展示该份额代码的来源值，不把其他份额遗漏值补零，也不把份额变化当作资金金额。</p
-          >
-          <h4>本期股票明细</h4>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="基金股票明细"
-            ><table
-              ><thead
-                ><tr
-                  ><th>股票</th><th>占净值</th><th>市值 / 亿元</th><th>股数 / 万股</th
-                  ><th>股数环比</th><th>市值环比</th></tr
-                ></thead
-              ><tbody
-                ><tr v-for="row in holding?.rows || []" :key="`${row.market}:${row.code}`"
+              ><tbody>
+                <tr
+                  v-for="fund in funds"
+                  :key="fund.code"
+                  :class="{ selected: selectedCode === fund.code }"
                   ><th
-                    >{{ row.name }}<small>{{ row.market }} {{ row.code }}</small></th
-                  ><td>{{ fmt(row.weightPct, '%') }}</td
-                  ><td>{{ yi(row.valueYuan) }}</td
-                  ><td>{{ scaled(row.shares, 10000) }}</td
-                  ><td>{{
-                    row.comparison === 'newly_disclosed'
-                      ? '本期披露 / 前期未披露'
-                      : signed(row.shareChangePct, '%')
-                  }}</td
-                  ><td>{{ signed(row.valueChangePct, '%') }}</td></tr
-                ><tr v-if="!holding?.rows.length"
-                  ><td colspan="6">本期未取得股票明细，不能据此认定空仓</td></tr
-                ></tbody
-              ></table
-            ></div
+                    ><button type="button" @click="selectFund(fund.code)"
+                      >{{ fund.name }}<small>{{ fund.code }} · {{ fund.type }}</small></button
+                    ></th
+                  ><td>{{ fund.manager || '—' }}</td
+                  ><td>{{ fmt(fund.stockPct, '%') }}</td
+                  ><td>{{ yi(fund.navYuan) }}</td
+                  ><td>{{ fund.date }}</td></tr
+                >
+                <tr v-if="!funds.length"><td colspan="5">暂无匹配基金</td></tr>
+              </tbody></table
+            >
+          </div>
+          <button
+            v-if="fundSearch.trim() && fundLimit < filteredFunds.length"
+            type="button"
+            class="more"
+            @click="fundLimit += 20"
+            >再显示20只基金</button
           >
-          <p class="definition"
-            >股数为未调整的披露原值。前期未披露不等于新买入，退出重仓名单不等于清仓；市值变化同时受到价格与持股数量影响。</p
+        </section>
+        <section v-if="selectedCode" ref="detailHost" class="detail" aria-label="单基金历史">
+          <p v-if="detailLoading" role="status">正在读取基金历史…</p>
+          <p v-if="detailError" class="notice" role="alert"
+            >基金历史读取失败
+            <button type="button" @click="selectFund(selectedCode)">重试</button></p
           >
-        </template>
-      </section>
-      <details class="method"
-        ><summary>统计口径与披露范围</summary
-        ><p
-          >样本来自当前公开基金目录，包含普通股票型、偏股混合与灵活配置，剔除指数、QDII、债券及FOF；当前分类不代表历史分类，存续目录回看存在幸存者偏差。同名A/C等份额归并不是全市场官方组合映射。</p
-        ><p
-          >行业配置按同日组合净资产加权，占净资产而非股票资产。行业表合计须与股票仓位相符后才参与汇总；缺少同日可核验基准时不计算超低配。缺值保持为空。</p
-        ><p
-          >季度对比统一取各期前十大股票，完整中报、年报持仓保留在单基金详情。数据为报告期末截面，不能代表公告日或今日仓位。第三方整理数据尚未逐份与基金公司原报告全量核验。</p
-        ></details
+          <template v-if="detail">
+            <div class="section-heading"
+              ><div
+                ><h3>{{ detail.fund.name }}</h3
+                ><p
+                  >{{ detail.data.profile?.company }} · 现任经理
+                  {{ detail.data.profile?.manager || '—' }}</p
+                ></div
+              ><label
+                >持仓截至
+                <select v-model="detailPeriod"
+                  ><option v-for="d in detailDates" :key="d" :value="d">{{ d }}</option></select
+                ></label
+              ></div
+            >
+            <p v-if="detail.status !== 'ready'" class="notice"
+              >部分来源尚未更新，以下保留各自原始日期的数据。</p
+            >
+            <p class="source"
+              >最近采集 {{ time(detail.attemptedAt) }} · 股票明细
+              {{ holding?.coverage === 'full' ? '中报 / 年报完整列表' : '季度重仓披露' }} ·
+              {{ holding?.date || '暂无明细' }}</p
+            >
+            <div class="report-links"
+              ><a
+                v-for="report in selectedReports"
+                :key="report.url"
+                :href="report.url"
+                target="_blank"
+                rel="noopener noreferrer"
+                >{{ report.title }} · 公告 {{ report.publishedAt }} ↗</a
+              ><span v-if="!selectedReports.length">本期报告公告日期尚未取得</span></div
+            >
+            <p class="definition"
+              >经理观点见原始报告的“管理人报告”；报告期末仓位与公告日期分别保留。</p
+            >
+            <VibeTimeChart
+              v-if="detailHistory.length"
+              :key="detail.fund.code"
+              :title="`${detail.fund.name} · 仓位历史`"
+              frequency="quarterly"
+              y-label="占净资产（%）"
+              :precision="2"
+              :initial-window="12"
+              :dates="detailHistory.map((r) => r.date)"
+              :series="detailSeries"
+            />
+            <h4>规模与申赎 · {{ detail.fund.code }} 代表份额</h4>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="基金申赎历史"
+              ><table
+                ><thead
+                  ><tr
+                    ><th>报告期</th><th>申购 / 亿份</th><th>赎回 / 亿份</th><th>期末份额 / 亿份</th
+                    ><th>净资产 / 亿元</th></tr
+                  ></thead
+                ><tbody
+                  ><tr v-for="r in (detail.data.sizes || []).slice(0, 12)" :key="r.date"
+                    ><th>{{ r.date }}</th
+                    ><td>{{ yi(r.subscriptions) }}</td
+                    ><td>{{ yi(r.redemptions) }}</td
+                    ><td>{{ yi(r.shares) }}</td
+                    ><td>{{ yi(r.navYuan) }}</td></tr
+                  ></tbody
+                ></table
+              ></div
+            >
+            <p class="definition"
+              >仅展示该份额代码的来源值，不把其他份额遗漏值补零，也不把份额变化当作资金金额。</p
+            >
+            <h4>本期股票明细</h4>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="基金股票明细"
+              ><table
+                ><thead
+                  ><tr
+                    ><th>股票</th><th>占净值</th><th>市值 / 亿元</th><th>股数 / 万股</th
+                    ><th>股数环比</th><th>市值环比</th></tr
+                  ></thead
+                ><tbody
+                  ><tr v-for="row in holding?.rows || []" :key="`${row.market}:${row.code}`"
+                    ><th
+                      >{{ row.name }}<small>{{ row.market }} {{ row.code }}</small></th
+                    ><td>{{ fmt(row.weightPct, '%') }}</td
+                    ><td>{{ yi(row.valueYuan) }}</td
+                    ><td>{{ scaled(row.shares, 10000) }}</td
+                    ><td>{{
+                      row.comparison === 'newly_disclosed'
+                        ? '本期披露 / 前期未披露'
+                        : signed(row.shareChangePct, '%')
+                    }}</td
+                    ><td>{{ signed(row.valueChangePct, '%') }}</td></tr
+                  ><tr v-if="!holding?.rows.length"
+                    ><td colspan="6">本期未取得股票明细，不能据此认定空仓</td></tr
+                  ></tbody
+                ></table
+              ></div
+            >
+            <p class="definition"
+              >股数为未调整的披露原值。前期未披露不等于新买入，退出重仓名单不等于清仓；市值变化同时受到价格与持股数量影响。</p
+            >
+          </template>
+        </section>
+      </template>
+      <p
+        v-if="
+          !overview &&
+          !loading &&
+          !error &&
+          !(archiveView === 'position' && positionView === 'estimated')
+        "
+        role="status"
+        >暂无已归档的基金披露数据。</p
       >
-    </template>
+    </div>
   </section>
 </template>
 
@@ -366,6 +393,13 @@
   import VibeTimeChart, { type Series } from './VibeTimeChart.vue';
 
   const MarketMonitorPanel = defineAsyncComponent(() => import('./MarketMonitorPanel.vue'));
+  const archiveViews = {
+    position: '仓位',
+    allocation: '行业配置',
+    stocks: '重仓股',
+    lookup: '基金查询',
+  };
+  const archiveView = ref<keyof typeof archiveViews>('position');
   const positionView = ref<'reported' | 'estimated'>('reported');
   const props = defineProps<{ refreshKey: number }>();
   const emit = defineEmits<{ ready: [] }>();
@@ -538,22 +572,29 @@
     color: #26384f;
   }
 
-  .heading,
   .section-heading {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    margin-bottom: 14px;
-    gap: 16px;
+    margin-bottom: 10px;
+    gap: 8px 14px;
   }
 
-  .holding-controls {
+  .holding-controls,
+  .archive-title {
     display: flex;
-    gap: 4px;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+  }
+
+  .archive-title small {
+    margin: 0;
+    font-size: 11px;
   }
 
   .holding-controls button {
+    margin-bottom: 18px;
     padding: 5px 10px;
     border: 1px solid #dce4ef;
     border-radius: 6px;
@@ -567,8 +608,8 @@
   }
 
   h2 {
-    margin: 0 0 6px;
-    font-size: 22px;
+    margin: 0;
+    font-size: 16px;
   }
 
   h3 {
@@ -584,7 +625,6 @@
     line-height: 1.7;
   }
 
-  .heading p,
   .section-heading p {
     margin: 4px 0;
     color: #738196;
@@ -610,8 +650,7 @@
   }
 
   .source,
-  .definition,
-  .method {
+  .definition {
     color: #6b798b;
     font-size: 12px;
   }
@@ -625,13 +664,17 @@
   }
 
   .metrics {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
-    margin: 18px 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    margin: 12px 0;
   }
 
-  .metrics article,
+  .metrics article {
+    padding-left: 10px;
+    border-left: 2px solid #e8eef6;
+  }
+
   .card {
     min-width: 0;
     padding: 20px;
@@ -649,13 +692,9 @@
 
   .metrics strong {
     display: block;
-    margin: 10px 0;
-    font-size: 24px;
+    margin: 2px 0;
+    font-size: 19px;
     font-variant-numeric: tabular-nums;
-  }
-
-  .card {
-    margin-bottom: 18px;
   }
 
   .table-scroll {
@@ -748,11 +787,10 @@
   }
 
   .detail {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid #e0e7ef;
     scroll-margin-top: 20px;
-  }
-
-  .method {
-    padding: 12px 4px;
   }
 
   summary {
@@ -764,20 +802,9 @@
     outline-offset: 3px;
   }
 
-  @media (max-width: 1000px) {
-    .metrics {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
   @media (max-width: 560px) {
-    .card,
-    .metrics article {
+    .card {
       padding: 12px;
-    }
-
-    .metrics strong {
-      font-size: 20px;
     }
 
     .section-heading label {

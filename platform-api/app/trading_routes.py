@@ -57,6 +57,7 @@ from app.strategies.funding_schemas import (
     FundingExecutionContextResponse,
     FundingExitPlanRequest,
     FundingExitPlanResponse,
+    FundingMarketQuotesResponse,
     FundingPositionGroupResponse,
     FundingWorkspaceResponse,
 )
@@ -64,6 +65,7 @@ from app.strategies.funding_workspace import (
     get_funding_execution_context,
     get_funding_instruction_workspace,
     get_funding_instruction_workspace_by_idempotency,
+    get_funding_market_quotes,
     list_funding_position_groups,
     submit_funding_instruction,
 )
@@ -276,6 +278,19 @@ def create_trading_router(api_prefix: str) -> APIRouter:
         return submit_funding_market_command(request, requested_by=principal.user_id)
 
     @router.get(
+        f"{api_prefix}/trading/funding/quotes",
+        response_model=FundingMarketQuotesResponse,
+        tags=["trading"],
+    )
+    def funding_market_quotes(
+        http_request: Request,
+        perpetual_symbol: str | None = Query(default=None, alias="perpetualSymbol"),
+        spot_symbol: str | None = Query(default=None, alias="spotSymbol"),
+    ) -> dict[str, object]:
+        require_principal(http_request)
+        return get_funding_market_quotes(perpetual_symbol=perpetual_symbol, spot_symbol=spot_symbol)
+
+    @router.get(
         f"{api_prefix}/trading/funding/execution-context",
         response_model=FundingExecutionContextResponse,
         tags=["trading"],
@@ -313,10 +328,13 @@ def create_trading_router(api_prefix: str) -> APIRouter:
         tags=["trading"],
     )
     def configure_funding_exit_plan(
-        open_instruction_id: str, request: FundingExitPlanRequest, http_request: Request,
+        open_instruction_id: str,
+        request: FundingExitPlanRequest,
+        http_request: Request,
     ) -> FundingExitPlanResponse:
-        return configure_exit(open_instruction_id, request,
-                              actor=require_principal(http_request).user_id)
+        return configure_exit(
+            open_instruction_id, request, actor=require_principal(http_request).user_id
+        )
 
     @router.get(
         f"{api_prefix}/trading/funding/instructions",

@@ -39,13 +39,6 @@
   <p v-if="data.sectionStatus?.market === 'stale'" class="observation-note"
     >市场观察待更新，当前显示最近有效数据。</p
   >
-  <details class="observation-note">
-    <summary>查看口径</summary>
-    <p
-      >中证官方成分与同日行情匹配；换手率取有效成分中位数。仅完整覆盖的收盘观测进入历史分位，不使用当前成分回填历史。</p
-    >
-    <p>均线偏离是价格过热的观察项，不替代成分股换手率或市场广度；高拥挤不等于立即下跌。</p>
-  </details>
 </template>
 <script setup lang="ts">
   import { computed, ref } from 'vue';
@@ -72,9 +65,6 @@
   ];
   const activeSort = ref<{ key: string; direction: 'ascending' | 'descending' }>();
   const normalizeCode = (code?: string) => code?.split('.')[0].toUpperCase();
-  const preferredOrder = new Map(
-    observationGroups[0].rows.map((row, i) => [normalizeCode(row[1]), i]),
-  );
   const numeric = (value: EquityValue | undefined) =>
     value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 
@@ -85,31 +75,28 @@
     const prices = new Map(
       (props.data.indices || []).map((row) => [normalizeCode(row.code) || row.name, row]),
     );
-    return [...new Set([...trading.keys(), ...prices.keys()])]
-      .sort(
-        (a, b) => (preferredOrder.get(a) ?? Infinity) - (preferredOrder.get(b) ?? Infinity) || 0,
-      )
-      .map((key) => {
-        const trade = trading.get(key);
-        const price = prices.get(key);
-        const values: Record<string, EquityValue | undefined> = {
-          name: trade?.name || price?.name || key,
-          advancing: trade?.advancingPct,
-          rank: trade?.turnoverRank,
-          top20: trade?.top20AmountPct,
-          deviation60: price?.deviation60,
-          drawdown252: price?.drawdown252,
-          coverage: trade ? trade.count + '/' + trade.expected : null,
-          turnover: trade?.medianTurnover,
-          sampleDays: trade?.sampleCount,
-          deviation20: price?.deviation20,
-          deviation200: price?.deviation200,
-          membershipDate: trade?.membershipDate,
-          tradeDate: trade?.date,
-          priceDate: price?.date,
-        };
-        return { key, values, coverage: trade?.expected ? trade.count / trade.expected : null };
-      });
+    return observationGroups[0].rows.map(([name, code]) => {
+      const key = normalizeCode(code) || code;
+      const trade = trading.get(key);
+      const price = prices.get(key);
+      const values: Record<string, EquityValue | undefined> = {
+        name,
+        advancing: trade?.advancingPct,
+        rank: trade?.turnoverRank,
+        top20: trade?.top20AmountPct,
+        deviation60: price?.deviation60,
+        drawdown252: price?.drawdown252,
+        coverage: trade ? trade.count + '/' + trade.expected : null,
+        turnover: trade?.medianTurnover,
+        sampleDays: trade?.sampleCount,
+        deviation20: price?.deviation20,
+        deviation200: price?.deviation200,
+        membershipDate: trade?.membershipDate,
+        tradeDate: trade?.date,
+        priceDate: price?.date,
+      };
+      return { key, values, coverage: trade?.expected ? trade.count / trade.expected : null };
+    });
   });
 
   const sortedRows = computed(() => {
@@ -154,14 +141,23 @@
     margin-bottom: 8px;
   }
 
-  .participation-table tr > :first-child {
+  .participation-table tbody th {
     position: sticky;
+    z-index: 1;
     left: 0;
     background: #fff;
   }
 
-  .participation-table thead tr > :first-child {
+  .participation-table thead th {
+    position: sticky;
+    z-index: 2;
+    top: 0;
     background: #edf4f9;
+  }
+
+  .participation-table thead th:first-child {
+    z-index: 3;
+    left: 0;
   }
 
   .participation-heading h2 {
@@ -176,12 +172,14 @@
   }
 
   .participation-table {
-    overflow-x: auto;
+    max-block-size: min(360px, 55vh);
+    overflow: auto;
   }
 
   table {
     width: 100%;
-    border-collapse: collapse;
+    border-spacing: 0;
+    border-collapse: separate;
     font-size: 13px;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
@@ -213,9 +211,5 @@
     margin: 8px 0 0;
     color: #536980;
     font-size: 12px;
-  }
-
-  summary {
-    cursor: pointer;
   }
 </style>

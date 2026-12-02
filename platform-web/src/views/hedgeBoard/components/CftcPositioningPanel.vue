@@ -16,8 +16,7 @@
       </div>
     </div>
 
-    <GoldPositioningPanel v-if="selectedKey === 'gold'" />
-    <div v-else-if="loading" class="cftc-empty">正在读取已落库的 CFTC 序列…</div>
+    <div v-if="loading" class="cftc-empty">正在读取 CFTC 持仓…</div>
     <div v-else-if="error" class="cftc-empty cftc-empty--error">{{ error }}</div>
     <div v-else-if="!selectedMarket" class="cftc-empty">当前没有可用的 CFTC 观测。</div>
     <template v-else>
@@ -89,9 +88,8 @@
   import { getCommodityDashboardV1, type MacroDashboardSeries } from '@/api/hedgeResearch';
 
   import SourceSeriesPlot from '../charts/SourceSeriesPlot.vue';
-  import GoldPositioningPanel from './GoldPositioningPanel.vue';
 
-  type MarketKey = 'gold' | 'silver' | 'copper' | 'wti' | 'naturalGas';
+  type MarketKey = 'silver' | 'copper' | 'wti' | 'naturalGas';
   type MarketConfig = { key: MarketKey; label: string; net: string; percentile: string };
   type Row = {
     key: MarketKey;
@@ -103,7 +101,6 @@
   };
 
   const markets: MarketConfig[] = [
-    { key: 'gold', label: '黄金', net: 'cftcGoldNet', percentile: 'cftcGoldPercentile' },
     { key: 'silver', label: '白银', net: 'cftcSilverNet', percentile: 'cftcSilverPercentile' },
     { key: 'copper', label: '铜', net: 'cftcCopperNet', percentile: 'cftcCopperPercentile' },
     { key: 'wti', label: 'WTI', net: 'cftcWtiNet', percentile: 'cftcWtiPercentile' },
@@ -114,7 +111,7 @@
       percentile: 'cftcNaturalGasPercentile',
     },
   ];
-  const selectedKey = ref<MarketKey>('gold');
+  const selectedKey = ref<MarketKey>('silver');
   const groups = shallowRef<Record<string, MacroDashboardSeries[]>>({});
   const loading = ref(true);
   const error = ref('');
@@ -188,7 +185,7 @@
 
 <style scoped lang="less">
   .cftc-panel {
-    padding: 0 20px 18px;
+    padding: 8px 14px 14px;
     color: var(--hedge-cool-text, #18313c);
   }
 

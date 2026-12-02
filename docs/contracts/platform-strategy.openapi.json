@@ -1481,6 +1481,34 @@
         "title": "CrossSpreadAbnormalOrderResponse",
         "type": "object"
       },
+      "CrossSpreadClosePoint": {
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "integer"
+          },
+          "bucket": {
+            "title": "Bucket",
+            "type": "integer"
+          },
+          "fromTicks": {
+            "default": false,
+            "title": "Fromticks",
+            "type": "boolean"
+          },
+          "spread": {
+            "title": "Spread",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "bucket",
+          "spread"
+        ],
+        "title": "CrossSpreadClosePoint",
+        "type": "object"
+      },
       "CrossSpreadCloseResult": {
         "properties": {
           "executionBatch": {
@@ -1515,6 +1543,79 @@
           "exitPlan"
         ],
         "title": "CrossSpreadCloseResult",
+        "type": "object"
+      },
+      "CrossSpreadDistribution": {
+        "properties": {
+          "p10": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P10"
+          },
+          "p25": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P25"
+          },
+          "p50": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P50"
+          },
+          "p75": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P75"
+          },
+          "p90": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P90"
+          },
+          "sampleCount": {
+            "title": "Samplecount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sampleCount",
+          "p10",
+          "p25",
+          "p50",
+          "p75",
+          "p90"
+        ],
+        "title": "CrossSpreadDistribution",
         "type": "object"
       },
       "CrossSpreadExitEvaluationResponse": {
@@ -1891,6 +1992,74 @@
           }
         },
         "title": "CrossSpreadExitPlanUpdateRequest",
+        "type": "object"
+      },
+      "CrossSpreadHistory": {
+        "properties": {
+          "archiveThrough": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archivethrough"
+          },
+          "bucketMs": {
+            "title": "Bucketms",
+            "type": "integer"
+          },
+          "closePoints": {
+            "items": {
+              "$ref": "#/components/schemas/CrossSpreadClosePoint"
+            },
+            "title": "Closepoints",
+            "type": "array"
+          },
+          "distribution": {
+            "$ref": "#/components/schemas/CrossSpreadDistribution"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/CrossSpreadPoint"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "sessionDistribution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/CrossSpreadSessionDistribution"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessiondistribution"
+          },
+          "windowEnd": {
+            "title": "Windowend",
+            "type": "integer"
+          },
+          "windowStart": {
+            "title": "Windowstart",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "windowStart",
+          "windowEnd",
+          "bucketMs",
+          "archiveThrough",
+          "points",
+          "distribution"
+        ],
+        "title": "CrossSpreadHistory",
         "type": "object"
       },
       "CrossSpreadHistoryPointResponse": {
@@ -2686,6 +2855,49 @@
         "title": "CrossSpreadPendingOpenTriggerResponse",
         "type": "object"
       },
+      "CrossSpreadPoint": {
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "integer"
+          },
+          "bucket": {
+            "title": "Bucket",
+            "type": "integer"
+          },
+          "buySpread": {
+            "title": "Buyspread",
+            "type": "string"
+          },
+          "midSpread": {
+            "title": "Midspread",
+            "type": "string"
+          },
+          "sample": {
+            "enum": [
+              "paired_sample",
+              "minute_close",
+              "partial_minute_close"
+            ],
+            "title": "Sample",
+            "type": "string"
+          },
+          "sellSpread": {
+            "title": "Sellspread",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "bucket",
+          "midSpread",
+          "buySpread",
+          "sellSpread",
+          "sample"
+        ],
+        "title": "CrossSpreadPoint",
+        "type": "object"
+      },
       "CrossSpreadPositionOverviewResponse": {
         "properties": {
           "abnormalOrders": {
@@ -2996,6 +3208,212 @@
           "preparedAt"
         ],
         "title": "CrossSpreadPreflightResponse",
+        "type": "object"
+      },
+      "CrossSpreadScenario": {
+        "additionalProperties": false,
+        "properties": {
+          "additionalExecutionCost": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                    "type": "string"
+                  }
+                ],
+                "ge": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Additionalexecutioncost"
+          },
+          "carryCash": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Carrycash"
+          },
+          "direction": {
+            "enum": [
+              "buy_spread",
+              "sell_spread"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "entrySpread": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              }
+            ],
+            "title": "Entryspread"
+          },
+          "exitSpread": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              }
+            ],
+            "title": "Exitspread"
+          },
+          "fxAssumption": {
+            "const": "explicit_1_to_1",
+            "title": "Fxassumption",
+            "type": "string"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 1000000,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              }
+            ],
+            "title": "Quantity"
+          },
+          "tradingFees": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                    "type": "string"
+                  }
+                ],
+                "ge": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tradingfees"
+          }
+        },
+        "required": [
+          "direction",
+          "quantity",
+          "entrySpread",
+          "exitSpread",
+          "fxAssumption"
+        ],
+        "title": "CrossSpreadScenario",
+        "type": "object"
+      },
+      "CrossSpreadScenarioResult": {
+        "properties": {
+          "breakEvenExitSpread": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Breakevenexitspread"
+          },
+          "netPnl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Netpnl"
+          },
+          "pricePnl": {
+            "title": "Pricepnl",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pricePnl",
+          "netPnl",
+          "breakEvenExitSpread"
+        ],
+        "title": "CrossSpreadScenarioResult",
+        "type": "object"
+      },
+      "CrossSpreadSessionDistribution": {
+        "properties": {
+          "p10": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P10"
+          },
+          "p50": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P50"
+          },
+          "p90": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P90"
+          },
+          "sampleCount": {
+            "title": "Samplecount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sampleCount",
+          "p10",
+          "p50",
+          "p90"
+        ],
+        "title": "CrossSpreadSessionDistribution",
         "type": "object"
       },
       "CrossSpreadSnapshotResponse": {
@@ -6084,6 +6502,129 @@
           "quantity"
         ],
         "title": "FundingMarketCommandRequest",
+        "type": "object"
+      },
+      "FundingMarketQuoteLeg": {
+        "properties": {
+          "ask": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Ask",
+            "type": "string"
+          },
+          "bid": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Bid",
+            "type": "string"
+          },
+          "mid": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Mid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bid",
+          "ask",
+          "mid"
+        ],
+        "title": "FundingMarketQuoteLeg",
+        "type": "object"
+      },
+      "FundingMarketQuotesResponse": {
+        "properties": {
+          "asOf": {
+            "format": "date-time",
+            "title": "Asof",
+            "type": "string"
+          },
+          "basis": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Basis",
+            "type": "string"
+          },
+          "dataQualityState": {
+            "title": "Dataqualitystate",
+            "type": "string"
+          },
+          "executableSpread": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Executablespread",
+            "type": "object"
+          },
+          "fundingRate": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fundingrate"
+          },
+          "nextFundingTime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextfundingtime"
+          },
+          "perpetualQuote": {
+            "$ref": "#/components/schemas/FundingMarketQuoteLeg"
+          },
+          "perpetualSymbol": {
+            "title": "Perpetualsymbol",
+            "type": "string"
+          },
+          "spotQuote": {
+            "$ref": "#/components/schemas/FundingMarketQuoteLeg"
+          },
+          "spotSymbol": {
+            "title": "Spotsymbol",
+            "type": "string"
+          },
+          "symbolOptions": {
+            "items": {
+              "$ref": "#/components/schemas/FundingSymbolOption"
+            },
+            "title": "Symboloptions",
+            "type": "array"
+          },
+          "venue": {
+            "title": "Venue",
+            "type": "string"
+          }
+        },
+        "required": [
+          "venue",
+          "spotSymbol",
+          "perpetualSymbol",
+          "symbolOptions",
+          "spotQuote",
+          "perpetualQuote",
+          "fundingRate",
+          "nextFundingTime",
+          "basis",
+          "executableSpread",
+          "dataQualityState",
+          "asOf"
+        ],
+        "title": "FundingMarketQuotesResponse",
         "type": "object"
       },
       "FundingOpenSizingResponse": {
@@ -12391,6 +12932,114 @@
         ]
       }
     },
+    "/api/v1/research/strategies/cross-spread/history": {
+      "get": {
+        "operationId": "cross_spread_trend_api_v1_research_strategies_cross_spread_history_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "default": "30d",
+              "enum": [
+                "7d",
+                "30d",
+                "90d",
+                "3y",
+                "all"
+              ],
+              "title": "Window",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resolution",
+            "required": false,
+            "schema": {
+              "default": "15m",
+              "enum": [
+                "5m",
+                "15m",
+                "1h",
+                "4h",
+                "1d"
+              ],
+              "title": "Resolution",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrossSpreadHistory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cross Spread Trend",
+        "tags": [
+          "strategy-research"
+        ]
+      }
+    },
+    "/api/v1/research/strategies/cross-spread/scenario": {
+      "post": {
+        "operationId": "calculate_cross_spread_scenario_api_v1_research_strategies_cross_spread_scenario_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrossSpreadScenario"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrossSpreadScenarioResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Calculate Cross Spread Scenario",
+        "tags": [
+          "strategy-research"
+        ]
+      }
+    },
     "/api/v1/research/strategies/data-status": {
       "get": {
         "operationId": "status_api_v1_research_strategies_data_status_get",
@@ -12731,6 +13380,101 @@
           }
         },
         "summary": "Replay",
+        "tags": [
+          "strategy-research"
+        ]
+      }
+    },
+    "/api/v1/research/strategies/funding/analysis": {
+      "get": {
+        "operationId": "funding_analysis_api_v1_research_strategies_funding_analysis_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "board",
+              "enum": [
+                "board",
+                "trend",
+                "basis",
+                "borrow",
+                "oi"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "symbol",
+            "required": false,
+            "schema": {
+              "default": "BTC",
+              "maxLength": 24,
+              "title": "Symbol",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "default": "30d",
+              "enum": [
+                "7d",
+                "30d",
+                "90d",
+                "3y",
+                "all"
+              ],
+              "title": "Window",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resolution",
+            "required": false,
+            "schema": {
+              "default": "15m",
+              "enum": [
+                "5m",
+                "15m",
+                "1h",
+                "4h",
+                "1d"
+              ],
+              "title": "Resolution",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Funding Analysis",
         "tags": [
           "strategy-research"
         ]
@@ -16094,6 +16838,71 @@
           }
         },
         "summary": "Funding Positions",
+        "tags": [
+          "trading"
+        ]
+      }
+    },
+    "/api/v1/trading/funding/quotes": {
+      "get": {
+        "operationId": "funding_market_quotes_api_v1_trading_funding_quotes_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "perpetualSymbol",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Perpetualsymbol"
+            }
+          },
+          {
+            "in": "query",
+            "name": "spotSymbol",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Spotsymbol"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FundingMarketQuotesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Funding Market Quotes",
         "tags": [
           "trading"
         ]

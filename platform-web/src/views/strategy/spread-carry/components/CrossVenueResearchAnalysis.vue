@@ -1,711 +1,727 @@
 <template>
-  <div class="spread-page">
-    <section class="spread-overview">
-      <article class="spread-card"
-        ><header>实时三价差</header
-        ><table
-          ><thead
-            ><tr><th>口径</th><th>当前观测</th><th>可用性</th></tr></thead
-          ><tbody
-            ><tr v-for="(name, key) in spreadNames" :key="key"
-              ><td>{{ name }}</td
-              ><td>{{ latest?.data?.[key] ?? '未知' }}</td
-              ><td>{{ latest?.stale ? '时间或行情覆盖不足' : '可观察；不代表成交' }}</td></tr
-            ></tbody
-          ></table
-        ></article
-      >
-      <article class="spread-card"
-        ><header>机会分析</header
-        ><div class="analysis-grid"
-          ><div class="analysis-head"
-            ><span>窗口</span><span>样本数</span><span>10%</span><span>50%</span
-            ><span>90%</span></div
-          ><div class="analysis-row"
-            ><strong>所选窗口</strong><span>{{ distribution?.sampleCount ?? '未知' }}</span
-            ><span>{{ distribution?.p10 ?? '未知' }}</span
-            ><span>{{ distribution?.p50 ?? '未知' }}</span
-            ><span>{{ distribution?.p90 ?? '未知' }}</span></div
-          ></div
-        ><p>等权 1 秒有效样本；开市、时钟或覆盖不足时不计算机会排名。</p></article
-      >
-    </section>
-    <section class="spread-chart-card">
-      <div class="spread-chart-toolbar"
-        ><h3>跨所价差走势</h3
-        ><div class="spread-series-inline"
-          ><button
-            class="series-switch"
-            :class="{ 'is-active': showSpread }"
-            @click="showSpread = !showSpread"
-            >价差</button
-          ><button
-            class="series-switch"
-            :class="{ 'is-active': showGoldPrice }"
-            @click="showGoldPrice = !showGoldPrice"
-            >黄金价格</button
-          ></div
-        ></div
-      >
-      <p v-if="!rows.length" role="status">{{
-        history?.data?.emptyReason || '正在读取跨所观测；缺失报价不填零。'
-      }}</p>
-      <p v-if="showGoldPrice" role="status">黄金价格历史尚未随研究序列发布，未用最新价填充历史。</p>
-      <div ref="mainChartRef" class="spread-chart"></div>
-    </section>
-    <section class="statistics-section">
-      <div class="section-head"><h3>统计分析</h3><p>所选窗口 · 等权 1 秒收盘</p></div>
-      <div class="statistics-grid">
-        <article class="stats-card stats-card--summary"
-          ><header class="stats-card__header"><span>统计分布</span></header
-          ><div class="stats-kpi-grid"
-            ><div v-for="item in stats" :key="item.label" class="stats-kpi"
-              ><span>{{ item.label }}</span
-              ><strong>{{ item.value }}</strong></div
-            ></div
-          ><div ref="distributionRef" class="mini-chart"></div
-        ></article>
-        <article class="stats-card"
-          ><header>季节图表</header
-          ><div class="seasonal-chart research-empty">{{ seasonalMessage }}</div></article
-        >
-        <article class="stats-card"
-          ><header>月度热力矩阵</header
-          ><div class="heatmap-table"
-            ><div class="heatmap-row heatmap-head"
-              ><span>年份</span><span v-for="month in 12" :key="month">{{ month }}月</span></div
-            ><div class="heatmap-row"
-              ><span class="heatmap-year">{{ year }}</span
-              ><span v-for="month in 12" :key="month" class="heatmap-cell">—</span></div
-            ></div
-          ><p>完整月度覆盖尚未验证，未生成月度收益或季节规律。</p></article
-        >
+  <section class="cross-research" aria-label="跨所价差研究">
+    <article class="trend-card">
+      <header class="trend-header">
+        <div>
+          <h3>跨所价差走势</h3>
+          <p>Bybit XAUTUSDT − MT5 XAUUSD <span>·</span> U/oz（USD≈USDT）</p>
+        </div>
+        <div class="trend-controls">
+          <div class="ranges" role="group" aria-label="价差时间范围">
+            <button
+              v-for="item in windows"
+              :key="item.value"
+              type="button"
+              :aria-pressed="range === item.value"
+              @click="range = item.value"
+              >{{ item.label }}</button
+            >
+          </div>
+          <ResearchResolutionSelect v-model="resolution" label="跨所价差时间级别" />
+        </div>
+      </header>
+      <div class="quote-row" aria-label="最新配对报价">
+        <template v-if="liveQuote">
+          <span>{{ liveQuote.time }} 北京时间 · {{ liveQuote.status }}</span>
+          <button type="button" @click="useQuote('buy_spread', liveQuote.buy, liveQuote.time)">
+            买入价差 <strong>{{ formatQuote(liveQuote.buy) }}</strong>
+          </button>
+          <button type="button" @click="useQuote('sell_spread', liveQuote.sell, liveQuote.time)">
+            卖出价差 <strong>{{ formatQuote(liveQuote.sell) }}</strong>
+          </button>
+        </template>
+        <span v-else>{{ quotePending ? '正在读取最新配对报价…' : '暂无有效的最新配对报价' }}</span>
       </div>
-    </section>
-  </div>
+      <div class="plot-frame" :aria-busy="loading">
+        <div
+          ref="plotRef"
+          v-show="points.length > 0 || closePoints.length > 0"
+          class="trend-plot"
+          role="img"
+          aria-label="跨所报价与K线收盘价差时间序列"
+          @click="selectPlot"
+        ></div>
+        <div v-if="loading" class="plot-empty" role="status">正在读取价差历史…</div>
+        <div v-else-if="failed" class="plot-empty" role="alert">
+          <strong>价差历史暂时无法读取</strong>
+          <button type="button" @click="load">重试</button>
+        </div>
+        <div
+          v-else-if="history && !points.length && !closePoints.length"
+          class="plot-empty"
+          role="status"
+        >
+          <strong>所选范围内没有可核验的双腿价差</strong>
+          <span v-if="history.archiveThrough"
+            >最近可用观测：{{ dateTime(history.archiveThrough) }}</span
+          >
+          <button
+            v-if="history.archiveThrough && range !== 'all'"
+            type="button"
+            @click="range = 'all'"
+            >查看全部已归档价差</button
+          >
+        </div>
+      </div>
+      <footer v-if="points.length" class="chart-foot">
+        <span>样本：{{ shortDate(points[0].at) }} – {{ shortDate(lastPoint!.at) }}（UTC+8）</span>
+        <span v-if="distribution?.sampleCount">
+          {{ distribution.sampleCount }} 个有效样本 · 中位 {{ formatQuote(distribution.p50) }}
+          <template v-if="hasBand">
+            · P10–P90 {{ formatQuote(distribution.p10) }} 至
+            {{ formatQuote(distribution.p90) }}</template
+          >
+        </span>
+        <span
+          >{{ intervalLabel }} · 缺口断线<span v-if="hasPartial"> · 空心菱形：部分分钟</span></span
+        >
+        <span v-if="coverageEndsEarly" class="coverage-gap">所选区间末段无可核验报价</span>
+      </footer>
+      <footer v-if="closePoints.length" class="chart-foot">
+        <span
+          >K线收盘价差：{{ shortDate(closePoints[0].at) }} –
+          {{ shortDate(closePoints.at(-1)!.at) }}（UTC+8）</span
+        >
+        <span>同一时点的 XAUTUSDT 与 XAUUSD+ 收盘价之差，仅供行情研究。</span>
+        <span v-if="hasTickCloses">早期 MT5 收盘值由历史报价聚合至 5 分钟。</span>
+      </footer>
+      <div v-if="activePoint" class="quote-row chart-quote" aria-label="图中历史报价">
+        <span
+          >{{ dateTime(activePoint.at) }} ·
+          {{ selectedPoint ? '图中选点' : '最近有效历史点' }}</span
+        >
+        <template v-if="activePoint.sample !== 'partial_minute_close'">
+          <button
+            type="button"
+            @click="useQuote('buy_spread', activePoint.buySpread, dateTime(activePoint.at))"
+          >
+            带入买入 {{ formatQuote(activePoint.buySpread) }}
+          </button>
+          <button
+            type="button"
+            @click="useQuote('sell_spread', activePoint.sellSpread, dateTime(activePoint.at))"
+          >
+            带入卖出 {{ formatQuote(activePoint.sellSpread) }}
+          </button>
+        </template>
+        <span v-else>部分分钟，请选择有效报价带入试算</span>
+      </div>
+    </article>
+
+    <article class="study-card">
+      <header>
+        <h3>价差统计分析</h3>
+        <p v-if="loading">读取统计样本…</p>
+        <p v-else-if="distribution?.sampleCount">
+          中间价差 · {{ distribution.sampleCount }} 个有效抽样点 · U/oz
+        </p>
+        <p v-else>所选范围暂无可用统计样本。</p>
+      </header>
+      <dl>
+        <div v-for="item in percentiles" :key="item.key">
+          <dt>{{ item.label }}</dt>
+          <dd>{{ formatQuote(distribution?.[item.key]) }}</dd>
+        </div>
+      </dl>
+      <table v-if="history?.sessionDistribution && distribution?.sampleCount">
+        <caption>北京时间 · 中间价差（U/oz）</caption>
+        <thead
+          ><tr
+            ><th scope="col">时段</th><th scope="col">样本</th><th scope="col">P10</th
+            ><th scope="col">中位</th><th scope="col">P90</th></tr
+          ></thead
+        >
+        <tbody>
+          <tr v-for="row in sessionRows" :key="row.key">
+            <th scope="row"
+              >{{ row.label }}<small>{{ row.hours }}</small></th
+            >
+            <td>{{ row.stats?.sampleCount ?? 0 }}</td>
+            <td>{{ formatQuote(row.stats?.p10) }}</td>
+            <td>{{ formatQuote(row.stats?.p50) }}</td>
+            <td>{{ formatQuote(row.stats?.p90) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else-if="distribution?.sampleCount">请选择一小时或更细的时间级别比较盘中时段。</p>
+    </article>
+
+    <CrossSpreadScenarioCalculator ref="calculator" />
+  </section>
 </template>
+
 <script setup lang="ts">
-  import { computed, onMounted, ref, watch, type Ref } from 'vue';
+  import { computed, onUnmounted, ref, shallowRef, watch, type Ref } from 'vue';
+  import type { LineSeriesOption } from 'echarts';
+  import { MarkAreaComponent, MarkLineComponent } from 'echarts/components';
   import { useECharts } from '@/hooks/web/useECharts';
-  import type { ResearchResponse } from '@/api/platform/strategyResearch';
+  import { useKeepAliveActive } from '@/hooks/web/useKeepAliveActive';
+  import {
+    researchCrossSpreadHistory,
+    researchLatest,
+    type CrossSpreadHistory,
+    type CrossSpreadScenario,
+    type CrossSpreadWindow,
+    type ResearchResolution,
+    type ResearchResponse,
+  } from '@/api/platform/strategyResearch';
+  import CrossSpreadScenarioCalculator from './CrossSpreadScenarioCalculator.vue';
+  import ResearchResolutionSelect from '../../shared/ResearchResolutionSelect.vue';
 
-  const props = defineProps<{ history?: ResearchResponse; latest?: ResearchResponse }>();
-  const rows = computed(() => props.history?.data?.rows || []);
-  const distribution = computed(() => props.history?.data?.distribution);
-  const spreadNames = { midSpread: '中间价差', buySpread: '买价差', sellSpread: '卖价差' };
-  const showSpread = ref(true),
-    showGoldPrice = ref(false);
-  const year = new Date().getFullYear();
-  const seasonalMessage = '已恢复季节图表位置；尚无完整年度覆盖，无法计算可信的季节曲线。';
-  const stats = computed(() => [
-    { label: '有效秒样本', value: distribution.value?.sampleCount ?? '未知' },
-    { label: '有效毫秒', value: distribution.value?.validDurationMs ?? '未知' },
-    { label: '中位价差', value: distribution.value?.p50 ?? '未知' },
-    {
-      label: 'P10 / P90',
-      value: `${distribution.value?.p10 ?? '未知'} / ${distribution.value?.p90 ?? '未知'}`,
-    },
-  ]);
-  const mainChartRef = ref<HTMLDivElement>(),
-    distributionRef = ref<HTMLDivElement>();
-  const chart = useECharts(mainChartRef as Ref<HTMLDivElement>),
-    histogram = useECharts(distributionRef as Ref<HTMLDivElement>);
-  function render() {
-    void chart.setOptions({
-      color: ['#d79a1e', '#cf3f4f', '#2db87c'],
-      tooltip: { trigger: 'axis' },
-      legend: {
-        data: Object.values(spreadNames),
-        selected: (chart.getInstance()?.getOption()?.legend as any)?.[0]?.selected || {
-          中间价差: true,
-          买价差: false,
-          卖价差: false,
+  const windows: { value: CrossSpreadWindow; label: string }[] = [
+    { value: '7d', label: '近7日' },
+    { value: '30d', label: '近30日' },
+    { value: '90d', label: '近90日' },
+    { value: '3y', label: '近3年' },
+    { value: 'all', label: '全部' },
+  ];
+  const metrics = [
+    { key: 'midSpread', name: '中间价差', color: '#916a29' },
+    { key: 'buySpread', name: '买入价差', color: '#286a98' },
+    { key: 'sellSpread', name: '卖出价差', color: '#62766a' },
+  ] as const;
+  const percentiles = [
+    { key: 'p10', label: '10% 分位' },
+    { key: 'p25', label: '25% 分位' },
+    { key: 'p50', label: '50% 分位（中位数）' },
+    { key: 'p75', label: '75% 分位' },
+    { key: 'p90', label: '90% 分位' },
+  ] as const;
+  const sessions = [
+    { key: 'asia', label: '亚洲', hours: '08–16' },
+    { key: 'europe', label: '欧洲', hours: '16–21' },
+    { key: 'us', label: '美国', hours: '21–08' },
+  ];
+  const dateFmt = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const timeFmt = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const shortDate = (at: number) => dateFmt.format(at);
+  const dateTime = (at: number) => shortDate(at) + ' ' + timeFmt.format(at);
+  const formatQuote = (value?: string | null) => (value == null ? '—' : Number(value).toFixed(2));
+
+  const range = ref<CrossSpreadWindow>('30d');
+  const resolution = ref<ResearchResolution>('15m');
+  const history = shallowRef<CrossSpreadHistory>();
+  const loading = ref(false);
+  const failed = ref(false);
+  type Point = CrossSpreadHistory['points'][number];
+  const selectedPoint = shallowRef<Point>();
+  const calculator = ref<InstanceType<typeof CrossSpreadScenarioCalculator>>();
+  function useQuote(direction: CrossSpreadScenario['direction'], value: string, time: string) {
+    calculator.value?.useQuote(direction, value, time);
+  }
+  let request: AbortController | undefined;
+  async function load() {
+    request?.abort();
+    const controller = new AbortController();
+    request = controller;
+    loading.value = true;
+    failed.value = false;
+    history.value = undefined;
+    selectedPoint.value = undefined;
+    try {
+      const data = await researchCrossSpreadHistory(
+        range.value,
+        resolution.value,
+        controller.signal,
+      );
+      if (!controller.signal.aborted) history.value = data;
+    } catch {
+      if (!controller.signal.aborted) failed.value = true;
+    } finally {
+      if (!controller.signal.aborted) loading.value = false;
+    }
+  }
+  watch([range, resolution], load, { immediate: true });
+  onUnmounted(() => request?.abort());
+
+  const points = computed(() => history.value?.points ?? []);
+  const closePoints = computed(() => history.value?.closePoints ?? []);
+  const hasTickCloses = computed(() => closePoints.value.some((point) => point.fromTicks));
+  const lastPoint = computed(() => points.value.at(-1));
+  const distribution = computed(() => history.value?.distribution);
+  const hasBand = computed(() => {
+    const d = distribution.value;
+    return !!(d?.p10 != null && d.p90 != null && Number(d.p10) < Number(d.p90));
+  });
+  const sessionRows = computed(() =>
+    sessions.map((session) => ({
+      ...session,
+      stats: history.value?.sessionDistribution?.[session.key],
+    })),
+  );
+  const activePoint = computed(
+    () =>
+      selectedPoint.value ??
+      [...points.value].reverse().find((point) => point.sample !== 'partial_minute_close'),
+  );
+
+  const latest = shallowRef<ResearchResponse>();
+  const quotePending = ref(true);
+  const pageActive = useKeepAliveActive();
+  watch(pageActive, (active, _, onCleanup) => {
+    if (!active) return;
+    const controller = new AbortController();
+    let timer: number;
+    async function update() {
+      try {
+        if (!document.hidden) latest.value = await researchLatest('cross-gold', controller.signal);
+      } catch {
+        if (!controller.signal.aborted) latest.value = undefined;
+      } finally {
+        if (!controller.signal.aborted) {
+          quotePending.value = false;
+          timer = window.setTimeout(update, 15_000);
+        }
+      }
+    }
+    void update();
+    onCleanup(() => {
+      controller.abort();
+      window.clearTimeout(timer);
+    });
+  });
+  const liveQuote = computed(() => {
+    const response = latest.value;
+    const data = response?.data;
+    if (
+      !response ||
+      response.stale ||
+      !['available', 'provisional'].includes(response.status) ||
+      !data ||
+      data.quality?.length ||
+      !response.receivedAt
+    )
+      return;
+    const at = Date.parse(response.receivedAt);
+    const { buySpread: buy, sellSpread: sell } = data;
+    if (
+      !Number.isFinite(at) ||
+      typeof buy !== 'string' ||
+      typeof sell !== 'string' ||
+      !Number.isFinite(Number(buy)) ||
+      !Number.isFinite(Number(sell))
+    )
+      return;
+    return {
+      buy,
+      sell,
+      time: dateTime(at),
+      status: response.status === 'provisional' ? '待归档' : '已归档',
+    };
+  });
+  const hasPartial = computed(() => points.value.some((p) => p.sample === 'partial_minute_close'));
+  const coverageEndsEarly = computed(
+    () =>
+      !!lastPoint.value &&
+      history.value!.windowEnd - lastPoint.value.at >
+        Math.max(86_400_000, history.value!.bucketMs * 2),
+  );
+  const intervalLabel = computed(() => {
+    const minutes = (history.value?.bucketMs ?? 0) / 60_000;
+    if (minutes >= 1440) return '每 ' + minutes / 1440 + ' 日取一个观测';
+    if (minutes >= 60) return '每 ' + minutes / 60 + ' 小时取一个观测';
+    return '每 ' + minutes + ' 分钟取一个观测';
+  });
+
+  const plotRef = ref<HTMLDivElement>();
+  const chart = useECharts(plotRef as Ref<HTMLDivElement>);
+  chart.echarts.use([MarkAreaComponent, MarkLineComponent]);
+  function selectPlot(event: MouseEvent) {
+    const instance = chart.getInstance();
+    const bounds = plotRef.value?.getBoundingClientRect();
+    if (!instance || !bounds) return;
+    const x = event.clientX - bounds.left;
+    const y = event.clientY - bounds.top;
+    if (!instance.containPixel({ gridIndex: 0 }, [x, y])) return;
+    const [at] = instance.convertFromPixel({ gridIndex: 0 }, [x, y]) as number[];
+    const point = points.value.reduce<Point | undefined>(
+      (nearest, item) =>
+        !nearest || Math.abs(item.at - at) < Math.abs(nearest.at - at) ? item : nearest,
+      undefined,
+    );
+    if (!point) return;
+    const column = Number(instance.convertToPixel({ xAxisIndex: 0 }, point.at));
+    if (Math.abs(column - x) > 14 || Math.abs(point.at - at) > (history.value?.bucketMs ?? 0))
+      return;
+    const legend = (instance.getOption().legend as { selected?: Record<string, boolean> }[])?.[0]
+      ?.selected;
+    if (
+      closePoints.value.length &&
+      !metrics.some(
+        ({ name, key }) =>
+          legend?.[name] &&
+          Math.abs(Number(instance.convertToPixel({ yAxisIndex: 0 }, Number(point[key]))) - y) < 10,
+      )
+    )
+      return;
+    selectedPoint.value = point;
+    if (point.sample === 'partial_minute_close') return;
+    const sides = metrics
+      .slice(1)
+      .filter(({ name }) => legend?.[name])
+      .map((side) => ({
+        ...side,
+        distance: Math.abs(
+          Number(instance.convertToPixel({ yAxisIndex: 0 }, Number(point[side.key]))) - y,
+        ),
+      }))
+      .sort((left, right) => left.distance - right.distance);
+    const side = sides[0];
+    if (side && side.distance <= 7 && side.distance !== sides[1]?.distance) {
+      useQuote(
+        side.key === 'buySpread' ? 'buy_spread' : 'sell_spread',
+        point[side.key],
+        dateTime(point.at),
+      );
+    }
+  }
+  watch(
+    history,
+    (value) => {
+      if (!value || (!value.points.length && !closePoints.value.length)) return;
+      const selected = (
+        chart.getInstance()?.getOption()?.legend as
+          | { selected?: Record<string, boolean> }[]
+          | undefined
+      )?.[0]?.selected;
+      const series = metrics.map<LineSeriesOption>(({ key, name, color }) => {
+        const data: { value: [number, number | '-']; symbol?: string; symbolSize?: number }[] = [];
+        let previous: number | undefined;
+        for (const point of value.points) {
+          if (previous !== undefined && point.bucket - previous > value.bucketMs) {
+            data.push({ value: [previous + value.bucketMs, '-'] });
+          }
+          const partial = point.sample === 'partial_minute_close';
+          data.push({
+            value: [point.at, Number(point[key])],
+            symbol: partial ? 'emptyDiamond' : 'circle',
+            symbolSize: partial ? 6 : 4,
+          });
+          previous = point.bucket;
+        }
+        const series: LineSeriesOption = {
+          type: 'line' as const,
+          name,
+          data,
+          color,
+          connectNulls: false,
+          lineStyle: { width: 1.6 },
+          showAllSymbol: true,
+        };
+        if (key === 'midSpread' && value.distribution.p50 != null) {
+          series.markLine = {
+            silent: true,
+            symbol: 'none',
+            label: { show: false },
+            lineStyle: { color: '#917847', type: 'dashed', opacity: 0.8 },
+            data: [{ name: '历史中位数', yAxis: Number(value.distribution.p50) }],
+          };
+          if (hasBand.value)
+            series.markArea = {
+              silent: true,
+              label: { show: false },
+              itemStyle: { color: 'rgba(171, 130, 52, .12)' },
+              data: [
+                [
+                  { yAxis: Number(value.distribution.p10) },
+                  { yAxis: Number(value.distribution.p90) },
+                ],
+              ],
+            };
+        }
+        return series;
+      });
+      if (closePoints.value.length) {
+        const data: [number, number | '-'][] = [];
+        let previous: (typeof closePoints.value)[number] | undefined;
+        for (const point of closePoints.value) {
+          if (previous && point.bucket - previous.bucket > value.bucketMs) {
+            data.push([previous.at + 1, '-']);
+          }
+          data.push([point.at, Number(point.spread)]);
+          previous = point;
+        }
+        series.push({
+          type: 'line',
+          name: 'K线收盘价差',
+          data,
+          color: '#446a96',
+          showSymbol: false,
+          sampling: 'lttb',
+          lineStyle: { type: 'dashed', width: 1.4 },
+        });
+      }
+      void chart.setOptions({
+        animation: false,
+        grid: { left: 62, right: 25, top: 38, bottom: 65 },
+        legend: {
+          top: 0,
+          selected: selected ?? { 中间价差: true, 买入价差: false, 卖出价差: false },
         },
-      },
-      xAxis: { type: 'time' },
-      yAxis: { type: 'value', scale: true },
-      dataZoom: [{ type: 'inside' }, { type: 'slider' }],
-      series: showSpread.value
-        ? (props.history?.data?.chartSeries || []).map((s) => ({
-            name: String(s.name),
-            type: 'line' as const,
-            showSymbol: false,
-            connectNulls: false,
-            data: s.data as any,
-          }))
-        : [],
-    });
-    const bins = (distribution.value?.histogram || []) as Array<{ label: string; count: number }>;
-    void histogram.setOptions({
-      tooltip: { trigger: 'axis' },
-      grid: { left: 44, right: 16, top: 20, bottom: 35 },
-      xAxis: {
-        type: 'category',
-        data: bins.map((b) => b.label),
-      },
-      yAxis: { type: 'value', name: '秒样本' },
-      series: [{ type: 'bar', data: bins.map((b) => b.count), itemStyle: { color: '#d79a1e' } }],
-    });
-  }
-  watch(() => [props.history, showSpread.value], render, { deep: true });
-  onMounted(render);
+        tooltip: { trigger: 'axis', valueFormatter: (v) => formatQuote(String(v)) + ' U/oz' },
+        xAxis: {
+          type: 'time',
+          axisLabel: {
+            hideOverlap: true,
+            formatter: (ms: number) =>
+              new Intl.DateTimeFormat('zh-CN', {
+                timeZone: 'Asia/Shanghai',
+                month: '2-digit',
+                day: '2-digit',
+              }).format(ms),
+          },
+          axisPointer: { label: { formatter: ({ value: at }) => dateTime(Number(at)) } },
+        },
+        yAxis: {
+          type: 'value',
+          scale: true,
+          splitNumber: 5,
+          splitLine: { lineStyle: { opacity: 0.4 } },
+        },
+        dataZoom: [
+          { type: 'inside', filterMode: 'none' },
+          { type: 'slider', bottom: 10, height: 20, filterMode: 'none', showDataShadow: false },
+        ],
+        series,
+      });
+    },
+    { flush: 'post' },
+  );
 </script>
+
 <style scoped lang="less">
-  .research-empty {
+  .cross-research {
     display: grid;
-    place-items: center;
-    padding: 30px;
-    color: var(--strategy-text-3);
-    text-align: center;
-  }
-
-  .spread-page {
-    display: flex;
-    flex-direction: column;
-    background: var(--strategy-bg);
-    color: var(--strategy-text-1);
-    gap: 14px;
-  }
-
-  .spread-workspace-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 2px 0;
-  }
-
-  .spread-workspace-head__main {
-    display: flex;
-    flex: 0 0 auto;
-    flex-wrap: nowrap;
-    align-items: center;
-    width: auto;
-    max-width: 100%;
-    min-height: 46px;
-    padding: 5px var(--strategy-space-2);
-    border: 1px solid var(--strategy-border);
-    border-radius: var(--strategy-radius-card);
-    background: var(--strategy-surface);
-    box-shadow: var(--strategy-shadow-soft);
-    gap: var(--strategy-space-2);
-  }
-
-  .workspace-control {
-    display: inline-flex;
-    flex: 0 0 auto;
-    align-items: center;
     min-width: 0;
-    gap: var(--strategy-space-1);
-  }
-
-  .workspace-control span {
-    color: var(--strategy-text-3);
-    font-size: var(--strategy-font-sm);
-    font-weight: 700;
-    letter-spacing: 0;
-    white-space: nowrap;
-  }
-
-  .workspace-control select {
-    width: auto;
-    min-width: 88px;
-    height: var(--strategy-control-height);
-    padding: 0 var(--strategy-space-2);
-    border: 1px solid var(--strategy-border-strong);
-    border-radius: var(--strategy-radius-control);
-    background: var(--strategy-surface);
     color: var(--strategy-text-1);
-    font-size: var(--strategy-font-base);
-    font-weight: 700;
-  }
-
-  .spread-overview {
-    display: grid;
-    grid-template-columns: 1.1fr 1fr;
-    gap: 12px;
-  }
-
-  .spread-card,
-  .spread-chart-card,
-  .stats-card {
-    border: 1px solid var(--strategy-border);
-    border-radius: var(--strategy-radius-panel);
-    background: var(--strategy-surface);
-    box-shadow: var(--strategy-shadow-card);
-  }
-
-  .spread-card,
-  .stats-card {
-    padding: var(--strategy-space-3);
-  }
-
-  .spread-card header,
-  .stats-card header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 16px;
-    color: var(--strategy-text-1);
-    font-size: var(--strategy-font-card-title);
-    font-weight: 800;
-  }
-
-  .spread-card header button {
-    height: var(--strategy-control-height);
-    padding: 0 var(--strategy-space-2);
-    border: 1px solid var(--strategy-border-strong);
-    border-radius: var(--strategy-radius-control);
-    background: var(--strategy-surface);
-    box-shadow: var(--strategy-shadow-soft);
-    color: var(--strategy-text-2);
-    font-size: var(--strategy-font-base);
-    font-weight: 700;
-    cursor: pointer;
-  }
-
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
-  th,
-  td {
-    padding: 10px 0;
-    border-bottom: 1px solid var(--strategy-border-soft);
-    font-size: var(--strategy-font-sm);
-    text-align: left;
-  }
-
-  th {
-    color: var(--strategy-text-3);
-    font-weight: 700;
-  }
-
-  td {
-    color: var(--strategy-text-2);
-    font-weight: 700;
-  }
-
-  .analysis-grid {
-    display: grid;
-    gap: 14px;
-  }
-
-  .analysis-head,
-  .analysis-row {
-    display: grid;
-    grid-template-columns: 1.2fr repeat(4, 1fr);
-    gap: 12px;
-    align-items: center;
-    font-size: var(--strategy-font-sm);
-  }
-
-  .analysis-head {
-    color: var(--strategy-text-faint);
-    font-weight: 700;
-  }
-
-  .analysis-row {
-    color: var(--strategy-text-2);
-  }
-
-  .analysis-row strong {
-    font-size: var(--strategy-font-card-title);
-    font-weight: 800;
-  }
-
-  .spread-chart-card {
-    padding: var(--strategy-space-4) var(--strategy-space-4) var(--strategy-space-2);
-  }
-
-  .spread-chart-toolbar,
-  .section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     gap: 16px;
   }
 
-  .spread-chart-filters,
-  .stats-card__controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
-  }
-
-  .spread-chart-toolbar__left,
-  .spread-chart-toolbar__center,
-  .spread-chart-toolbar__right {
-    display: flex;
-    align-items: center;
-    gap: 10px;
+  .trend-card,
+  .study-card {
     min-width: 0;
-  }
-
-  .spread-chart-toolbar__left {
-    flex: 0 0 auto;
-    flex-wrap: nowrap;
-  }
-
-  .spread-chart-toolbar__center {
-    flex: 1;
-    justify-content: center;
-  }
-
-  .spread-chart-toolbar__right {
-    flex: 0 0 auto;
-    justify-content: flex-end;
-  }
-
-  .spread-series-inline {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .series-switch,
-  .spread-chart-filters input,
-  .spread-chart-filters select,
-  .stats-card__controls input,
-  .stats-card__controls select {
-    height: var(--strategy-control-height);
-    padding: 0 var(--strategy-space-2);
-    border: 1px solid var(--strategy-border-strong);
-    border-radius: var(--strategy-radius-control);
+    padding: 20px;
+    border: 1px solid var(--strategy-border);
+    border-radius: var(--strategy-radius-panel);
     background: var(--strategy-surface);
-    box-shadow: var(--strategy-shadow-soft);
-    color: var(--strategy-text-1);
-    font-size: var(--strategy-font-base);
-    font-weight: 700;
   }
 
-  .series-switch {
-    cursor: pointer;
-  }
-
-  .series-switch.is-active {
-    border-color: var(--strategy-accent-soft);
-    background: var(--strategy-accent-soft);
-    box-shadow: inset 0 0 0 1px var(--strategy-accent-ring);
-    color: var(--strategy-accent-strong);
-  }
-
-  .chart-select {
-    display: grid;
-    gap: 6px;
-  }
-
-  .spread-chart-toolbar__left .chart-select {
-    gap: 0;
-    flex: 0 0 auto;
-  }
-
-  .spread-chart-toolbar__left input,
-  .spread-chart-toolbar__left select {
-    height: var(--strategy-control-height);
-    padding: 0 12px;
-    border: 1px solid var(--strategy-border-strong);
-    border-radius: var(--strategy-radius-control);
-    background: var(--strategy-surface);
-    box-shadow: var(--strategy-shadow-soft);
-    color: var(--strategy-text-1);
-    font-size: var(--strategy-font-base);
-    font-weight: 700;
-    line-height: 1;
-  }
-
-  .spread-chart-toolbar__left input {
-    min-width: 122px;
-  }
-
-  .chart-select span,
-  .section-head p {
-    color: var(--strategy-text-faint);
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
-  .stats-card__header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 18px;
-  }
-
-  .stats-card__header > span {
-    color: var(--strategy-text-1);
-    font-size: var(--strategy-font-card-title);
-    font-weight: 800;
-  }
-
-  .stats-card__controls {
+  .trend-header,
+  .chart-foot,
+  .trend-controls,
+  .quote-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-
-  .stats-card__controls .chart-select {
-    gap: 0;
-  }
-
-  .stats-card__controls input,
-  .stats-card__controls select {
-    height: var(--strategy-control-height);
-    padding: 0 var(--strategy-space-2);
-    border-radius: var(--strategy-radius-control);
-    font-size: var(--strategy-font-base);
-    font-weight: 700;
-  }
-
-  .spread-chart {
-    height: 420px;
-    margin-top: 8px;
-  }
-
-  .domestic-supplement {
-    display: grid;
-    gap: 12px;
-  }
-
-  .domestic-analysis-card,
-  .domestic-realtime-card {
-    padding: 0;
-    overflow: hidden;
-  }
-
-  .domestic-analysis-card header,
-  .domestic-realtime-card header {
-    margin: 0;
-    padding: 16px 18px;
-  }
-
-  .domestic-analysis-scroll {
-    overflow-x: auto;
-    border-top: 1px solid #f2f4f7;
-  }
-
-  .domestic-analysis-table {
-    min-width: 1540px;
-  }
-
-  .domestic-analysis-table th,
-  .domestic-analysis-table td,
-  .domestic-realtime-table th,
-  .domestic-realtime-table td {
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--strategy-border-soft);
-    font-size: var(--strategy-font-sm);
-    text-align: center;
-    white-space: nowrap;
-  }
-
-  .domestic-analysis-table th,
-  .domestic-realtime-table th {
-    background: var(--strategy-table-head-bg);
-    color: var(--strategy-text-3);
-    font-weight: 700;
-  }
-
-  .domestic-analysis-table td,
-  .domestic-realtime-table td {
-    color: var(--strategy-text-2);
-    font-weight: 700;
-  }
-
-  .domestic-realtime-head {
-    display: flex;
-    align-items: center;
     justify-content: space-between;
-    gap: 12px;
-  }
-
-  .domestic-realtime-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .domestic-realtime-toolbar button {
-    height: var(--strategy-control-height);
-    padding: 0 var(--strategy-space-2);
-    border: 1px solid var(--strategy-border-strong);
-    border-radius: var(--strategy-radius-control);
-    background: var(--strategy-surface);
-    box-shadow: var(--strategy-shadow-soft);
-    color: var(--strategy-text-2);
-    font-size: var(--strategy-font-base);
-    font-weight: 700;
-    cursor: pointer;
-  }
-
-  .domestic-realtime-table {
-    width: 100%;
-  }
-
-  .statistics-section {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .section-head h3 {
-    margin: 0;
-    color: var(--strategy-text-1);
-    font-family: var(--strategy-font-sans);
-    font-size: var(--strategy-font-section-title);
-    font-weight: 800;
-  }
-
-  .statistics-grid {
-    display: grid;
-    grid-template-columns: 1.1fr 1fr;
     gap: 14px;
   }
 
-  .stats-card--summary {
-    grid-row: span 2;
+  .trend-controls {
+    justify-content: flex-end;
+    gap: 8px;
   }
 
-  .stats-kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+  .quote-row {
+    justify-content: flex-start;
+    gap: 6px;
+    margin-top: 11px;
+    color: var(--strategy-text-2);
+    font-size: 12px;
   }
 
-  .stats-kpi {
-    padding: 14px;
-    border: 1px solid var(--strategy-border-strong);
-    border-radius: var(--strategy-radius-card);
+  .quote-row > span {
+    padding-right: 5px;
+  }
+
+  .quote-row button {
+    border-color: var(--strategy-border);
     background: var(--strategy-surface-muted);
   }
 
-  .stats-kpi span {
-    display: block;
-    color: var(--strategy-text-3);
+  .quote-row button strong {
+    margin-left: 4px;
+    color: var(--strategy-text-1);
+  }
+
+  .chart-quote {
+    padding-top: 9px;
+    border-top: 1px solid var(--strategy-border);
+  }
+
+  h3 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 750;
+  }
+
+  p {
+    margin: 5px 0 0;
+    color: var(--strategy-text-2);
     font-size: 12px;
-    font-weight: 700;
   }
 
-  .stats-kpi strong {
-    display: block;
-    margin-top: 8px;
-    font-size: 24px;
-    font-weight: 800;
+  p span {
+    padding: 0 3px;
   }
 
-  .is-negative {
-    color: #cb4e5d;
-  }
-
-  .is-positive {
-    color: #22a06b;
-  }
-
-  .is-neutral {
-    color: #314053;
-  }
-
-  .mini-chart {
-    height: 220px;
-    margin-top: 16px;
-  }
-
-  .seasonal-chart {
-    height: 320px;
-  }
-
-  .heatmap-table {
-    display: grid;
-    gap: 8px;
-    overflow-x: auto;
-  }
-
-  .heatmap-row {
-    display: grid;
-    grid-template-columns: 84px repeat(12, minmax(70px, 1fr));
-    gap: 6px;
-    min-width: 980px;
-  }
-
-  .heatmap-row span {
+  .ranges {
     display: flex;
+    flex-wrap: wrap;
+    padding: 3px;
+    gap: 2px;
+    border-radius: 9px;
+    background: var(--strategy-surface-muted);
+  }
+
+  button {
+    min-height: 32px;
+    padding: 3px 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    color: var(--strategy-text-2);
+    font-size: 12px;
+  }
+
+  button:hover {
+    color: var(--strategy-accent-strong);
+  }
+
+  button:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid var(--strategy-accent-strong);
+  }
+
+  .ranges button[aria-pressed='true'] {
+    border-color: var(--strategy-border);
+    background: var(--strategy-surface);
+    color: var(--strategy-accent-strong);
+    font-weight: 750;
+  }
+
+  .plot-frame {
+    margin-top: 19px;
+  }
+
+  .trend-plot {
+    width: 100%;
+    height: 380px;
+  }
+
+  .plot-empty {
+    display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    min-height: 38px;
-    border-radius: 10px;
+    min-height: 250px;
+    border: 1px dashed var(--strategy-border);
+    border-radius: 12px;
+    background: var(--strategy-surface-muted);
+    color: var(--strategy-text-2);
+    font-size: 13px;
+    text-align: center;
+    gap: 9px;
+  }
+
+  .plot-empty button {
+    border-color: var(--strategy-border);
+    background: var(--strategy-surface);
+    color: var(--strategy-accent-strong);
+  }
+
+  .chart-foot {
+    justify-content: flex-start;
+    margin-top: 6px;
+    column-gap: 18px;
+    color: var(--strategy-text-2);
     font-size: 12px;
+    row-gap: 4px;
+  }
+
+  .coverage-gap {
+    color: var(--strategy-text-1);
     font-weight: 700;
   }
 
-  .heatmap-head span {
-    background: var(--strategy-table-head-bg);
-    color: var(--strategy-text-3);
+  .study-card dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+    gap: 12px;
+    margin: 12px 0;
   }
 
-  .heatmap-year {
-    background: var(--strategy-table-head-bg);
+  .study-card dt {
+    color: var(--strategy-text-2);
+    font-size: 12px;
+  }
+
+  .study-card dd {
+    margin: 3px 0 0;
+    font-size: 20px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .study-card p {
+    max-width: 80ch;
+    margin-top: 9px;
+    line-height: 1.65;
+  }
+
+  .study-card table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .study-card th,
+  .study-card td {
+    padding: 7px 5px;
+    border-bottom: 1px solid var(--strategy-border);
+  }
+
+  .study-card th:first-child,
+  .study-card caption {
+    text-align: left;
+  }
+
+  .study-card caption,
+  .study-card small {
     color: var(--strategy-text-2);
   }
 
-  .heatmap-cell.is-warm {
-    background: rgb(217 83 79 / 12%);
-    color: #cf4653;
+  .study-card small {
+    display: block;
   }
 
-  .heatmap-cell.is-cold {
-    background: rgb(46 204 113 / 12%);
-    color: #239b63;
-  }
-
-  @media (max-width: 1320px) {
-    .spread-overview,
-    .statistics-grid,
-    .domestic-supplement {
-      grid-template-columns: 1fr;
+  @media (max-width: 620px) {
+    .trend-card,
+    .study-card {
+      padding: 14px;
     }
 
-    .stats-card--summary {
-      grid-row: auto;
-    }
-  }
-
-  @media (max-width: 980px) {
-    .spread-chart-toolbar,
-    .section-head,
-    .domestic-realtime-head {
-      flex-direction: column;
+    .trend-plot {
+      height: 300px;
     }
 
-    .spread-chart-filters,
-    .stats-card__controls,
-    .domestic-realtime-toolbar {
+    .trend-controls {
       justify-content: flex-start;
     }
 
-    .spread-chart-toolbar__left,
-    .spread-chart-toolbar__center,
-    .spread-chart-toolbar__right {
-      justify-content: flex-start;
-      width: 100%;
-    }
-
-    .spread-chart-toolbar__left {
-      flex-wrap: wrap;
-    }
-  }
-
-  @media (max-width: 900px) {
-    .spread-overview,
-    .statistics-grid,
-    .stats-kpi-grid {
-      grid-template-columns: 1fr;
+    .ranges button {
+      padding-inline: 7px;
     }
   }
 </style>

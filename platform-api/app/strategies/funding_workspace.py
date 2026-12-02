@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from decimal import ROUND_FLOOR, Decimal
 from sqlite3 import Error as SqliteError
 from typing import Any
@@ -120,43 +121,63 @@ def _list_local_funding_pairs(venue_id: str, search: str | None = None) -> list[
     return pairs
 
 
-def get_funding_execution_context(
-    *,
-    perpetual_symbol: str | None,
-    spot_symbol: str | None,
-    notional: Decimal | None,
-    quantity: Decimal | None = None,
+def get_funding_market_quotes(
+    *, perpetual_symbol: str | None, spot_symbol: str | None
 ) -> dict[str, Any]:
+    account, symbol_options, perp_symbol, spot_symbol = _funding_market_selection(
+        perpetual_symbol, spot_symbol
+    )
+    perp_quote, spot_quote = _read_funding_markets(account["account_id"], perp_symbol, spot_symbol)
+    try:
+        observed = [
+            datetime.fromisoformat(str(quote.get("sourceAsOf") or quote["asOf"]))
+            for quote in (perp_quote, spot_quote)
+        ]
+        if any(stamp.tzinfo is None for stamp in observed):
+            raise ValueError("Funding quote timestamp must have a timezone")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Funding quote time is unavailable") from exc
+    return {
+        "venue": account["venue_code"],
+        "perpetualSymbol": perp_symbol,
+        "spotSymbol": spot_symbol,
+        "symbolOptions": symbol_options,
+        **_funding_quote_fields(perp_quote, spot_quote),
+        "dataQualityState": _aggregate_quality(
+            str(perp_quote.get("dataQualityState") or "partial"),
+            str(spot_quote.get("dataQualityState") or "partial"),
+        ),
+        "asOf": min(observed),
+    }
+
+
+def _funding_market_selection(perpetual_symbol: str | None, spot_symbol: str | None):
     account = _funding_account_binding()
-    # Resolve the venue catalog once per context request.  The runtime catalog
-    # is a paginated public read; fetching it once here avoids repeating that
-    # slow operation when the same list is returned as symbolOptions below.
     symbol_options = list_funding_pairs()
     pair = _resolve_pair(
         perpetual_symbol=perpetual_symbol,
         spot_symbol=spot_symbol,
         pairs=symbol_options,
     )
-    perp_symbol = str(pair["perpetualSymbol"])
-    spot_symbol = str(pair["spotSymbol"])
-    requests = [
-        (f"/venue/quotes/{perp_symbol}", "crypto_perp", "linear"),
-        (f"/venue/quotes/{spot_symbol}", "crypto_spot", "spot"),
-        (f"/venue/instruments/{perp_symbol}", "crypto_perp", "linear"),
-        (f"/venue/instruments/{spot_symbol}", "crypto_spot", "spot"),
-    ]
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="funding-context") as pool:
+    return account, symbol_options, pair["perpetualSymbol"], pair["spotSymbol"]
+
+
+def _read_funding_markets(
+    account_id: str, perp_symbol: str, spot_symbol: str, *, include_specs: bool = False
+) -> list[dict[str, Any]]:
+    legs = ((perp_symbol, "crypto_perp", "linear"), (spot_symbol, "crypto_spot", "spot"))
+    resources = ("quotes", "instruments") if include_specs else ("quotes",)
+    with ThreadPoolExecutor(
+        max_workers=len(legs) * len(resources), thread_name_prefix="funding"
+    ) as pool:
         futures = [
             pool.submit(
                 _runtime_get,
-                path,
-                params={
-                    "accountId": account["account_id"],
-                    "instrumentType": instrument_type,
-                    "category": category,
-                },
+                f"/venue/{resource}/{symbol}",
+                params={"accountId": account_id, "instrumentType": kind, "category": category},
             )
-            for path, instrument_type, category in requests
+            for resource in resources
+            for symbol, kind, category in legs
         ]
         values: list[dict[str, Any]] = []
         for future in futures:
@@ -164,7 +185,36 @@ def get_funding_execution_context(
             if not isinstance(payload, dict):
                 raise HTTPException(status_code=502, detail="Funding market response is malformed")
             values.append(payload)
-        perp_quote, spot_quote, perp_spec, spot_spec = values
+    return values
+
+
+def _funding_quote_fields(perp_quote: dict[str, Any], spot_quote: dict[str, Any]) -> dict[str, Any]:
+    funding_rate = perp_quote.get("fundingRate")
+    return {
+        "spotQuote": spot_quote,
+        "perpetualQuote": perp_quote,
+        "fundingRate": _decimal_text(Decimal(str(funding_rate)))
+        if funding_rate not in (None, "")
+        else None,
+        "nextFundingTime": perp_quote.get("nextFundingTime"),
+        "basis": _decimal_text(Decimal(str(spot_quote["mid"])) - Decimal(str(perp_quote["mid"]))),
+        "executableSpread": _executable_basis(perp_quote, spot_quote),
+    }
+
+
+def get_funding_execution_context(
+    *,
+    perpetual_symbol: str | None,
+    spot_symbol: str | None,
+    notional: Decimal | None,
+    quantity: Decimal | None = None,
+) -> dict[str, Any]:
+    account, symbol_options, perp_symbol, spot_symbol = _funding_market_selection(
+        perpetual_symbol, spot_symbol
+    )
+    perp_quote, spot_quote, perp_spec, spot_spec = _read_funding_markets(
+        account["account_id"], perp_symbol, spot_symbol, include_specs=True
+    )
     active_balance = _balance_snapshot(account["account_id"], QUOTE_CURRENCY)
     reservation_summary = _reservation_summary(account["account_id"], QUOTE_CURRENCY)
     readiness = get_funding_controlled_live_readiness(
@@ -202,14 +252,6 @@ def get_funding_execution_context(
         perp_quote=perp_quote,
         spot_quote=spot_quote,
     )
-    funding_rate = (
-        _decimal_text(Decimal(str(perp_quote["fundingRate"])))
-        if perp_quote.get("fundingRate") not in (None, "")
-        else None
-    )
-    next_funding_time = perp_quote.get("nextFundingTime")
-    basis = Decimal(str(perp_quote["mid"])) - Decimal(str(spot_quote["mid"]))
-    executable_spread = _executable_spread(perp_quote, spot_quote)
     active_available_balance = (
         Decimal(str(active_balance["availableBalance"]))
         if active_balance is not None and active_balance["availableBalance"] is not None
@@ -226,12 +268,7 @@ def get_funding_execution_context(
         "spotSymbol": spot_symbol,
         "perpetualSymbol": perp_symbol,
         "symbolOptions": symbol_options,
-        "spotQuote": spot_quote,
-        "perpetualQuote": perp_quote,
-        "fundingRate": funding_rate,
-        "nextFundingTime": next_funding_time,
-        "basis": _decimal_text(basis),
-        "executableSpread": executable_spread,
+        **_funding_quote_fields(perp_quote, spot_quote),
         "tickSize": {
             "spot": spot_spec["priceTick"],
             "perpetual": perp_spec["priceTick"],
@@ -1310,23 +1347,23 @@ def _aggregate_quality(*values: str) -> str:
     return "complete" if all(value == "complete" for value in values) else "partial"
 
 
-def _executable_spread(
+def _executable_basis(
     perp_quote: dict[str, Any], spot_quote: dict[str, Any]
 ) -> dict[str, str | None]:
-    """Show the two-sided spread using executable, not midpoint, prices."""
+    """Both executable sides use spot minus perpetual, in quote currency."""
     try:
         perp_bid = Decimal(str(perp_quote["bid"]))
         perp_ask = Decimal(str(perp_quote["ask"]))
         spot_bid = Decimal(str(spot_quote["bid"]))
         spot_ask = Decimal(str(spot_quote["ask"]))
-        open_spread = perp_bid - spot_ask
-        close_spread = spot_bid - perp_ask
-        open_pct = open_spread / spot_ask * 100 if spot_ask > 0 else None
-        close_pct = close_spread / perp_ask * 100 if perp_ask > 0 else None
+        open_basis = spot_ask - perp_bid
+        close_basis = spot_bid - perp_ask
+        open_pct = open_basis / spot_ask * 100 if spot_ask > 0 else None
+        close_pct = close_basis / spot_bid * 100 if spot_bid > 0 else None
         return {
-            "open": _decimal_text(open_spread),
+            "open": _decimal_text(open_basis),
             "openPercent": _decimal_text(open_pct),
-            "close": _decimal_text(close_spread),
+            "close": _decimal_text(close_basis),
             "closePercent": _decimal_text(close_pct),
             "perpetualBid": _decimal_text(perp_bid),
             "perpetualAsk": _decimal_text(perp_ask),

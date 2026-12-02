@@ -325,3 +325,85 @@ def test_missing_daily_candle_only_admits_matching_completed_regular_close(
     )
     assert (result[1][-1][1] == Decimal("123.45")) == expected
     assert bool(result[3]["quote_quality_flags"]) == expected
+
+
+def test_yahoo_completed_volume_matches_close_and_uses_prior_twenty_average():
+    from datetime import UTC, datetime, timedelta
+
+    latest = datetime.now(UTC).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ) - timedelta(days=1)
+    timestamps = [
+        int((latest - timedelta(days=offset)).timestamp()) for offset in range(21, -1, -1)
+    ]
+    payload = {
+        "chart": {
+            "result": [
+                {
+                    "timestamp": timestamps,
+                    "meta": {
+                        "exchangeTimezoneName": "UTC",
+                        "regularMarketTime": timestamps[-1],
+                        "currentTradingPeriod": {"regular": {"end": timestamps[-1]}},
+                    },
+                    "indicators": {
+                        "quote": [
+                            {
+                                "close": list(range(100, 122)),
+                                "volume": list(range(1000, 1022)),
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+    result = asyncio.run(
+        MarketDetailProvider(timeout_seconds=1, user_agent="test")._fetch_yahoo_history(
+            _Client(payload), "spy", "SPY"
+        )
+    )
+    metadata = result[3]
+    assert metadata["closed_volume"] == Decimal("1021")
+    assert metadata["closed_volume_date"] == latest.date().isoformat()
+    assert metadata["volume_average20"] == Decimal("1010.5")
+    assert metadata["volume_20_total"] == Decimal("20210")
+
+    bars = payload["chart"]["result"][0]["indicators"]["quote"][0]
+    bars["volume"][-7] = None
+    provider = MarketDetailProvider(timeout_seconds=1, user_agent="test")
+    incomplete = asyncio.run(provider._fetch_yahoo_history(_Client(payload), "spy", "SPY"))[3]
+    assert incomplete["closed_volume"] == Decimal("1021")
+    assert incomplete["volume_average20"] is None
+    bars["volume"][-1] = None
+    missing = asyncio.run(provider._fetch_yahoo_history(_Client(payload), "spy", "SPY"))[3]
+    assert missing["closed_volume_date"] is None
+    assert missing["closed_volume"] is None
+
+
+def test_yahoo_zero_or_missing_volume_is_not_published():
+    from datetime import UTC, datetime, timedelta
+
+    day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    payload = {
+        "chart": {
+            "result": [
+                {
+                    "timestamp": [int(day.timestamp())],
+                    "meta": {
+                        "exchangeTimezoneName": "UTC",
+                        "regularMarketTime": int(day.timestamp()),
+                        "currentTradingPeriod": {"regular": {"end": int(day.timestamp())}},
+                    },
+                    "indicators": {"quote": [{"close": [100], "volume": [0]}]},
+                }
+            ]
+        }
+    }
+    result = asyncio.run(
+        MarketDetailProvider(timeout_seconds=1, user_agent="test")._fetch_yahoo_history(
+            _Client(payload), "spy", "SPY"
+        )
+    )
+    assert result[3]["closed_volume"] is None
+    assert result[3]["closed_volume_date"] is None

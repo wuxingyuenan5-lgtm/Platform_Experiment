@@ -6,7 +6,7 @@ SQLite remains the approved local Platform database. This document owns persiste
 
 | Class | Examples |
 |---|---|
-| Reference/master | legal entity, fund, strategy, venue, account, instrument |
+| Reference/master | legal entity, fund, strategy, venue, account, instrument, contract specification and bindings |
 | Identity/access | users, sessions and recovery tickets |
 | Command/execution | trade commands, orders, batches and Runtime evidence |
 | Operational projection | monitoring positions, PnL and exit plans |
@@ -14,8 +14,18 @@ SQLite remains the approved local Platform database. This document owns persiste
 | Formal projection | formal positions, PnL and NAV |
 | Risk/approval | Kill Switch, execution risk and Live Trading Session |
 | Reconciliation/operations | differences, reports, alerts and recovery evidence |
+| Read model/cache | freshness-labelled dashboard summaries and replaceable provider caches |
 
-A table has one owner and one authority class.
+A table has one owner and one authority class. Platform-owned reference and master records retain audited mutations.
+
+Command and journal records preserve idempotent lifecycle evidence and explicit unknown results. Immutable financial facts retain source identities and content-hash conflict detection. Operational projections support low-latency monitoring. Formal projections are rebuildable from immutable facts and keep the rules in the [financial facts contract](../contracts/FINANCIAL_FACTS.md). SQL snapshots under `references/database/` preserve historical evidence.
+
+## Numerical and temporal rules
+
+- Exchange money, price, quantity, multiplier and FX values as exact decimal strings with explicit currencies or units.
+- Keep source time, ingestion time and data-quality state on financial and external records. Preserve missing values, native timestamps and trading calendars.
+- Treat stablecoin and fiat amounts as separate currencies unless the owning contract defines the conversion.
+- Record corrections as new facts, differences or audited adjustments. Display and caching preserve financial fact authority.
 
 ## Shared infrastructure
 
@@ -116,6 +126,8 @@ inspection; never merge or delete them as part of a structure check.
 
 ## A-share schema version 21
 
+The refresh-run table records each collection attempt. The dataset snapshots hold the latest normalized payloads, and the history table holds chart, hot-stock, Shenwan and BTC/gold intraday cumulative-volatility observations. These records retain source, fetch time, status and refresh-run provenance. The frontend reads this research projection exclusively through Platform API.
+
 Version 20 remains immutable. Version 21 rebuilds the three research tables under their status checks and refresh-run foreign keys, repairing databases originally created by the retired repository DDL guard. Valid rows are copied unchanged; invalid statuses or orphan references abort and roll back the migration rather than being discarded. Migration DDL and its ledger entry share a savepoint.
 
 `research_a_share_pool_config` is a singleton configuration row with ordered codes, version and update time. It imports the existing core-pool membership once. Market snapshots retain their own source and observation times; membership edits do not manufacture fresh prices. Personal focus uses authenticated `user_id` and optimistic `row_version` in the existing watchlist owner. The legacy global focus snapshot is retained but is not distributed to every account.
@@ -145,6 +157,10 @@ The Owner-authorized local maintenance on 2026-09-08 subsequently backed up both
 Version 24 adds `account_capital_movements` (native evidence, scope and nullable classified amount), `account_capital_coverage` (successful bounded reads), `account_capital_sync` (independent attempt/error state), and `account_valuation_rates` (timestamped USD rates). Version 25 records valuation source provenance. Amounts/rates remain decimal strings and timestamps UTC; unknown classification is null. Additive migrations preserve existing account, execution and accounting rows. Bybit UTA/Funding and MT5 history backfill starts at the earliest local equity observation. These tables support monitoring only; calculation semantics belong to `../contracts/LIVE_ACCOUNT_OBSERVABILITY.md`.
 
 
+## Account history read progress version 29
+
+Migration 29 adds `account_read_jobs`, keyed by `(account_id, job)`, for attempt/success times and failure state in history and settlement reads. Current observation status stays in `account_sync_status` and capital-history health in `account_capital_sync`. Snapshots retain coverage, full-audit time, observed read time and window duration for incremental reads across restarts. These records report read progress.
+
 ## Strategy research schema version 30
 
 Migration 30 is additive under the existing initializer and checksum ledger. `strategy_research_repository.py` owns `research_strategy_parts`, `research_strategy_capture`, `research_strategy_experiments` and `research_strategy_drafts`. They are research metadata, not financial facts, commands or a second trading ledger. Runtime never opens the Platform database.
@@ -155,9 +171,11 @@ The 2026-10-28 approved reclamation only removes sealed active-spool segments st
 
 SQLite journal mode and synchronous settings are not weakened. The ingest guard requires FULL or stronger; WAL additionally requires an upstream WAL-reset-fixed SQLite release (3.51.3+, the 3.50.7 branch or the 3.44.6 branch). Check the actually loaded library, not the sqlite CLI version. Existing DELETE/FULL installations need no WAL migration.
 
-Research backup first snapshots the configured research SQLite, then copies exactly its sealed shard and experiment-artifact references with checksums. `scripts/strategy_research_ops.py verify-backup` checks integrity and manifest consistency in an isolated read-only restore. It does not copy an active spool as if it were sealed, or roll back a live trading database. Large result payloads remain in Parquet; SQLite keeps task status/summary/reference. Cancellation is checked during bounded computation; interrupted running tasks return to queued on restart. Rollback is disabling the two research lifecycle flags while preserving additive tables/files; original business database restoration requires controlled maintenance.
+Research backup first snapshots the configured research SQLite and reads its sealed shard and experiment-artifact references. Under a backup parent, each SHA-256 is stored once in `.research-backup-objects/`. Each new package contains its own `platform.db` and `manifest.json`, with the original shard filenames hard-linked to read-only objects on the same filesystem. The archive inputs and the packaged bytes are verified against the catalog. Existing flat packages with independent files use the same verification and restore layout. Operators can make independent byte copies for an isolated restore or a separate backup device.
 
 `VG_STRATEGY_RESEARCH_DATABASE_PATH`, when set, selects the separate research catalog, projections, cursors, private drafts and experiments through `strategy_research_database.py`; unset hosts retain their existing business-store location. A configured missing destination fails instead of creating empty history. Cutover is an explicit offline copy that preserves source tables, indexes and manifest rowids; it is not a new service or trading ledger. Business initialization still owns its ordered schema migrations; the copy does not introduce an independent migration authority. Back up both business and research databases plus referenced Parquet. The research package's legacy filename `platform.db` does not establish business backup coverage. Current host paths, verified backup locations and recovery across reclaimed spool coverage belong to the [Runbook](../operations/RUNBOOK.md#research-database-and-acknowledged-spool-recovery-2026-10-28).
+
+The API applies the funding basis conversion once to the configured research SQLite before serving research or starting its worker. The transaction converts projections, their cursor tail, draft parameters and experiment inputs, then records `funding-spot-minus-perpetual.v1` in `research_strategy_storage_migrations`. Create and verify an online backup of the configured research SQLite before the first restart with this change. Original Parquet remains sealed, so historical artifact readers convert the prior sign according to the [research data contract](../contracts/RESEARCH_DATA.md#strategy-pretrade-research-v1).
 
 
 ## Strategy research serving projection version 31

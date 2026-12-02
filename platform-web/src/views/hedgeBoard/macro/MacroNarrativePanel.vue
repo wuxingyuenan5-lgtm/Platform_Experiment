@@ -1,215 +1,145 @@
 <template>
   <div class="macro-narratives">
-    <header class="narrative-header"
-      ><div
-        ><small>MACRO NARRATIVES</small><h2>宏观主题与叙事</h2
-        ><p>经济状态 · 市场定价 · 叙事轮动</p></div
-      ><button :disabled="loading" @click="load">{{
-        loading ? '读取中…' : '刷新观察'
-      }}</button></header
+    <p v-if="error" role="alert"
+      >宏观主题读取失败。<button type="button" :disabled="loading" @click="load">重试</button></p
     >
-    <p v-if="error" role="alert">读取失败，请重试。{{ data ? '已保留上次观察。' : '' }}</p>
-    <p v-if="!data" role="status">{{ loading ? '正在读取本地宏观历史…' : '暂无宏观叙事数据' }}</p>
+    <p v-if="!data" role="status">{{ loading ? '正在读取宏观主题…' : '暂无宏观主题数据' }}</p>
     <template v-else>
       <section class="narrative-section">
-        <div class="section-head"
-          ><div
-            ><h3>宏观状态 · 最新证据</h3
-            ><p>增长与通胀确定观察象限，政策、流动性、财政和风险溢价提供背景。</p></div
-          ><div class="segmented"
-            ><button
+        <div class="section-head">
+          <nav class="segmented" aria-label="宏观状态视图">
+            <button
+              v-for="tab in evidenceTabs"
+              :key="tab.id"
+              type="button"
+              :aria-pressed="evidenceView === tab.id"
+              @click="evidenceView = tab.id"
+              >{{ tab.label }}</button
+            >
+          </nav>
+          <div
+            v-if="evidenceView === 'evidence'"
+            class="segmented"
+            role="group"
+            aria-label="宏观状态地区"
+          >
+            <button
               v-for="region in regions"
               :key="region.id"
+              type="button"
               :aria-pressed="market === region.id"
               @click="market = region.id"
               >{{ region.label }}</button
+            >
+          </div>
+        </div>
+        <template v-if="evidenceView === 'evidence'">
+          <div class="state-heading"
+            ><strong>{{ regime }}</strong
+            ><span>3期均值相对前3期变化</span></div
+          >
+          <div class="evidence-grid"
+            ><article v-for="row in state?.evidence" :key="row.dimension"
+              ><small>{{ row.dimension }}</small
+              ><b
+                >{{ row.value === null ? '—' : num(Number(row.value)) }}
+                <em>{{ row.value === null ? '' : displayUnit(row.unit) }}</em></b
+              ><p>{{ row.label || '暂无对应指标' }}</p
+              ><span
+                >{{ row.date || '暂无观测' }} ·
+                {{
+                  row.status === 'ready'
+                    ? '可用'
+                    : row.status === 'no_data'
+                    ? '待补充'
+                    : '来源待更新'
+                }}</span
+              ><div v-if="row.delta !== null">3期变化 {{ signed(Number(row.delta)) }}</div
+              ><a
+                v-if="safeUrl(row.url)"
+                :href="safeUrl(row.url)"
+                target="_blank"
+                rel="noopener noreferrer"
+                >{{ row.source || '参考来源' }} ↗</a
+              ></article
             ></div
-          ></div
-        >
-        <div class="state-heading"
-          ><strong>{{ regime }}</strong
-          ><span>3期均值相对前3期变化 · 当前数据版本</span></div
-        >
-        <div class="evidence-grid"
-          ><article v-for="row in state?.evidence" :key="row.dimension"
-            ><small>{{ row.dimension }}</small
-            ><b
-              >{{ row.value === null ? '—' : num(Number(row.value)) }}
-              <em>{{ row.value === null ? '' : displayUnit(row.unit) }}</em></b
-            ><p>{{ row.label || '暂无对应指标' }}</p
-            ><span
-              >{{ row.date || '暂无观测' }} ·
-              {{
-                row.status === 'ready' ? '可用' : row.status === 'no_data' ? '待补充' : '来源待更新'
-              }}</span
-            ><div v-if="row.delta !== null">3期变化 {{ signed(Number(row.delta)) }}</div
-            ><a
-              v-if="safeUrl(row.url)"
-              :href="safeUrl(row.url)"
-              target="_blank"
-              rel="noopener noreferrer"
-              >{{ row.source || '参考来源' }} ↗</a
-            ></article
-          ></div
-        >
-        <p class="method-note"
-          >宏观状态只描述最新证据；下方历史日期只回看市场定价，不代表当时可获得的宏观数据。</p
-        >
+          >
+        </template>
+        <div v-else-if="evidenceView === 'framework'" class="evidence-tab-content lens-grid">
+          <article v-for="lens in lenses" :key="lens.name">
+            <b>{{ lens.name }}</b>
+            <p>{{ lens.meaning }}</p>
+            <small>{{ lens.evidence }}</small>
+          </article>
+        </div>
+        <div v-else class="evidence-tab-content methodology">
+          <p
+            >价格用20期收益率，利率与利差用20期差值。使用此前最多252期、至少126期的同类变化计算标准分数。多指标主题按标示方向等权合成，取共同观测日。</p
+          >
+          <p
+            >地图纵轴是强度相对5个有效观测前的变化。地图仅采用距离所选日期14天内的观测。连续观测间隔超过14天后重建样本，轨迹遇超过7天的空档断线。</p
+          >
+          <p
+            >宏观状态使用月末有效观测，连续6个月齐备后比较最近3个月与前3个月的均值。月内日频数据使用最近有效值，历史数据采用当前修订版本。</p
+          >
+        </div>
       </section>
 
       <section class="narrative-section map-section">
-        <div class="section-head"
-          ><div class="matrix-heading"
-            ><span>STRENGTH MAP</span><h3>宏观叙事地图</h3
-            ><p>横轴：20期变化强度；纵轴：最近5期强度变化。σ为历史标准差单位。</p></div
-          ><label
-            >观察日期
-            <input
-              type="date"
-              aria-label="叙事地图日期"
-              :min="data.dates[0]"
-              :max="data.asOf || undefined"
-              :value="end"
-              @change="setDate(($event.target as HTMLInputElement).value)" /></label
-        ></div>
-        <p class="method-note"
-          >价格与利率代理，不是新闻情绪或持仓拥挤度；各点显示自身实际观测日期，超过14天不进入地图。</p
+        <ResearchScatter
+          title="宏观叙事地图"
+          :points="map.points"
+          :x-bounds="[-map.domain.x, map.domain.x]"
+          :y-bounds="[-map.domain.y, map.domain.y]"
+          :axis-decimals="1"
+          :quadrants="quadrants"
+          :selected="selected"
+          x-label="20期变化强度（σ）"
+          y-label="5期强度变化（σ）"
+          name-label="主题"
+          show-names
+          avoid-label-overlap
+          @select="select"
         >
-        <div class="matrix-legend">
-          <span class="matrix-legend--leader">强势升温 {{ quadrants.leader }}</span>
-          <span class="matrix-legend--improving">弱势修复 {{ quadrants.improving }}</span>
-          <span class="matrix-legend--weakening">强势降温 {{ quadrants.weakening }}</span>
-          <span class="matrix-legend--lagging">弱势回落 {{ quadrants.lagging }}</span>
-        </div>
-        <div v-if="map.points.length" class="narrative-map">
-          <svg ref="motionPlot" viewBox="0 0 1100 500" role="img" aria-label="宏观叙事轮动地图">
-            <rect
-              x="65"
-              y="65"
-              width="485"
-              height="185"
-              class="matrix-zone matrix-zone--improving"
-            />
-            <rect x="550" y="65" width="485" height="185" class="matrix-zone matrix-zone--leader" />
-            <rect
-              x="65"
-              y="250"
-              width="485"
-              height="185"
-              class="matrix-zone matrix-zone--lagging"
-            />
-            <rect
-              x="550"
-              y="250"
-              width="485"
-              height="185"
-              class="matrix-zone matrix-zone--weakening"
-            />
-            <line x1="65" x2="1035" y1="250" y2="250" class="crosshair" />
-            <line x1="550" x2="550" y1="65" y2="435" class="crosshair" />
-            <text x="80" y="87" class="quadrant">弱势修复</text>
-            <text x="1020" y="87" text-anchor="end" class="quadrant">强势升温</text>
-            <text x="80" y="420" class="quadrant">弱势回落</text>
-            <text x="1020" y="420" text-anchor="end" class="quadrant">强势降温</text>
-            <text x="550" y="470" text-anchor="middle" class="axis-label">20期变化强度 →</text>
-            <text
-              x="25"
-              y="250"
-              transform="rotate(-90 25 250)"
-              text-anchor="middle"
-              class="axis-label"
-            >
-              5期强度变化 →
-            </text>
-            <text x="65" y="452" class="axis-label">{{ signed(-map.domain.x) }}σ</text>
-            <text x="550" y="452" text-anchor="middle" class="axis-label">0</text>
-            <text x="1035" y="452" text-anchor="end" class="axis-label">
-              {{ signed(map.domain.x) }}σ
-            </text>
-            <text x="52" y="70" text-anchor="end" class="axis-label">
-              {{ signed(map.domain.y) }}
-            </text>
-            <text x="52" y="437" text-anchor="end" class="axis-label">
-              {{ signed(-map.domain.y) }}
-            </text>
-            <g
-              v-for="row in map.points"
-              :key="row.driver.id"
-              class="narrative-point"
-              role="button"
-              tabindex="0"
-              :aria-label="`查看${row.driver.label}`"
-              @click="select(row.driver.id)"
-              @keydown.enter="select(row.driver.id)"
-              @keydown.space.prevent="select(row.driver.id)"
-              :opacity="!selected || selected === row.driver.id ? 1 : 0.4"
-            >
-              <line
-                v-if="Math.abs(row.labelY - row.y) > 20"
-                :x1="row.x"
-                :y1="row.y"
-                :x2="row.labelX"
-                :y2="row.labelY - 4"
-                stroke="#607080"
-                stroke-width=".6"
+          <template #controls>
+            <label>
+              观察日期
+              <input
+                type="date"
+                aria-label="叙事地图日期"
+                :min="data.dates[0]"
+                :max="data.asOf || undefined"
+                :value="end"
+                @change="setDate(($event.target as HTMLInputElement).value)"
               />
-              <circle
-                :cx="row.x"
-                :cy="row.y"
-                :r="selected === row.driver.id ? 7 : 6"
-                :fill="row.color"
-                :stroke="selected === row.driver.id ? '#1d4ed8' : '#fff'"
-              />
-              <text :x="row.labelX" :y="row.labelY" class="point-label">
-                {{ row.driver.label }}
-              </text>
-              <title>
-                {{ row.driver.label }} · {{ row.point.date }} · 强度 {{ signed(row.point.score) }}σ
-                · 5期变化 {{ signed(row.point.momentum!) }}σ
-              </title>
-            </g>
-          </svg>
-        </div>
-        <p v-else role="status">该日期暂无满足历史长度要求的主题。</p>
-        <div class="date-slider"
-          ><span>{{ data.dates[0] }}</span
-          ><input
-            type="range"
-            aria-label="叙事地图时间轴"
-            min="0"
-            :max="data.dates.length - 1"
-            :value="dateIndex"
-            @input="dateIndex = Number(($event.target as HTMLInputElement).value)"
-          /><span>{{ end }}</span
-          ><button @click="dateIndex = data.dates.length - 1">最新</button></div
-        >
-        <p v-if="excluded.length" class="method-note"
-          >未进入当前地图：{{
-            excluded.map((d) => `${d.label}（${d.date || '历史不足'}）`).join('、')
-          }}</p
-        >
-        <div class="map-table-wrap"
-          ><table
-            ><thead
-              ><tr
-                ><th>主题</th><th>定价强度</th><th>5期变化</th><th>观测日</th><th>代理含义</th></tr
-              ></thead
-            ><tbody
-              ><tr
-                v-for="row in sortedRows"
-                :key="row.driver.id"
-                :class="{ chosen: selected === row.driver.id }"
-                ><th
-                  ><button @click="select(row.driver.id)"
-                    ><i :style="{ background: row.color }"></i>{{ row.driver.label }}</button
-                  ></th
-                ><td>{{ signed(row.point.score) }}σ</td><td>{{ signed(row.point.momentum!) }}σ</td
-                ><td>{{ row.point.date }}</td
-                ><td>{{ row.driver.meaning }}</td></tr
-              ></tbody
-            ></table
-          ></div
-        >
+            </label>
+          </template>
+          <template #data>
+            <div class="map-table-wrap" tabindex="0" role="region" aria-label="宏观叙事地图数据"
+              ><table
+                ><thead
+                  ><tr
+                    ><th>主题</th><th>定价强度</th><th>5期变化</th><th>观测日</th
+                    ><th>代理含义</th></tr
+                  ></thead
+                ><tbody
+                  ><tr
+                    v-for="row in sortedRows"
+                    :key="row.driver.id"
+                    :class="{ chosen: selected === row.driver.id }"
+                    ><th
+                      ><button @click="select(row.driver.id)"
+                        ><i :style="{ background: row.color }"></i>{{ row.driver.label }}</button
+                      ></th
+                    ><td>{{ signed(row.point.score) }}σ</td
+                    ><td>{{ signed(row.point.momentum!) }}σ</td><td>{{ row.point.date }}</td
+                    ><td>{{ row.driver.meaning }}</td></tr
+                  ></tbody
+                ></table
+              ></div
+            >
+          </template>
+        </ResearchScatter>
       </section>
 
       <section class="narrative-section">
@@ -254,10 +184,11 @@
           ><article v-for="source in chosen.sources" :key="source.id"
             ><b>{{ source.label }}</b
             ><span
-              >{{ source.id }} · {{ source.direction > 0 ? '正向' : '反向' }} ·
+              >{{ source.direction > 0 ? '正向' : '反向' }} ·
               {{ source.transform === 'ratio' ? '价格比值变化' : '数值差变化' }}</span
             ><small
-              >{{ source.date || '暂无历史' }} · {{ source.status }} · {{ source.source }}</small
+              >{{ source.date || '暂无历史' }} ·
+              {{ source.status === 'ready' ? '' : '数据待更新 · ' }}{{ source.source }}</small
             ><a
               v-if="safeUrl(source.url)"
               :href="safeUrl(source.url)"
@@ -268,38 +199,14 @@
           ></div
         ></section
       >
-
-      <section class="narrative-section"
-        ><h3>宏观叙事观察框架</h3
-        ><p>状态回答经济发生了什么；叙事回答市场正在定价什么。两者可能背离。</p
-        ><div class="lens-grid"
-          ><article v-for="lens in lenses" :key="lens.name"
-            ><b>{{ lens.name }}</b
-            ><p>{{ lens.meaning }}</p
-            ><small>{{ lens.evidence }}</small></article
-          ></div
-        ></section
-      >
-      <details class="narrative-section"
-        ><summary>指标构成与计算口径</summary
-        ><p
-          >基础信号为连续21个有效观测形成的20期变化：价格使用末值/初值−1，利率和利差使用末值−初值。对照此前最多252个同类变化、至少126个样本计算Z分数；当前变化不进入自身基准。历史方差为零时不计算。多腿主题按注明方向等权平均标准分数，只使用所有腿的共同日期。</p
-        ><p
-          >纵轴为当前强度减去5个共同有效观测前的强度；两端相隔超过14天则留空。原始连续观测间隔超过14天会重新预热，曲线在超过7天的缺口处断开。20期/5期是各自来源的有效观测，不强行等同同一交易所的交易日。</p
-        ><p
-          >来源历史较短的主题只展示实际可计算区间；无补值、无模拟历史、无新闻情绪或持仓推断。地图可保留14天以内最近值，明列各主题实际日期。宏观证据采用每月最后有效值，最近3个月均值减前3个月均值，必须连续6个月；日频数据的当月值可能尚未月结。宏观历史为当前修订版本，不构成无前视回测。</p
-        ><p
-          >数据随既有后台采集更新；页面读取本地存储，不触发外部采集。财政、生产率和真实持仓尚无完整证据时，不据此自动判断财政再通胀、生产率繁荣或拥挤交易。</p
-        ></details
-      >
     </template>
   </div>
 </template>
 <script setup lang="ts">
-  import { useChartReveal } from '@/hooks/web/chartMotion';
-  import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
+  import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
   import { getMacroNarratives, type MacroNarratives } from '@/api/macroNarratives';
   import { colorFor, narrativeMap } from './narrativeOptions';
+  import ResearchScatter from '../aShare/components/ResearchScatter.vue';
   import MacroNarrativeLines from './MacroNarrativeLines.vue';
 
   const data = ref<MacroNarratives | null>(null),
@@ -309,6 +216,12 @@
     selected = ref(''),
     market = ref('us'),
     years = ref(1);
+  const evidenceTabs = [
+    { id: 'evidence', label: '宏观状态 · 最新证据' },
+    { id: 'framework', label: '宏观叙事观察框架' },
+    { id: 'methodology', label: '指标构成与计算口径' },
+  ] as const;
+  const evidenceView = ref<(typeof evidenceTabs)[number]['id']>('evidence');
   const regions = [
     { id: 'us', label: '美国' },
     { id: 'cn', label: '中国' },
@@ -343,21 +256,18 @@
   }
   const map = computed(() => narrativeMap(data.value?.drivers || [], end.value));
   const quadrants = computed(() => {
-    const counts = { leader: 0, improving: 0, weakening: 0, lagging: 0 };
-    for (const { point } of map.value.points) {
-      if (point.score >= 0) counts[point.momentum! >= 0 ? 'leader' : 'weakening']++;
-      else counts[point.momentum! >= 0 ? 'improving' : 'lagging']++;
+    const counts = { 强势升温: 0, 弱势修复: 0, 强势降温: 0, 弱势回落: 0 };
+    for (const { point } of map.value.rows) {
+      if (point.score >= 0) counts[point.momentum! >= 0 ? '强势升温' : '强势降温']++;
+      else counts[point.momentum! >= 0 ? '弱势修复' : '弱势回落']++;
     }
     return counts;
   });
-  const excluded = computed(() =>
-    (data.value?.drivers || []).filter((d) => !map.value.points.some((p) => p.driver.id === d.id)),
-  );
   const displayUnit = (unit: string) =>
     (({ percent: '%', index: '指数', usd_million: '百万美元' } as Record<string, string>)[unit] ||
     unit);
   const sortedRows = computed(() =>
-    [...map.value.points].sort((a, b) => b.point.score - a.point.score),
+    [...map.value.rows].sort((a, b) => b.point.score - a.point.score),
   );
   const chosen = computed(() => data.value?.drivers.find((d) => d.id === selected.value));
   const state = computed(() => data.value?.states.find((s) => s.market === market.value));
@@ -432,9 +342,6 @@
       evidence: '需要生产率、单位劳动力成本等独立证据。',
     },
   ];
-  const motionPlot = ref<SVGElement>();
-  const reveal = useChartReveal(motionPlot);
-  watch([data, market, years], () => void reveal(), { flush: 'post' });
 </script>
 <style scoped lang="less">
   .macro-narratives {
@@ -509,19 +416,12 @@
     }
   }
 
-  .narrative-header,
   .section-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 15px;
-  }
-
-  .narrative-header small {
-    color: #947c45;
-    font-weight: 600;
-    letter-spacing: 0.13em;
   }
 
   .narrative-section {
@@ -534,7 +434,18 @@
 
   .segmented {
     display: flex;
+    flex-wrap: wrap;
     gap: 5px;
+  }
+
+  .evidence-tab-content {
+    margin-top: 16px;
+  }
+
+  .methodology {
+    display: grid;
+    gap: 9px;
+    max-width: 85ch;
   }
 
   .state-heading {
@@ -597,12 +508,6 @@
     }
   }
 
-  .method-note {
-    color: #8694a4 !important;
-    font-size: 11px;
-  }
-
-  .narrative-map,
   .trajectory {
     margin-top: 15px;
     overflow: hidden;
@@ -611,149 +516,14 @@
     background: #fbfcfe;
   }
 
-  .narrative-map svg {
-    display: block;
-    width: 100%;
-    min-height: 350px;
-  }
-
   .map-section {
-    background: #f7f9fc;
-  }
-
-  .narrative-map {
-    border: 1px solid #c4cfdd;
-    border-radius: 11px;
-    background: #fbfcfe;
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 80%);
-  }
-
-  .matrix-heading > span {
-    display: block;
-    margin-bottom: 3px;
-    color: #1d4ed8;
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 0.12em;
-  }
-
-  .matrix-legend {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 5px;
-    margin-top: 10px;
-  }
-
-  .matrix-legend span {
-    padding: 4px 7px;
-    border-radius: 99px;
-    font-size: 10px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .matrix-legend--leader {
-    background: #fee2e2;
-    color: #b91c1c;
-  }
-
-  .matrix-legend--improving {
-    background: #fff7ed;
-    color: #c2410c;
-  }
-
-  .matrix-legend--weakening {
-    background: #ecfdf5;
-    color: #047857;
-  }
-
-  .matrix-legend--lagging {
-    background: #eff6ff;
-    color: #1d4ed8;
-  }
-
-  .matrix-zone {
-    stroke-width: 1;
-    stroke: #e2e8f0;
-  }
-
-  .matrix-zone--leader {
-    fill: #fff1f2;
-  }
-
-  .matrix-zone--improving {
-    fill: #fffaf0;
-  }
-
-  .matrix-zone--weakening {
-    fill: #f0fdf4;
-  }
-
-  .matrix-zone--lagging {
-    fill: #f0f7ff;
-  }
-
-  .crosshair {
-    stroke-width: 1;
-    stroke-dasharray: 3 5;
-    stroke: #94a3b8;
-  }
-
-  .quadrant {
-    fill: #64748b;
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-  }
-
-  .axis-label {
-    fill: #60758f;
-    font-size: 10px;
-  }
-
-  .point-label {
-    stroke-width: 3px;
-    stroke: #fff;
-    fill: #10233d;
-    font-size: 10px;
-    font-weight: 500;
-    paint-order: stroke;
-  }
-
-  .narrative-point {
-    cursor: pointer;
-  }
-
-  .narrative-point circle {
-    stroke-width: 1.5;
-    opacity: 0.9;
-    filter: drop-shadow(0 1px 1px rgb(15 23 42 / 18%));
-  }
-
-  .narrative-point:hover circle,
-  .narrative-point:focus-visible circle {
-    stroke-width: 3;
-    stroke: #1d4ed8;
-    opacity: 1;
-  }
-
-  .date-slider {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-top: 16px;
-    font-size: 11px;
-
-    input {
-      flex: 1;
-      min-width: 70px;
-      accent-color: #7289a3;
-    }
+    padding: 0;
+    border: 0;
+    background: transparent;
   }
 
   .map-table-wrap {
-    max-height: 320px;
-    margin-top: 14px;
+    max-height: 100%;
     overflow: auto;
 
     table {
@@ -859,7 +629,7 @@
   }
 
   @media (max-width: 650px) {
-    .narrative-section {
+    .narrative-section:not(.map-section) {
       padding: 12px;
     }
 
@@ -867,18 +637,6 @@
     .lens-grid,
     .source-list {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .narrative-map {
-      overflow: auto;
-
-      svg {
-        min-width: 750px;
-      }
-    }
-
-    .date-slider span:first-child {
-      display: none;
     }
   }
 </style>

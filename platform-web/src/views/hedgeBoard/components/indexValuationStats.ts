@@ -1,4 +1,4 @@
-import type { EquityValue } from '@/api/equityObservatory';
+import type { EquityValue, IndexValuationChart } from '@/api/equityObservatory';
 
 export interface ValuePoint {
   date: string;
@@ -9,6 +9,17 @@ export const finiteValue = (v: unknown): number | null =>
 export const RESEARCH_HISTORY_YEARS = [3, 5, 10, 15, 0] as const;
 export const DEFAULT_RESEARCH_HISTORY_YEARS = 10;
 export const RESEARCH_HISTORY_RANGE_KEY = 'aShareThemeResearchCalendarRanges';
+
+export function valuationTableData(charts: IndexValuationChart[]) {
+  let asOf = '';
+  for (const chart of charts) {
+    for (const metric of chart.metrics) {
+      const day = metric.history.at(-1)?.date;
+      if (day && day > asOf) asOf = day;
+    }
+  }
+  return { chartsById: new Map(charts.map((chart) => [chart.id, chart])), asOf };
+}
 
 export function windowStart(years: number, asOf: string) {
   if (!years) return '';
@@ -35,7 +46,7 @@ export function hasShortValuationHistory(
   years: number,
   asOf: string,
   firstValid?: string,
-  frequency?: 'month',
+  frequency?: 'week' | 'month',
 ) {
   if (!years || !firstValid) return false;
   const toleranceDays = frequency === 'month' ? 45 : 14;
@@ -46,10 +57,10 @@ export function valuationStats(
   years: number,
   asOf: string,
   zeroValid = false,
-  frequency?: 'month',
+  frequency?: 'week' | 'month',
 ) {
   const observations = valuationWindow(history, years, asOf);
-  const window = frequency === 'month' ? valuationSample(observations, 'month') : observations;
+  const window = frequency ? valuationSample(observations, frequency) : observations;
   const valid = window.filter(
     (p) => finiteValue(p.value) != null && (zeroValid ? Number(p.value) >= 0 : Number(p.value) > 0),
   );
@@ -78,7 +89,17 @@ export function valuationStats(
     .sort((a, b) => a - b);
   const gap = gaps[Math.floor(gaps.length / 2)] || 1;
   const minimum =
-    frequency === 'month' ? 36 : gap <= 7 ? 252 : gap <= 45 ? 36 : gap <= 120 ? 12 : 5;
+    frequency === 'week'
+      ? 104
+      : frequency === 'month'
+      ? 36
+      : gap <= 7
+      ? 252
+      : gap <= 45
+      ? 36
+      : gap <= 120
+      ? 12
+      : 5;
   const rank =
     eligible && values.length >= minimum
       ? ((values.filter((v) => v < value!).length + values.filter((v) => v === value).length / 2) /

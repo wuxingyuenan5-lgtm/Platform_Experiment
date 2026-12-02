@@ -21,7 +21,7 @@ export interface WeeklySupplement {
   items: WeeklyIndicator[];
 }
 
-export const getWeeklySupplement = (section: string, signal: AbortSignal, indicator?: string) =>
+export const getWeeklySupplement = (section: string, signal?: AbortSignal, indicator?: string) =>
   researchRequest<WeeklySupplement>({
     method: 'GET',
     url: '/research/macro/weekly-supplement',

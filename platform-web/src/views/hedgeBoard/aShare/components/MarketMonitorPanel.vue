@@ -100,8 +100,12 @@
       :rows="growthView === 'comparison' ? growthBars : rows('growth')"
       :lines="growthView === 'comparison' ? growthLines : growthTrendLines"
       :category-axis="growthView === 'comparison'"
+      :embedded="embedded"
       allow-table
     >
+      <template v-if="embedded && growthView === 'trend'" #toolbar>
+        <h4 class="growth-trend-title">全A · {{ metrics[metric] }}中位数</h4>
+      </template>
       <template #range-controls>
         <div v-if="!industryCode" class="growth-views" role="group" aria-label="景气视图">
           <button
@@ -202,22 +206,7 @@
       :rows="rows('congestion')"
       :lines="congestionLines"
       allow-table
-    >
-      <template #summary>
-        <div class="chart-summary-line">
-          <template v-if="lastCongestion">
-            <time :datetime="lastCongestion.date">截至 {{ lastCongestion.date }}</time>
-            <strong>{{ pct(lastCongestion.value) }}</strong>
-            <span v-if="snapshotStale" class="notice">待更新</span>
-          </template>
-          <span v-else>暂无有效历史读数</span>
-        </div>
-        <div class="chart-summary-line">
-          <span v-if="source?.referenceEnd">乐咕乐股历史至 {{ source.referenceEnd }}</span>
-          <span v-if="source?.platformStart">平台自算自 {{ source.platformStart }} 起</span>
-        </div>
-      </template>
-    </FinancingChart>
+    />
     <p
       v-if="
         data && tab !== 'style' && tab !== 'congestion' && !contextSection && !source?.data?.length
@@ -249,7 +238,6 @@
     embedded?: boolean;
     industryCode?: string;
     concentrationSnapshot?: EquityObservatory['structure'];
-    snapshotStale?: boolean;
     section:
       | 'dividend'
       | 'fund'
@@ -434,13 +422,8 @@
     { key: 'value', name: '前5%股票成交额占比', color: '#2864ec', unit: '%', markLatest: true },
     ...congestionBenchmarks,
   ];
-  const lastCongestion = computed(() => rows('congestion').findLast((row) => row.value != null));
   const fmt = (v: MonitorValue | undefined, digits = 2) =>
     v == null || v === '' || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(digits);
-  const pct = (value: MonitorValue | undefined) => {
-    const result = fmt(value);
-    return result === '—' ? result : result + '%';
-  };
   const tone = (v: MonitorValue | undefined) =>
     v == null ? '' : Number(v) > 0 ? 'positive' : Number(v) < 0 ? 'negative' : '';
   function currentKeys() {
@@ -549,6 +532,12 @@
 
   .growth-search {
     width: 120px;
+  }
+
+  .growth-trend-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
   }
 
   .growth-source {

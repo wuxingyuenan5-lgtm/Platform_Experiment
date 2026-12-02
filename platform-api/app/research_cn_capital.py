@@ -409,7 +409,9 @@ def read_capital():
             return []
         return [values[day] for day in days]
 
-    credit = session_values(series["cn_margin_financing_balance"].get("observations", []), 6)
+    credit_rows = series["cn_margin_financing_balance"].get("observations", [])
+    credit_daily = session_values(credit_rows, 2)
+    credit = session_values(credit_rows, 6)
     flows = session_values(etf_rows, 5)
     dr = series["cn_dr007"]
     policy = next((r for r in series["cn_omo_7d"].get("observations", []) if r["date"] == dr.get("observationDate")), {})
@@ -417,6 +419,7 @@ def read_capital():
     return {
         "asOf": today.isoformat(),
         "comparisons": {
+            "marginChange1d": str(credit_daily[-1] - credit_daily[0]) if credit_daily else None,
             "marginChange5d": str(credit[-1] - credit[0]) if credit else None,
             "etfFlow5d": str(sum(flows)) if flows else None,
             "rateSpreadBp": str((rate - benchmark) * 100) if rate is not None and benchmark is not None else None,

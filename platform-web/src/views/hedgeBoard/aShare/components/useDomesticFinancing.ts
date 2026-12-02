@@ -44,11 +44,12 @@ export interface Data {
   futuresSource: { status?: string };
 }
 
-function createDomesticFinancing() {
+type FinancingMode = 'margin' | 'derivatives';
+
+function createFinancingReader(mode: FinancingMode) {
   const data = shallowRef<Data>();
   const error = ref('');
   const loading = ref(false);
-  const underlying = ref('IO');
   let updatedAt = 0;
   let pending: Promise<void> | undefined;
   let controller: AbortController | undefined;
@@ -58,7 +59,6 @@ function createDomesticFinancing() {
     data.value = undefined;
     error.value = '';
     loading.value = false;
-    underlying.value = 'IO';
     updatedAt = 0;
   }
   function load(force = false): Promise<void> {
@@ -70,7 +70,7 @@ function createDomesticFinancing() {
     error.value = '';
     pending = researchRequest<Data>({
       method: 'GET',
-      url: '/research/a-share/financing',
+      url: `/research/a-share/financing?mode=${mode}`,
       signal: current.signal,
     })
       .then((result) => {
@@ -90,8 +90,20 @@ function createDomesticFinancing() {
       });
     return pending;
   }
+  return { data, error, loading, load, reset };
+}
+
+function createDomesticFinancing() {
+  const underlying = ref('IO');
+  const margin = createFinancingReader('margin');
+  const derivatives = createFinancingReader('derivatives');
+  function reset() {
+    margin.reset();
+    derivatives.reset();
+    underlying.value = 'IO';
+  }
   onBeforeUnmount(reset);
-  return { data, error, loading, underlying, load, reset };
+  return { margin, derivatives, underlying, reset };
 }
 const financingKey: InjectionKey<ReturnType<typeof createDomesticFinancing>> =
   Symbol('domestic-financing');
@@ -101,8 +113,9 @@ export function provideDomesticFinancing() {
   provide(financingKey, state);
   return state;
 }
-export function useDomesticFinancing() {
-  return inject(financingKey) ?? createDomesticFinancing();
+export function useDomesticFinancing(mode: FinancingMode = 'derivatives') {
+  const state = inject(financingKey) ?? createDomesticFinancing();
+  return { ...state[mode], underlying: state.underlying };
 }
 export function useDomesticOptionIv() {
   const state = useDomesticFinancing();

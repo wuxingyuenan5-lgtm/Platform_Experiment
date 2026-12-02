@@ -19,8 +19,7 @@ from app.research_equity_sources import archive, publish_artifact, read_artifact
 from app.research_local_data import read_local_json
 from app.research_provider_errors import ResearchProviderError
 
-MARKETS = {"all": ("全部A股", "1"), "hs300": ("沪深300", "000300.XSHG"),
-           "sz50": ("上证50", "000016.SH"), "zz500": ("中证500", "000905.SH")}
+BELOW_BOOK_INDICES = {"all": "000001", "hs300": "000300", "sz50": "000016", "zz500": "000905"}
 PE_INDICES = {
     "000300": ("hs300", "000300.SH"), "000016": ("sz50", "000016.SH"),
     "000905": ("zz500", "000905.SH"), "000852": ("zz1000", "000852.SH"),
@@ -178,25 +177,61 @@ def read_risk():
     return {"sources": sources, "generatedAt": None}
 
 
+def read_archived_context(section):
+    return read_artifact("cn-monitor-" + section) or {"sources": {}, "generatedAt": None}
+
+
+def below_book_sources(archived, equity, index_prices):
+    sources = {}
+    for market, code in BELOW_BOOK_INDICES.items():
+        key = "below_" + market
+        history = archived.get(key, {}).get("data", [])
+        last_archived = max((row["date"] for row in history), default="")
+        observations = (
+            equity.get("structureHistory", []) if market == "all" else
+            [row for row in equity.get("indexCrowdingHistory", []) if row["code"] == code]
+        )
+        rows = [
+            {"date": row["date"], "count": row["belowBookCount"], "total": row["pbCount"],
+             "value": row["belowBookPct"], "basis": "platform"}
+            for row in observations
+            if row["date"] > last_archived and row.get("belowBookPct") is not None
+        ]
+        if rows:
+            closes = {row["observedAt"]: row.get("close") for row in index_prices(code)}
+            for row in rows:
+                row["close"] = closes.get(row["date"])
+        sources[key] = {"status": "ready" if rows or history else "no_data",
+                        "data": merge_history(history, rows), "fetchedAt": equity.get("generatedAt")}
+    return sources
+
+
 def read_context(section):
     if section == "risk":
         return read_risk()
-    return read_artifact("cn-monitor-" + section) or {"sources": {}, "generatedAt": None}
+    document = read_archived_context(section)
+    if section != "breadth":
+        return document
+    from app.research_a_share_repository import read_index_history
+    from app.research_equity_observatory import read_equity_archive
+
+    observed = document["sources"]
+    return {**document, "sources": {
+        **observed, **below_book_sources(observed, read_equity_archive("cn"), read_index_history),
+    }}
 
 
 async def collect_context(force=False, keys=None):
     async with _LOCK:
         now = datetime.now(UTC)
         stamp = now.isoformat()
-        documents = {k: read_context(k) for k in ["breadth", "macroValue", "valuation"]}
+        documents = {k: read_archived_context(k) for k in ["breadth", "macroValue", "valuation"]}
         specs = [
             *[("valuation", "pe_" + code, page + "-ttm-lyr", "/api/stockdata/index-basic-pe", {"indexCode": symbol})
               for code, (page, symbol) in PE_INDICES.items()],
             ("breadth", "ma", "ma-statistics", "/api/stockdata/member-ship/get-ma-statistics", {"indexCode": "all"}),
             ("breadth", "highlow", "high-low-statistics", "/api/stockdata/member-ship/get-high-low-statistics/all", {}),
             ("macroValue", "buffett", "marketcap-gdp", "/api/stockdata/marketcap-gdp/get-marketcap-gdp", {}),
-            *[("breadth", "below_" + key, "below-net-asset-statistics?marketId=" + market_id,
-               "/stockdata/below-net-asset-statistics-data", {"marketId": market_id}) for key, (_, market_id) in MARKETS.items()],
         ]
         context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         async with httpx.AsyncClient(verify=context, timeout=httpx.Timeout(25, connect=10), follow_redirects=True,

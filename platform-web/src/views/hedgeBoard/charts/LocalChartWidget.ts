@@ -7,6 +7,8 @@ import {
 } from 'vue';
 
 import { type LocalWidgetKey, type WidgetConfig } from '../nativeData/dashboardClean';
+import { getMacroDashboardV1 } from '@/api/hedgeResearch';
+import { getWeeklySupplement } from '@/api/platform/weeklyIndicators';
 
 const PanelLoading = defineComponent({
   render: () =>
@@ -34,7 +36,7 @@ const CryptoMarketDetailPanel = lazyPanel(
 );
 const BtcEtfFlowPanel = lazyPanel(() => import('../components/BtcEtfFlowPanel.vue'));
 const CryptoIvTermPanel = lazyPanel(() => import('../components/CryptoIvTermPanel.vue'));
-const CftcPositioningPanel = lazyPanel(() => import('../components/CftcPositioningPanel.vue'));
+const GoldCftcReport = lazyPanel(() => import('../components/GoldCftcReport.vue'));
 const GoldPositioningPanel = lazyPanel(() => import('../components/GoldPositioningPanel.vue'));
 const GoldCotDriversPanel = lazyPanel(() => import('../components/GoldCotDriversPanel.vue'));
 const GoldFactorPanel = lazyPanel(() => import('../components/GoldFactorPanel.vue'));
@@ -52,8 +54,10 @@ const TreasuryComparisonPanel = lazyPanel(
   () => import('../components/TreasuryComparisonPanel.vue'),
 );
 const MacroSeriesChart = lazyPanel(() => import('./MacroSeriesChart'));
+const MacroChartViews = lazyPanel(() => import('./MacroChartViews.vue'));
 const MacroEconomicPulse = lazyPanel(() => import('../macro/MacroEconomicPulse.vue'));
 const NetLiquidityPanel = lazyPanel(() => import('../macro/NetLiquidityPanel.vue'));
+const StandingRepoPanel = lazyPanel(() => import('../macro/StandingRepoPanel.vue'));
 const BitcoinHalvingPanel = lazyPanel(() => import('../components/BitcoinHalvingPanel.vue'));
 const GoldOpenInterestPanel = lazyPanel(() => import('../components/GoldOpenInterestPanel.vue'));
 const UrpdPanel = lazyPanel(() => import('../components/UrpdPanel.vue'));
@@ -149,11 +153,6 @@ const externalGoldResearch = {
     provider: 'ICE / CME Group',
     description: 'Brent-WTI 价差的受限 leg；从 ICE Brent 官方页面进入',
     href: 'https://www.ice.com/products/219/Brent-Crude-Futures',
-  },
-  'commodity-ovx': {
-    provider: 'Cboe Global Markets',
-    description: 'Cboe Crude Oil ETF Volatility Index 官方入口',
-    href: 'https://www.cboe.com/us/indices/dashboard/OVX/',
   },
   'commodity-cvol': {
     provider: 'CME Group',
@@ -276,7 +275,6 @@ export default defineComponent({
     return () => {
       try {
         const articleGroups: Partial<Record<LocalWidgetKey, string>> = {
-          'macro-us-claims': 'usClaims',
           'macro-us-job-openings': 'usJobOpenings',
           'macro-us-orders': 'usOrders',
           'macro-us-orders-momentum': 'usOrdersMomentum',
@@ -344,7 +342,11 @@ export default defineComponent({
           case 'macro-cn-treasury':
             return h(MacroSeriesChart, { groupId: 'cnTreasury', years: 20 });
           case 'macro-cn-growth':
-            return h(MacroSeriesChart, { groupId: 'cnGrowth', years: 20 });
+            return h(MacroSeriesChart, {
+              groupId: 'cnGrowth',
+              years: 20,
+              preferredSeriesIds: ['cn_gdp_ytd_yoy', 'cn_industrial_yoy'],
+            });
           case 'macro-cn-pmi':
             return h(MacroSeriesChart, { groupId: 'cnPmi', years: 20 });
           case 'macro-cn-credit':
@@ -409,7 +411,6 @@ export default defineComponent({
           case 'commodity-lme-inventory':
           case 'commodity-copper-spreads':
           case 'commodity-brent-wti-spread':
-          case 'commodity-ovx':
           case 'commodity-cvol':
             return renderExternalGoldResearch(key);
           case 'gold-vs-nominal':
@@ -438,10 +439,7 @@ export default defineComponent({
           case 'macro-vix':
             return h(MacroSeriesChart, { groupId: 'vix', unitLabel: 'index' });
           case 'macro-nyfed-repo':
-            return h(MacroSeriesChart, {
-              groupId: 'nyfedRepo',
-              initiallyHiddenSeriesIds: ['nyfed_repo_total'],
-            });
+            return h(StandingRepoPanel);
           case 'macro-discount-window':
             return h(MacroSeriesChart, {
               groupId: 'discountWindow',
@@ -464,7 +462,11 @@ export default defineComponent({
           case 'macro-offshore-dollar-credit':
             return h(MacroSeriesChart, { groupId: 'offshoreDollarCredit' });
           case 'macro-soma-bills':
-            return h(MacroSeriesChart, { groupId: 'somaBills' });
+            return h(MacroSeriesChart, {
+              groupId: 'somaBillsAndChange',
+              barSeriesIds: ['soma_tbill_weekly_change'],
+              rightAxisSeriesIds: ['soma_tbill_weekly_change'],
+            });
           case 'macro-soma-bills-change':
             return h(MacroSeriesChart, {
               groupId: 'somaBillsChange',
@@ -474,16 +476,24 @@ export default defineComponent({
             return h(MacroSeriesChart, { groupId: 'broadDollar' });
           case 'macro-financial-stress':
             return h(MacroSeriesChart, { groupId: 'financialStress' });
-          case 'macro-baa-treasury-spread':
-            return h(MacroSeriesChart, { groupId: 'baaTreasurySpread' });
           case 'macro-cp-rates':
             return h(MacroSeriesChart, { groupId: 'commercialPaperRates' });
-          case 'macro-cp-spreads':
-            return h(MacroSeriesChart, { groupId: 'commercialPaperSpreads' });
           case 'macro-primary-dealer-positions':
             return h(MacroSeriesChart, { groupId: 'primaryDealerPositions' });
           case 'macro-treasury-realized-volatility':
             return h(MacroSeriesChart, { groupId: 'treasuryRealizedVolatility' });
+          case 'macro-treasury-volatility':
+            return h(MacroChartViews, {
+              label: '美债波动率视图',
+              views: [
+                { groupId: 'move', label: 'MOVE' },
+                {
+                  groupId: 'treasuryRealizedVolatility',
+                  label: '10年期历史波动率',
+                  caption: '10年期国债收益率日相对变化的20日年化波动率 · %',
+                },
+              ],
+            });
           case 'macro-treasury-details':
             return h(TreasuryComparisonPanel);
           case 'macro-treasury-spreads':
@@ -527,20 +537,6 @@ export default defineComponent({
             return h(MacroSeriesChart, { groupId: 'usUnemployment' });
           case 'macro-us-profit-expectations':
             return h(MacroSeriesChart, { groupId: 'usProfitExpectations' });
-          case 'macro-sofr-ois':
-            return h('div', { class: 'local-empty' }, '暂无可核验的同期限 SOFR 与 OIS 报价。');
-          case 'macro-treasury-liquidity':
-            return h('div', { class: 'local-widget-stack' }, [
-              h(
-                'p',
-                '反映剩余期限至少一年的美国国债收益率相对拟合曲线的平均偏离。数值越高，通常表示定价紊乱越大、流动性越差；数值下降表示改善。',
-              ),
-              h(
-                'p',
-                { class: 'local-empty', role: 'status' },
-                'GVLQUSD 历史数据尚未接通，暂无可展示的曲线。',
-              ),
-            ]);
           case 'macro-cross-currency-basis':
             return h(
               'div',
@@ -551,6 +547,8 @@ export default defineComponent({
             return h('div', { class: 'local-empty' }, '暂无可核验的期限外汇掉期点报价。');
           case 'gold-gvz':
             return h(MacroSeriesChart, { groupId: 'goldVolatility', unitLabel: 'index' });
+          case 'commodity-ovx':
+            return h(MacroSeriesChart, { groupId: 'oilVolatility', unitLabel: 'index' });
           case 'crypto-strc':
             return h(MacroSeriesChart, {
               dataDomain: 'crypto',
@@ -689,18 +687,50 @@ export default defineComponent({
             return h(MacroSeriesChart, { groupId: 'usPmi', years: 30, unitLabel: 'index' });
           case 'macro-growth-production':
             return h(MacroSeriesChart, { groupId: 'growthProduction', years: 10, unitLabel: '%' });
-          case 'macro-growth-labor':
-            return h(MacroSeriesChart, { groupId: 'growthLabor', years: 2, unitLabel: 'persons' });
+          case 'macro-us-claims':
+            return h(MacroChartViews, {
+              label: '美国失业金申领视图',
+              views: [
+                {
+                  groupId: 'usClaims',
+                  label: '初请与续请失业金',
+                  rightAxisSeriesIds: ['us_continued_claims'],
+                },
+                { groupId: 'growthLabor', label: '初请失业金四周均值' },
+              ],
+            });
           case 'macro-growth-activity':
             return h(MacroSeriesChart, { groupId: 'growthActivity', years: 5, unitLabel: 'index' });
+          case 'macro-bdi':
+          case 'macro-us-epu': {
+            const isBdi = key === 'macro-bdi';
+            const section = isBdi ? 'macro-growth' : 'macro-risk-appetite';
+            const indicator = isBdi ? 'bdi' : 'us_epu';
+            return h(MacroSeriesChart, {
+              groupId: indicator,
+              loadSeries: async () => {
+                const { items } = await getWeeklySupplement(section, undefined, indicator);
+                const item = items.find(({ id }) => id === indicator);
+                return item ? [item.series] : [];
+              },
+            });
+          }
           case 'macro-actual-inflation':
             return h(MacroSeriesChart, { groupId: 'actualInflation', years: 5, unitLabel: '%' });
+          case 'macro-actual-inflation-momentum':
+            return h(MacroSeriesChart, { groupId: 'actualInflationMomentum', unitLabel: '%' });
           case 'macro-upstream-inflation':
             return h(MacroSeriesChart, { groupId: 'upstreamInflation', years: 5, unitLabel: '%' });
           case 'macro-market-inflation':
             return h(MacroSeriesChart, { groupId: 'marketInflation', years: 5, unitLabel: '%' });
           case 'macro-rate-corridor':
-            return h(MacroSeriesChart, { groupId: 'rateCorridor', years: 10, unitLabel: '%' });
+            return h(MacroChartViews, {
+              label: '短期利率走廊视图',
+              views: [
+                { groupId: 'rateCorridor', label: '利率走廊', unitLabel: '%' },
+                { groupId: 'fundingSpreads', label: '资金利差', unitLabel: 'bp' },
+              ],
+            });
           case 'macro-risk-hy-oas':
             return h(MacroSeriesChart, { groupId: 'riskHighYieldOas', years: 5, unitLabel: '%' });
           case 'macro-real-yield':
@@ -794,7 +824,7 @@ export default defineComponent({
               title: props.widget.title,
             });
           case 'cftc-positioning':
-            return h(CftcPositioningPanel);
+            return h(GoldCftcReport);
           case 'gold-positioning':
             return h(GoldPositioningPanel);
           case 'gold-report':

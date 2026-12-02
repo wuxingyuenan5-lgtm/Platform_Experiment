@@ -8,9 +8,9 @@ const outDir = path.join(process.cwd(), 'test-results', 'hedge-board-chart-heigh
 fs.mkdirSync(outDir, { recursive: true });
 
 const pages = [
-  { route: '/hedge-board/macro', detail: '#macro-market', title: '宏观市场明细' },
-  { route: '/hedge-board/gold', detail: '#gold-market', title: '商品市场明细' },
-  { route: '/hedge-board/crypto', detail: '#crypto-market', title: '加密市场明细' },
+  { route: '/hedge-board/macro', detail: '#macro-market', title: '市场明细表' },
+  { route: '/hedge-board/gold', detail: '#gold-market', title: '市场明细表' },
+  { route: '/hedge-board/crypto', detail: '#crypto-market', title: '市场明细表' },
 ];
 
 function requiredEnv(name) {

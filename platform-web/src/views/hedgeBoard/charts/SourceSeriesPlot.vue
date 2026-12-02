@@ -4,6 +4,7 @@
     class="source-series-plot"
     :class="{
       'source-series-plot--drivers': mode === 'gold-drivers',
+      'source-series-plot--treasury': mode === 'treasury-comparison',
       'source-series-plot--binance': mode === 'binance',
       'source-series-plot--independent': independentAxes,
     }"
@@ -24,6 +25,7 @@
     buildIndependentSeriesOptions,
     buildRegionalStackOptions,
     buildGoldDriversOptions,
+    buildTreasuryComparisonOptions,
     buildSourceCurveOptions,
     buildDistributionOptions,
     buildBinanceOptions,
@@ -39,11 +41,13 @@
     independentAxes?: boolean;
     pickDate?: boolean;
     barSeriesIds?: string[];
+    rightAxisSeriesIds?: string[];
     mode?:
       | 'time'
       | 'curve'
       | 'regional-stack'
       | 'gold-drivers'
+      | 'treasury-comparison'
       | 'distribution'
       | 'binance'
       | 'stablecoins';
@@ -99,6 +103,7 @@
       props.unitLabel,
       props.mode,
       props.barSeriesIds,
+      props.rightAxisSeriesIds,
       props.independentAxes,
     ],
     () => {
@@ -124,6 +129,8 @@
           ? buildStablecoinOptions(props.series, props.colors)
           : props.mode === 'gold-drivers'
           ? buildGoldDriversOptions(props.series, props.colors)
+          : props.mode === 'treasury-comparison'
+          ? buildTreasuryComparisonOptions(props.series, props.colors)
           : props.mode === 'regional-stack'
           ? buildRegionalStackOptions(props.series)
           : props.mode === 'curve'
@@ -133,6 +140,7 @@
               props.colors,
               props.unitLabel,
               props.barSeriesIds,
+              props.rightAxisSeriesIds,
             )
       ) as EChartsOption;
       if (currentZoom && Array.isArray(options.dataZoom)) {
@@ -169,6 +177,7 @@
   }
 
   .source-series-plot--drivers,
+  .source-series-plot--treasury,
   .source-series-plot--binance,
   .source-series-plot--independent {
     min-height: 580px;

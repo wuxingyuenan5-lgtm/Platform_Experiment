@@ -8,7 +8,16 @@ from decimal import Decimal
 
 from app.strategy_research_policy import scenario, vwap
 from app.strategy_research_schemas import Scenario
-from app.strategy_research_series import decimal, exact_math, quantile, stable_hash, time_ms
+from app.strategy_research_series import (
+    FUNDING_BASIS_METHOD,
+    FUNDING_PAIR,
+    buys_pair_value,
+    decimal,
+    exact_math,
+    quantile,
+    stable_hash,
+    time_ms,
+)
 
 
 def leg_prices(row, quantity, buy, entry, mt5_slippage):
@@ -33,7 +42,10 @@ def leg_prices(row, quantity, buy, entry, mt5_slippage):
 
 def executable(row, quantity, buy, entry, mt5_slippage):
     prices = leg_prices(row, quantity, buy, entry, mt5_slippage)
-    return prices[0] - prices[1] if prices is not None else None
+    if prices is None:
+        return None
+    a, b = prices
+    return b - a if row.get("pairId") == FUNDING_PAIR else a - b
 
 
 def cash_at(params, entry, row, entry_spread, exit_spread, quantity):
@@ -62,7 +74,8 @@ def cash_at(params, entry, row, entry_spread, exit_spread, quantity):
 @exact_math
 def scan(rows, params, *, latency=0, quantity=None, entry_threshold=None, exit_target=None):
     quantity = decimal(quantity if quantity is not None else params["quantity"])
-    buy = params["direction"] == "buy_spread"
+    buy_perpetual = params["direction"] == "buy_spread"
+    buy = buys_pair_value(params["pairId"], params["direction"])
     threshold = decimal(
         entry_threshold if entry_threshold is not None else params["entryThreshold"]
     )
@@ -83,8 +96,8 @@ def scan(rows, params, *, latency=0, quantity=None, entry_threshold=None, exit_t
                 active["pathUnknown"] = True
             continue
         valid_rows += 1
-        entry_value = executable(row, quantity, buy, True, slip)
-        exit_value = executable(row, quantity, buy, False, slip)
+        entry_value = executable(row, quantity, buy_perpetual, True, slip)
+        exit_value = executable(row, quantity, buy_perpetual, False, slip)
         if entry_value is None or exit_value is None:
             if active:
                 active["pathUnknown"] = True
@@ -112,7 +125,7 @@ def scan(rows, params, *, latency=0, quantity=None, entry_threshold=None, exit_t
                 if time_ms(row["right"]["receivedAt"]) < due_b:
                     continue
                 execution_row = dict(row, left=pending["left"])
-            execution_price = executable(execution_row, quantity, buy, True, slip)
+            execution_price = executable(execution_row, quantity, buy_perpetual, True, slip)
             if execution_price is None:
                 continue
             active = {
@@ -125,7 +138,7 @@ def scan(rows, params, *, latency=0, quantity=None, entry_threshold=None, exit_t
                 "entrySpread": execution_price,
                 "last": t,
                 "pathUnknown": False,
-                "entryLegPrices": leg_prices(execution_row, quantity, buy, True, slip),
+                "entryLegPrices": leg_prices(execution_row, quantity, buy_perpetual, True, slip),
                 "legMAE": [Decimal("0"), Decimal("0")],
                 "mae": Decimal("0"),
                 "mfe": Decimal("0"),
@@ -140,12 +153,12 @@ def scan(rows, params, *, latency=0, quantity=None, entry_threshold=None, exit_t
         if t - active["last"] > quote_age:
             active["pathUnknown"] = True
         active["last"] = t
-        prices = leg_prices(row, quantity, buy, False, slip)
+        prices = leg_prices(row, quantity, buy_perpetual, False, slip)
         entry_prices = active["entryLegPrices"]
         assert prices is not None and entry_prices is not None
         legs = [
-            quantity * (prices[0] - entry_prices[0]) * (1 if buy else -1),
-            quantity * (prices[1] - entry_prices[1]) * (-1 if buy else 1),
+            quantity * (prices[0] - entry_prices[0]) * (1 if buy_perpetual else -1),
+            quantity * (prices[1] - entry_prices[1]) * (-1 if buy_perpetual else 1),
         ]
         active["legMAE"] = [min(active["legMAE"][i], legs[i]) for i in range(2)]
         pnl = quantity * (exit_value - active["entrySpread"]) * (1 if buy else -1)
@@ -197,7 +210,9 @@ def scan(rows, params, *, latency=0, quantity=None, entry_threshold=None, exit_t
                     < time_ms(leaving["left"]["receivedAt"]) + latency
                 ):
                     continue
-                exit_value = executable(dict(row, left=leaving["left"]), quantity, buy, False, slip)
+                exit_value = executable(
+                    dict(row, left=leaving["left"]), quantity, buy_perpetual, False, slip
+                )
                 if exit_value is None:
                     active["pathUnknown"] = True
                     continue
@@ -455,6 +470,7 @@ def run_experiment(rows, params):
     from app.strategy_research_comparisons import compare_rules, opportunity_durations
 
     return {
+        **({"basisDefinition": FUNDING_BASIS_METHOD} if params["pairId"] == FUNDING_PAIR else {}),
         "exitRuleComparison": compare_rules(rows, events, params),
         "opportunityDurations": opportunity_durations(rows, params),
         "methodVersion": "experiment.v1",

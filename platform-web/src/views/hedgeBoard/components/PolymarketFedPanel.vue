@@ -1,137 +1,101 @@
 <template>
-  <div class="fomc-panel">
-    <p v-if="loading">加载会议概率…</p>
-    <p v-else-if="error">{{ error }}</p>
-    <p v-else-if="!meeting">暂无 FOMC 会议概率</p>
+  <div class="fomc-panel object-workspace">
+    <p v-if="loading" class="object-source" role="status">正在读取会议概率…</p>
+    <p v-else-if="error" class="object-source" role="alert">{{ error }}</p>
+    <p v-else-if="!meeting" class="object-source" role="status">暂无 FOMC 会议概率</p>
     <template v-else>
-      <header
-        ><h3>美联储 {{ meeting.meetingDate }} 的决定？</h3
-        ><a :href="meeting.sourceUrl" target="_blank" rel="noopener noreferrer"
-          >参考网页 ↗</a
-        ></header
-      >
-      <nav aria-label="FOMC会议"
-        ><button
-          v-for="item in orderedMeetings"
-          :key="item.id"
-          :class="{ active: meeting.id === item.id }"
-          :aria-pressed="meeting.id === item.id"
-          @click="selectedId = item.id"
-          >{{ item.meetingDate }}{{ item.closed ? ' · 已结束' : '' }}</button
-        ></nav
-      >
-      <nav aria-label="图表范围"
-        ><button
-          v-for="years in [0.25, 1, 3, 5, 10, 0]"
-          :key="years"
-          :class="{ active: selectedYears === years }"
-          :aria-pressed="selectedYears === years"
-          @click="selectedYears = years"
-          >{{ years === 0 ? '全部' : years === 0.25 ? '3个月' : `${years}年` }}</button
-        ></nav
-      >
-      <div class="outcomes"
-        ><button
+      <div class="object-controls fomc-controls">
+        <label>
+          FOMC 会议
+          <select
+            :value="meeting.id"
+            aria-label="FOMC 会议"
+            @change="selectedId = ($event.target as HTMLSelectElement).value"
+          >
+            <option v-for="item in orderedMeetings" :key="item.id" :value="item.id">
+              {{ item.meetingDate }}{{ item.closed ? ' · 已结束' : '' }}
+            </option>
+          </select>
+        </label>
+        <div class="object-tabs" role="group" aria-label="图表范围">
+          <button
+            v-for="range in ranges"
+            :key="range.days"
+            type="button"
+            :aria-pressed="selectedDays === range.days"
+            @click="selectedDays = range.days"
+          >
+            {{ range.label }}
+          </button>
+        </div>
+      </div>
+      <div class="outcomes" role="group" aria-label="结果概率与图例">
+        <button
           v-for="line in lines"
           :key="line.id"
+          type="button"
           :aria-pressed="!hidden.has(line.id)"
-          :class="{ muted: hidden.has(line.id) }"
           @click="toggle(line.id)"
-          ><i :style="{ background: line.color }"></i>{{ label(line.label) }}
-          <strong>{{ pct(line.probability) }}</strong></button
-        ></div
-      >
-      <p v-if="feed?.fomcStatus === 'stale' || meeting.status === 'stale'"
-        >部分历史暂不可用，保留已采集数据。</p
-      >
-      <div v-if="times.length" ref="chartHost" class="fomc-chart"
-        ><svg
-          ref="motionPlot"
-          :viewBox="`0 0 ${chartWidth} ${chartHeight}`"
-          role="img"
-          :aria-label="`${meeting.meetingDate} FOMC各结果历史概率`"
         >
-          <g v-for="value in [0, 25, 50, 75, 100]" :key="value">
-            <line
-              x1="10"
-              :x2="chartWidth - 60"
-              :y1="y(value)"
-              :y2="y(value)"
-              stroke="#e0e4ea"
-              stroke-dasharray="2 5"
-            />
-            <text :x="chartWidth - 49" :y="y(value) + 4">{{ value }}%</text>
-          </g>
-          <g v-for="line in lines" :key="line.id">
-            <polyline
-              v-if="!hidden.has(line.id)"
-              :points="points(line.history)"
-              fill="none"
-              :stroke="line.color"
-              stroke-width="2"
-              vector-effect="non-scaling-stroke"
-            />
-            <circle
-              v-if="!hidden.has(line.id) && line.history.length"
-              :cx="x(new Date(line.history[line.history.length - 1].observedAt).getTime())"
-              :cy="y(Number(line.history[line.history.length - 1].probability))"
-              r="4"
-              :fill="line.color"
-            />
-          </g>
-          <text
-            v-for="(time, index) in ticks"
-            :key="index"
-            :x="x(time)"
-            :y="chartHeight - 7"
-            :text-anchor="index === 0 ? 'start' : index === 4 ? 'end' : 'middle'"
-          >
-            {{ new Date(time).toISOString().slice(0, 10) }}
-          </text>
-        </svg></div
+          <i :style="{ background: line.color }" aria-hidden="true"></i>
+          <span>{{ line.name }}</span>
+          <strong>{{ pct(line.probability) }}</strong>
+        </button>
+      </div>
+      <p
+        v-if="feed?.fomcStatus === 'stale' || meeting.status === 'stale'"
+        class="object-source"
+        role="status"
+        >历史数据待更新</p
       >
-      <p v-else>该会议暂无所选范围的历史数据。</p>
-      <footer
-        >来源：Polymarket · 更新 {{ new Date(meeting.updatedAt).toLocaleString('zh-CN') }}</footer
-      >
+    </template>
+    <div
+      v-show="meeting && hasHistory"
+      ref="chartHost"
+      class="fomc-chart"
+      role="img"
+      :aria-label="meeting ? meeting.meetingDate + ' FOMC 各结果历史概率' : undefined"
+    ></div>
+    <template v-if="meeting && !loading && !error">
+      <p v-if="!hasHistory" class="object-source" role="status">该会议暂无所选范围的历史数据。</p>
+      <footer class="object-controls object-source">
+        <a
+          v-if="meeting.sourceUrl"
+          :href="meeting.sourceUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Polymarket 市场 ↗</a
+        >
+        <span v-if="observedAt">更新 {{ observedAt }} 北京时间</span>
+      </footer>
     </template>
   </div>
 </template>
 <script setup lang="ts">
-  import { useChartReveal } from '@/hooks/web/chartMotion';
-  import { computed, onBeforeUnmount, onMounted, ref, watch, watch as watchMotion } from 'vue';
-  import {
-    getMacroExpectations,
-    type MacroExpectationResponse,
-    type MacroProbabilityPoint,
-  } from '@/api/hedgeResearch';
+  import { computed, nextTick, onMounted, ref, watch, type Ref } from 'vue';
+  import type { EChartsOption } from 'echarts';
+  import { getMacroExpectations, type MacroExpectationResponse } from '@/api/hedgeResearch';
+  import { useECharts } from '@/hooks/web/useECharts';
+  import { useResearchViewState } from '../composables/researchWorkspace';
 
-  const chartHost = ref<HTMLElement | null>(null);
-  const chartWidth = ref(1000);
-  const chartHeight = ref(320);
-  let observer: ResizeObserver | undefined;
-  watch(
-    chartHost,
-    (element) => {
-      observer?.disconnect();
-      if (!element) return;
-      observer = new ResizeObserver((entries: ResizeObserverEntry[]) => {
-        const entry = entries[0];
-        if (!entry) return;
-        chartWidth.value = Math.max(360, entry.contentRect.width);
-        chartHeight.value = Math.max(240, entry.contentRect.height);
-      });
-      observer.observe(element);
-    },
-    { flush: 'post' },
-  );
-  onBeforeUnmount(() => observer?.disconnect());
   const loading = ref(true);
   const error = ref('');
   const feed = ref<MacroExpectationResponse | null>(null);
-  const selectedId = ref('');
-  const selectedYears = ref(5);
+  const selectedId = useResearchViewState('fomc-path:meeting', '');
+  const selectedDays = useResearchViewState('fomc-path:days', 0);
   const hidden = ref(new Set<string>());
+  const ranges = [
+    { days: 30, label: '近30日' },
+    { days: 90, label: '近90日' },
+    { days: 0, label: '全部' },
+  ];
+  const outcomes: Record<string, [name: string, color: string]> = {
+    'No change': ['维持', '#3a70b5'],
+    '25 bps increase': ['加息25 bp', '#c34654'],
+    '50+ bps increase': ['加息50 bp及以上', '#a2677b'],
+    '25 bps decrease': ['降息25 bp', '#137d61'],
+    '50+ bps decrease': ['降息50 bp及以上', '#619044'],
+  };
   const orderedMeetings = computed(() =>
     [...(feed.value?.fomcMeetings ?? [])].sort((a, b) =>
       a.meetingDate.localeCompare(b.meetingDate),
@@ -139,82 +103,119 @@
   );
   const meeting = computed(
     () =>
-      orderedMeetings.value.find((m) => m.id === selectedId.value) ??
-      orderedMeetings.value.find((m) => !m.closed && new Date(m.expiryAt).getTime() > Date.now()) ??
-      orderedMeetings.value[orderedMeetings.value.length - 1],
+      orderedMeetings.value.find((item) => item.id === selectedId.value) ??
+      orderedMeetings.value.find(
+        (item) => !item.closed && Date.parse(item.expiryAt) > Date.now(),
+      ) ??
+      orderedMeetings.value.at(-1),
   );
-  function color(label: string) {
-    return label === 'No change'
-      ? '#82b8ff'
-      : label === '25 bps increase'
-      ? '#426bff'
-      : label.includes('increase')
-      ? '#edc500'
-      : label === '25 bps decrease'
-      ? '#ff8000'
-      : '#de4d65';
-  }
-  function label(value: string) {
-    return (
-      (
-        {
-          'No change': '无变化',
-          '25 bps increase': '加息25个基点',
-          '50+ bps increase': '加息50个基点以上',
-          '25 bps decrease': '降息25个基点',
-          '50+ bps decrease': '降息50个基点以上',
-        } as Record<string, string>
-      )[value] ?? value
-    );
-  }
-  const lines = computed(() =>
-    (meeting.value?.outcomes ?? [])
-      .map((v) => ({
-        ...v,
-        color: color(v.label),
-        history: v.history.filter(
-          (p) =>
-            !selectedYears.value ||
-            new Date(p.observedAt).getTime() >=
-              Date.now() - selectedYears.value * 365.25 * 86400000,
+  watch(
+    () => meeting.value?.id,
+    () => {
+      hidden.value = new Set();
+    },
+  );
+  const observedAt = computed(() => {
+    const time = Date.parse(meeting.value?.updatedAt || '');
+    return Number.isFinite(time)
+      ? new Date(time).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+      : '';
+  });
+  const lines = computed(() => {
+    const inputs = meeting.value?.outcomes ?? [];
+    const lastSeen = inputs.reduce(
+      (last, line) =>
+        line.history.reduce(
+          (latest, point) => Math.max(latest, Date.parse(point.observedAt) || -Infinity),
+          last,
         ),
-      }))
-      .sort((a, b) => b.probability - a.probability),
-  );
-  const times = computed(() =>
-    lines.value
-      .flatMap((v) => v.history.map((p) => new Date(p.observedAt).getTime()))
-      .filter(Number.isFinite),
-  );
-  const extent = computed(() =>
-    times.value.reduce(
-      (result, time) => [Math.min(result[0], time), Math.max(result[1], time)],
-      [Infinity, -Infinity],
-    ),
-  );
-  const ticks = computed(() =>
-    Array.from(
-      { length: 5 },
-      (_, i) => extent.value[0] + ((extent.value[1] - extent.value[0]) * i) / 4,
-    ),
-  );
-  function x(time: number) {
-    return (
-      10 +
-      ((time - extent.value[0]) / Math.max(1, extent.value[1] - extent.value[0])) *
-        (chartWidth.value - 70)
+      -Infinity,
     );
-  }
-  function y(value: number) {
-    return chartHeight.value - 35 - (value * (chartHeight.value - 57)) / 100;
-  }
-  function points(history: MacroProbabilityPoint[]) {
-    return history
-      .map((p) => `${x(new Date(p.observedAt).getTime())},${y(Number(p.probability))}`)
-      .join(' ');
-  }
-  function pct(v: number) {
-    return v > 0 && v < 1 ? '<1%' : `${v.toFixed(1)}%`;
+    const cutoff = selectedDays.value ? lastSeen - selectedDays.value * 86400000 : -Infinity;
+    return inputs
+      .map((line) => {
+        const [name, color] = outcomes[line.label] ?? [line.label, '#7387a0'];
+        const data = line.history
+          .flatMap((point) => {
+            const time = Date.parse(point.observedAt);
+            const value = Number(point.probability);
+            return Number.isFinite(time) &&
+              time >= cutoff &&
+              String(point.probability).trim() &&
+              Number.isFinite(value)
+              ? [[time, value]]
+              : [];
+          })
+          .sort(([a], [b]) => a - b);
+        return { id: line.id, name, color, probability: line.probability, data };
+      })
+      .sort((a, b) => b.probability - a.probability);
+  });
+  const hasHistory = computed(() => lines.value.some((line) => line.data.length > 0));
+  const chartHost = ref<HTMLDivElement | null>(null);
+  const chart = useECharts(chartHost as Ref<HTMLDivElement>, 'light');
+  watch(
+    [lines, hidden],
+    async () => {
+      await nextTick();
+      if (!chartHost.value || !hasHistory.value) return;
+      chart.setOptions(
+        {
+          animation: false,
+          useUTC: true,
+          grid: { top: 16, left: 48, right: 22, bottom: 30 },
+          tooltip: {
+            trigger: 'axis',
+            renderMode: 'richText',
+            confine: true,
+            formatter: (params: unknown) => {
+              const items = (Array.isArray(params) ? params : []) as Array<{
+                data?: [number, number];
+                seriesName?: string;
+                marker?: string;
+              }>;
+              if (!items[0]?.data) return '';
+              const date = new Date(items[0].data[0]).toISOString().slice(0, 10);
+              return [
+                date,
+                ...items
+                  .filter((item) => item.data)
+                  .map(
+                    (item) =>
+                      (item.marker || '') + (item.seriesName || '') + '  ' + pct(item.data![1]),
+                  ),
+              ].join('\n');
+            },
+          },
+          xAxis: { type: 'time', splitNumber: 4, axisLabel: { hideOverlap: true } },
+          yAxis: {
+            type: 'value',
+            min: 0,
+            max: 100,
+            interval: 25,
+            axisLabel: { formatter: '{value}%' },
+          },
+          series: lines.value
+            .filter((line) => !hidden.value.has(line.id))
+            .map((line) => ({
+              id: line.id,
+              name: line.name,
+              type: 'line',
+              data: line.data,
+              showSymbol: line.data.length < 2,
+              symbolSize: 5,
+              lineStyle: { width: 1.8, color: line.color },
+              itemStyle: { color: line.color },
+            })),
+        } as EChartsOption,
+        true,
+      );
+    },
+    { flush: 'post' },
+  );
+  function pct(value: number) {
+    if (!Number.isFinite(value)) return '—';
+    return value > 0 && value < 1 ? value.toFixed(2) + '%' : value.toFixed(1) + '%';
   }
   function toggle(id: string) {
     const next = new Set(hidden.value);
@@ -224,100 +225,78 @@
   onMounted(async () => {
     try {
       feed.value = await getMacroExpectations();
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : '会议数据加载失败';
+    } catch {
+      error.value = '会议概率读取失败';
     } finally {
       loading.value = false;
     }
   });
-  const motionPlot = ref<SVGElement>();
-  const reveal = useChartReveal(motionPlot);
-  watchMotion([feed, selectedId, selectedYears, hidden], () => void reveal(), {
-    flush: 'post',
-    deep: true,
-  });
 </script>
+<style scoped src="../aShare/components/objectResearch.css"></style>
 <style scoped>
-  .fomc-panel {
-    padding: 8px 4px;
-    color: var(--strategy-text-1, #172233);
-  }
-
-  header {
-    display: flex;
-    align-items: center;
+  .fomc-controls {
     justify-content: space-between;
-    gap: 12px;
   }
 
-  h3 {
-    margin: 0 0 12px;
-    font-size: 20px;
+  .fomc-controls .object-tabs {
+    margin: 0;
+    padding: 3px;
   }
 
-  a,
-  footer {
-    color: #6d7988;
-    font-size: 12px;
+  .fomc-controls .object-tabs button {
+    min-height: 30px;
+    padding: 4px 9px;
   }
 
-  nav,
   .outcomes {
     display: flex;
     flex-wrap: wrap;
-    gap: 9px;
+    gap: 6px;
     margin: 12px 0;
   }
 
-  button {
-    padding: 7px 12px;
-    border: 0;
-    border-radius: 22px;
-    background: #f3f4f6;
+  .outcomes button {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 9px;
+    border: 1px solid var(--strategy-border, #d9e3ee);
+    border-radius: 7px;
+    background: var(--strategy-surface-2, #f7f9fc);
     color: inherit;
+    font-size: 12px;
     cursor: pointer;
   }
 
-  button.active {
-    background: #272b32;
-    color: white;
+  .outcomes button[aria-pressed='false'] {
+    background: white;
+    color: var(--strategy-text-3);
   }
 
-  .outcomes button {
-    padding: 3px 0;
-    background: transparent;
-    font-size: 12px;
+  .outcomes button[aria-pressed='false'] i {
+    opacity: 0.35;
+  }
+
+  .outcomes strong {
+    font-variant-numeric: tabular-nums;
+    color: var(--strategy-text-1);
   }
 
   .outcomes i {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    margin-right: 5px;
-    border-radius: 50%;
-  }
-
-  .muted {
-    opacity: 0.35;
+    width: 9px;
+    height: 4px;
+    border-radius: 2px;
   }
 
   .fomc-chart {
     width: 100%;
-    height: 320px;
+    min-width: 0;
+    height: 315px;
   }
 
-  svg {
-    width: 100%;
-    height: 100%;
-    overflow: visible;
-  }
-
-  svg text {
-    fill: #6d7988;
-    font-size: 11px;
-  }
-
-  footer {
-    margin-top: 8px;
+  @media (max-width: 540px) {
+    .fomc-chart {
+      height: 260px;
+    }
   }
 </style>

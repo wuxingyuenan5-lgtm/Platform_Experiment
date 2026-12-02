@@ -3,6 +3,14 @@
     <section class="capital-events" :aria-label="title">
       <header class="events-heading">
         <h3>{{ title }}</h3>
+        <nav v-if="$slots.overview" class="source-tabs" aria-label="解禁视图">
+          <button type="button" :aria-pressed="!showOverview" @click="showOverview = false"
+            >日历</button
+          >
+          <button type="button" :aria-pressed="showOverview" @click="showOverview = true"
+            >周汇总</button
+          >
+        </nav>
         <nav v-if="sourceKeys.length > 1" class="source-tabs" :aria-label="title + '分类'">
           <button
             v-for="key in sourceKeys"
@@ -13,7 +21,7 @@
             >{{ sources[key].label }}</button
           >
         </nav>
-        <div class="table-controls">
+        <div v-if="!showOverview" class="table-controls">
           <label
             >搜索
             <input v-model="query" :aria-label="title + '搜索'" placeholder="代码、名称或股东"
@@ -37,47 +45,52 @@
           <span>{{ filteredRows.length }} 条</span>
         </div>
       </header>
-      <p class="definition">{{ tableNote }}</p>
-      <div class="source"
-        ><a :href="tableSource.sourceUrl" target="_blank" rel="noopener noreferrer"
-          >{{ tableSource.provider }} ↗</a
+      <slot v-if="showOverview" name="overview"></slot>
+      <template v-else>
+        <p class="definition">{{ tableNote }}</p>
+        <div class="source"
+          ><a :href="tableSource.sourceUrl" target="_blank" rel="noopener noreferrer"
+            >{{ tableSource.provider }} ↗</a
+          >
+          · {{ sourceState(tableSource) }} · {{ tableSource.observationDate || '—'
+          }}<span v-if="tableSource.fetchedAt">
+            · 采集 {{ stamp(tableSource.fetchedAt) }}</span
+          ></div
         >
-        · {{ sourceState(tableSource) }} · {{ tableSource.observationDate || '—'
-        }}<span v-if="tableSource.fetchedAt"> · 采集 {{ stamp(tableSource.fetchedAt) }}</span></div
-      >
-      <div class="table-scroll" tabindex="0" :aria-label="title + '数据表'"
-        ><table
-          ><thead
-            ><tr
-              ><th
-                v-for="column in columns"
-                :key="column.key"
-                scope="col"
-                :class="{ number: column.numeric }"
-                >{{ column.label }}</th
-              ></tr
-            ></thead
-          >
-          <tbody
-            ><tr v-for="(row, i) in pageRows" :key="`${effectiveKey}-${page}-${i}`"
-              ><td
-                v-for="column in columns"
-                :key="column.key"
-                :class="{ number: column.numeric }"
-                >{{ cell(row, column) }}</td
-              ></tr
-            ></tbody
-          >
-        </table></div
-      >
-      <p v-if="!filteredRows.length" class="empty">{{
-        tableSource.rows.length ? '没有匹配的记录' : '暂无可用数据'
-      }}</p>
-      <div v-if="filteredRows.length" class="pagination"
-        ><button :disabled="page <= 1" @click="page--">上一页</button
-        ><span>每页25条 · {{ page }} / {{ pageCount }}</span
-        ><button :disabled="page >= pageCount" @click="page++">下一页</button></div
-      >
+        <div class="table-scroll" tabindex="0" :aria-label="title + '数据表'"
+          ><table
+            ><thead
+              ><tr
+                ><th
+                  v-for="column in columns"
+                  :key="column.key"
+                  scope="col"
+                  :class="{ number: column.numeric }"
+                  >{{ column.label }}</th
+                ></tr
+              ></thead
+            >
+            <tbody
+              ><tr v-for="(row, i) in pageRows" :key="`${effectiveKey}-${page}-${i}`"
+                ><td
+                  v-for="column in columns"
+                  :key="column.key"
+                  :class="{ number: column.numeric }"
+                  >{{ cell(row, column) }}</td
+                ></tr
+              ></tbody
+            >
+          </table></div
+        >
+        <p v-if="!filteredRows.length" class="empty">{{
+          tableSource.rows.length ? '没有匹配的记录' : '暂无可用数据'
+        }}</p>
+        <div v-if="filteredRows.length" class="pagination"
+          ><button :disabled="page <= 1" @click="page--">上一页</button
+          ><span>每页25条 · {{ page }} / {{ pageCount }}</span
+          ><button :disabled="page >= pageCount" @click="page++">下一页</button></div
+        >
+      </template>
     </section>
   </ChartExpand>
 </template>
@@ -93,6 +106,7 @@
     asOf: string;
   }>();
   const tableKey = ref(props.sourceKeys[0]);
+  const showOverview = ref(false);
   const effectiveKey = computed(() => tableKey.value);
   const tableSource = computed(() => props.sources[effectiveKey.value]);
   const query = ref(''),

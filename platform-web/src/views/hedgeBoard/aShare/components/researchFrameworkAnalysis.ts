@@ -3,6 +3,8 @@ import type { MonitorItem } from '@/api/cnMarketMonitor';
 import type { CapitalDashboard, CapitalRow } from '@/api/platform/aShareCapital';
 import type { MacroDashboardSeries } from '@/api/hedgeResearch';
 
+export const CROWDING_WINDOW_WEEKS = 200;
+
 export function numeric(value: unknown): number | null {
   if (value == null || typeof value === 'boolean' || String(value).trim() === '') return null;
   const n = Number(value);
@@ -12,6 +14,24 @@ export function formatResearch(value: unknown, digits = 2) {
   const n = numeric(value);
   return n === null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: digits });
 }
+
+export function strengthScatterStats(points: readonly { x: number; y: number }[]) {
+  const quadrants = { 领涨: 0, 改善: 0, 转弱: 0, 领跌: 0 };
+  let maxX = 1;
+  let maxY = 1;
+  for (const { x, y } of points) {
+    maxX = Math.max(maxX, Math.abs(x));
+    maxY = Math.max(maxY, Math.abs(y));
+    if (y >= 0) quadrants[x >= 0 ? '领涨' : '改善']++;
+    else quadrants[x >= 0 ? '转弱' : '领跌']++;
+  }
+  const bounds = (max: number): [number, number] => {
+    const limit = Math.ceil(max * 1.12);
+    return [-limit, limit];
+  };
+  return { quadrants, xBounds: bounds(maxX), yBounds: bounds(maxY) };
+}
+
 type Point = { date: string; value?: string | number | null };
 function values(rows: Point[]) {
   const result = new Map<string, string | number | null>();
@@ -220,8 +240,11 @@ export function weeklyResearch(
   return result;
 }
 
-/** 52 calendar-week empirical ranks; a second 52-week window supplies mean ± population SD. */
-export function researchBands(rows: Array<ResearchPoint & { partial?: boolean }>, window = 52) {
+/** Empirical ranks and their rolling mean ± population SD each require a full window. */
+export function researchBands(
+  rows: Array<ResearchPoint & { partial?: boolean }>,
+  window = CROWDING_WINDOW_WEEKS,
+) {
   const stats = (v: Array<number | null>) => {
     if (v.length !== window || v.some((n) => n === null)) return null;
     const a = v as number[];

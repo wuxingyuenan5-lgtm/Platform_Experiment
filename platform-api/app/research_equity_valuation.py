@@ -208,7 +208,7 @@ try:
     result=c.csd(
         sys.argv[3],
         'CLOSE,PETTM,PELYR,PBMRQ,PSTTM,PCFTTM,DIVIDENDYIELDTTM',sys.argv[1],sys.argv[2],
-        'Period=1,AdjustFlag=1,Order=1,Market=CNSESH,FillData=0,'
+        'Period='+sys.argv[4]+',AdjustFlag=1,Order=1,Market=CNSESH,FillData=0,'
         'DelType=1,RowIndex=2,RECVtimeout=60,Ispandas=1')
     if not isinstance(result,pd.DataFrame): raise RuntimeError('Choice csd:'+str(result.ErrorCode))
     records=[]
@@ -225,6 +225,31 @@ except Exception as exc:
     print(json.dumps({'ok':False,'error':str(exc)}))
 finally:c.stop()
 """
+
+
+def query_choice_history(codes, start, end, *, period=1):
+    child = subprocess.run(
+        [
+            str(Path(sys.base_prefix) / "python.exe"), "-c", CHOICE_CHILD,
+            start.isoformat(), end.isoformat(), ",".join(codes), str(period),
+        ],
+        cwd=Path.home() / ".choice/EMQuantAPI_Python/python3",
+        capture_output=True,
+        text=True,
+        encoding="utf8",
+        errors="replace",
+        timeout=90,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    messages = [
+        json.loads(line) for line in child.stdout.splitlines() if line.startswith('{"ok":')
+    ]
+    if not messages:
+        raise RuntimeError("Choice child returned no structured response")
+    payload = messages[-1]
+    if not payload.get("ok"):
+        raise RuntimeError(payload.get("error", "Choice query failed"))
+    return payload
 
 
 def collect_choice_indices():
@@ -267,35 +292,11 @@ def collect_choice_indices():
         return old
     start = choice_window_start(old, due, end)
     try:
-        child = subprocess.run(
-            [
-                str(Path(sys.base_prefix) / "python.exe"),
-                "-c",
-                CHOICE_CHILD,
-                start.isoformat(),
-                end.isoformat(),
-                ",".join(
-                    code
-                    + (".CSI" if code == "000510" else ".SZ" if code.startswith("399") else ".SH")
-                    for code, _ in due
-                ),
-            ],
-            cwd=Path.home() / ".choice/EMQuantAPI_Python/python3",
-            capture_output=True,
-            text=True,
-            encoding="utf8",
-            errors="replace",
-            timeout=90,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        messages = [
-            json.loads(line) for line in child.stdout.splitlines() if line.startswith('{"ok":')
+        codes = [
+            code + (".CSI" if code == "000510" else ".SZ" if code.startswith("399") else ".SH")
+            for code, _ in due
         ]
-        if not messages:
-            raise RuntimeError("Choice child failed: " + child.stderr[-500:])
-        payload = messages[-1]
-        if not payload.get("ok"):
-            raise RuntimeError(payload.get("error", "Choice query failed"))
+        payload = query_choice_history(codes, start, end)
         digest = archive("choice_index_valuation", json.dumps(payload).encode(), now.isoformat())
         for code, name in due:
             rows = [
@@ -485,10 +486,27 @@ def build_valuation_charts(sources, market):
             ]
             charts.append(dict(id=code, name=name, prices=prices, metrics=metrics))
     else:
+        factset = sources.get("us_earnings", {})
+        forward_pe = [
+            {"date": report["reportDate"], "value": report["valuation"]["forward12mPe"]}
+            for report in reversed(factset.get("reports", []))
+            if number(report.get("valuation", {}).get("forward12mPe")) is not None
+        ]
         for key, name, _ in US_INDICES:
             metrics = []
             if key == "sp500":
                 metrics = [metric(sources.get("us_pe", {}), "pe", "历史 PE TTM", "pe")]
+                if forward_pe:
+                    factset_source = {
+                        "rows": forward_pe,
+                        "name": "FactSet Earnings Insight",
+                        "url": "https://www.factset.com/earningsinsight",
+                        "status": factset.get("status", "no_data"),
+                    }
+                    metrics.append(
+                        metric(factset_source, "peForwardNtm", "前瞻 PE NTM")
+                        | {"rankFrequency": "week"}
+                    )
                 metrics += [
                     metric(
                         sources.get("us_sp500_" + k, {}),

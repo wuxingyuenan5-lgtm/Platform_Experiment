@@ -44,6 +44,7 @@ outputs/
 !.codex/hooks/runtime_guardrails.py
 !.codex/hooks/session_start.py
 platform-web/test-results/
+/platform-web/.codex/test-results/
 platform-api/scripts/data/
 .workbuddy/
 /data/

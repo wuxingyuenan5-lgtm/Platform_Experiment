@@ -17,7 +17,7 @@
             {{ dashboardLoading || pageLoading ? '读取中…' : '刷新当前页' }}
           </button>
           <button
-            v-if="canProduce"
+            v-if="canProduce && activePage !== 'timing-radar'"
             type="button"
             class="refresh-button refresh-button--primary"
             :disabled="producing"
@@ -67,6 +67,7 @@
   import CompactSegmentTabs from '@/views/strategy/shared/CompactSegmentTabs.vue';
   import StockResearchDrawer from './components/StockResearchDrawer.vue';
   import { useAShareResearch } from './useAShareResearch';
+  import { useDashboardRefresh } from '../useDashboardRefresh';
   import { provideDomesticFinancing } from './components/useDomesticFinancing';
 
   const domesticFinancing = provideDomesticFinancing();
@@ -75,10 +76,10 @@
   const route = useRoute();
   const pages = [
     { key: 'overview', label: '市场总览', short: '总览' },
-    { key: 'themes', label: '主题研究', short: '主题' },
+    { key: 'themes', label: '市场结构', short: '结构' },
     { key: 'capital', label: '资金面', short: '资金' },
     { key: 'derivatives', label: '衍生品', short: '衍生品' },
-    { key: 'timing-radar', label: '择时雷达', short: '择时' },
+    { key: 'timing-radar', label: '择时雷达', short: '择时', pending: true },
     { key: 'stocks', label: '股票池', short: '股票' },
     { key: 'hk', label: '港股观察', short: '港股' },
   ];
@@ -163,8 +164,7 @@
     { key: 'crypto', label: '加密' },
     { key: 'us', label: '美股' },
     { key: 'aShare', label: 'A股' },
-    { key: 'global', label: '全球' },
-    { key: 'tradingTools', label: '交易工具' },
+    { key: 'tradingTools', label: '工具库' },
   ];
   const routeByMarket: Record<string, string> = {
     macro: '/hedge-board/macro',
@@ -172,11 +172,15 @@
     crypto: '/hedge-board/crypto',
     us: '/hedge-board/us',
     aShare: '/hedge-board/a-share',
-    global: '/hedge-board/global',
-    tradingTools: '/hedge-board/trading-tools/macro',
+    tradingTools: '/hedge-board/trading-tools',
   };
   const { dashboard, dashboardLoading, dashboardError, loadDashboard, ensureDashboard } =
     useAShareResearch(needsDashboard);
+  useDashboardRefresh(loadDashboard, {
+    intervalMs: 60_000,
+    immediate: false,
+    enabled: () => needsDashboard.value && !dashboardLoading.value,
+  });
   watch(activePage, () => void ensureDashboard());
   watch(
     [dashboardLoading, activePage],

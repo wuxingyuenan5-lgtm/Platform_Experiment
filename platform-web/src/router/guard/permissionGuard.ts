@@ -53,6 +53,13 @@ export function createPermissionGuard(router: Router) {
   };
 
   router.beforeEach(async (to, from, next) => {
+    // The public landing page contains no session data. An unavailable API
+    // must not hold up the page or redirect visitors before they choose a link.
+    if (to.path === '/' && to.name === 'Root' && to.meta.ignoreAuth) {
+      next();
+      return;
+    }
+
     if (
       to.path === PageEnum.BASE_HOME &&
       userStore.getUserInfo.homePath &&

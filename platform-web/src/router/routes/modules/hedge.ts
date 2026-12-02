@@ -1,5 +1,5 @@
 import type { AppRouteModule } from '@/router/types';
-import { LAYOUT, getParentLayout } from '@/router/constant';
+import { LAYOUT } from '@/router/constant';
 import { RoleEnum } from '@/enums/roleEnum';
 
 const hedge: AppRouteModule = {
@@ -17,6 +17,10 @@ const hedge: AppRouteModule = {
     {
       path: 'macro',
       name: 'HedgeMacroBoard',
+      beforeEnter: (to) =>
+        to.query.view === 'tools'
+          ? { path: '/hedge-board/trading-tools', query: { category: 'macro' } }
+          : true,
       component: () => import('@/views/hedgeBoard/macro/index.vue'),
       meta: {
         title: '\u5b8f\u89c2',
@@ -30,6 +34,10 @@ const hedge: AppRouteModule = {
     {
       path: 'gold',
       name: 'HedgeGoldBoard',
+      beforeEnter: (to) =>
+        to.query.view === 'tools'
+          ? { path: '/hedge-board/trading-tools', query: { category: 'metal' } }
+          : true,
       component: () => import('@/views/hedgeBoard/index.vue'),
       meta: {
         title: '\u5546\u54c1',
@@ -43,6 +51,10 @@ const hedge: AppRouteModule = {
     {
       path: 'crypto',
       name: 'HedgeCryptoBoard',
+      beforeEnter: (to) =>
+        to.query.view === 'tools'
+          ? { path: '/hedge-board/trading-tools', query: { category: 'crypto' } }
+          : true,
       component: () => import('@/views/hedgeBoard/index.vue'),
       meta: {
         title: '\u52a0\u5bc6',
@@ -82,94 +94,36 @@ const hedge: AppRouteModule = {
     {
       path: 'global',
       name: 'HedgeGlobalBoard',
-      component: () => import('@/views/hedgeBoard/index.vue'),
+      redirect: (to) => ({ path: '/hedge-board/macro', query: { ...to.query, view: 'global' } }),
       meta: {
-        title: '\u5168\u7403',
-        icon: 'ant-design:global-outlined',
+        title: '全球市场',
+        hideMenu: true,
         roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE],
-        hedgeCategory: 'global',
-        reuseOnQueryChange: true,
-        ignoreKeepAlive: true,
       },
     },
     {
       path: 'trading-tools',
       name: 'HedgeTradingTools',
-      component: getParentLayout('HedgeTradingTools'),
-      redirect: '/hedge-board/trading-tools/macro',
+      component: () => import('@/views/hedgeBoard/tradingTools/index.vue'),
       meta: {
-        title: '\u4ea4\u6613\u5de5\u5177',
+        title: '工具库',
         icon: 'ant-design:link-outlined',
         roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE],
+        ignoreKeepAlive: true,
       },
-      children: [
-        {
-          path: 'macro',
-          name: 'HedgeTradingToolsMacro',
-          component: () => import('@/views/hedgeBoard/tradingTools/index.vue'),
-          meta: {
-            title: '\u5b8f\u89c2\u5de5\u5177',
-            roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE],
-            toolCategory: 'macro',
-            ignoreKeepAlive: true,
-          },
-        },
-        {
-          path: 'equity',
-          name: 'HedgeTradingToolsEquity',
-          component: () => import('@/views/hedgeBoard/tradingTools/index.vue'),
-          meta: {
-            title: '\u80a1\u5e02\u5de5\u5177',
-            roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE],
-            toolCategory: 'equity',
-            ignoreKeepAlive: true,
-          },
-        },
-        {
-          path: 'crypto',
-          name: 'HedgeTradingToolsCrypto',
-          component: () => import('@/views/hedgeBoard/tradingTools/index.vue'),
-          meta: {
-            title: '\u52a0\u5bc6\u5de5\u5177',
-            roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE],
-            toolCategory: 'crypto',
-            ignoreKeepAlive: true,
-          },
-        },
-        {
-          path: 'metal',
-          name: 'HedgeTradingToolsMetal',
-          component: () => import('@/views/hedgeBoard/tradingTools/index.vue'),
-          meta: {
-            title: '\u91d1\u5c5e\u5de5\u5177',
-            roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE],
-            toolCategory: 'metal',
-            ignoreKeepAlive: true,
-          },
-        },
-        {
-          path: 'quant',
-          name: 'HedgeTradingToolsQuant',
-          component: () => import('@/views/hedgeBoard/tradingTools/index.vue'),
-          meta: {
-            title: '\u91cf\u5316\u5de5\u5177',
-            roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE],
-            toolCategory: 'quant',
-            ignoreKeepAlive: true,
-          },
-        },
-        {
-          path: 'general',
-          name: 'HedgeTradingToolsGeneral',
-          component: () => import('@/views/hedgeBoard/tradingTools/index.vue'),
-          meta: {
-            title: '\u7efc\u5408\u5de5\u5177',
-            roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE],
-            toolCategory: 'general',
-            ignoreKeepAlive: true,
-          },
-        },
-      ],
+    },
+    {
+      path: 'trading-tools/:category(macro|equity|crypto|metal|quant|general)',
+      name: 'HedgeTradingToolsLegacy',
+      redirect: (to) => ({
+        path: '/hedge-board/trading-tools',
+        query: { ...to.query, category: String(to.params.category) },
+      }),
+      meta: {
+        title: '工具库',
+        hideMenu: true,
+        roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE],
+      },
     },
   ],
 };

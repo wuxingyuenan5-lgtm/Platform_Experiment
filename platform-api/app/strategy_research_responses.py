@@ -1,6 +1,6 @@
 """Named wire models shared by generated browser types and response validation."""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -161,3 +161,52 @@ class ResearchResponse(BaseModel):
     dataVersion: str | None = None
     warnings: list[str]
     data: ResearchData | None = None
+
+
+class CrossSpreadPoint(BaseModel):
+    at: int
+    bucket: int
+    midSpread: str
+    buySpread: str
+    sellSpread: str
+    sample: Literal["paired_sample", "minute_close", "partial_minute_close"]
+
+
+class CrossSpreadDistribution(BaseModel):
+    sampleCount: int
+    p10: str | None
+    p25: str | None
+    p50: str | None
+    p75: str | None
+    p90: str | None
+
+
+class CrossSpreadClosePoint(BaseModel):
+    at: int
+    bucket: int
+    spread: str
+    fromTicks: bool = False
+
+
+class CrossSpreadSessionDistribution(BaseModel):
+    sampleCount: int
+    p10: str | None
+    p50: str | None
+    p90: str | None
+
+
+class CrossSpreadHistory(BaseModel):
+    windowStart: int
+    windowEnd: int
+    bucketMs: int
+    archiveThrough: int | None
+    points: list[CrossSpreadPoint]
+    closePoints: list[CrossSpreadClosePoint] = Field(default_factory=list)
+    distribution: CrossSpreadDistribution
+    sessionDistribution: dict[str, CrossSpreadSessionDistribution] | None = None
+
+
+class CrossSpreadScenarioResult(BaseModel):
+    pricePnl: str
+    netPnl: str | None
+    breakEvenExitSpread: str | None

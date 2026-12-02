@@ -13,6 +13,14 @@
         >
       </header>
       <SeasonalityPanel :key="asset" :asset="asset" />
+      <details
+        v-if="asset === 'us-spy'"
+        class="long-history"
+        @toggle="longOpen = ($event.currentTarget as HTMLDetailsElement).open"
+      >
+        <summary>标普500指数历年月收益</summary>
+        <Sp500ResearchPanel v-if="longOpen" section="monthly" />
+      </details>
     </section>
   </ChartExpand>
 </template>
@@ -21,6 +29,7 @@
   import type { SeasonalAsset } from '@/api/seasonality';
   import ChartExpand from './ChartExpand.vue';
   import SeasonalityPanel from './SeasonalityPanel.vue';
+  import Sp500ResearchPanel from './Sp500ResearchPanel.vue';
 
   const props = defineProps<{ market: 'us' | 'cn' }>();
   const title = computed(() => (props.market === 'us' ? '美股月度统计分析' : 'A股月度统计分析'));
@@ -39,6 +48,7 @@
         ],
   );
   const asset = ref<SeasonalAsset>(choices.value[0].id);
+  const longOpen = ref(false);
 </script>
 <style scoped>
   .market-seasonality {
@@ -81,5 +91,15 @@
     background: #fff;
     color: inherit;
     font: inherit;
+  }
+
+  .long-history {
+    margin-top: 14px;
+    color: var(--strategy-text-2, #71869d);
+    font-size: 12px;
+  }
+
+  .long-history summary {
+    cursor: pointer;
   }
 </style>

@@ -9,7 +9,7 @@
       :title="item.name"
       :rows="item.rows"
       :lines="item.lines"
-      :alternate="{ rows: item.rows, lines: rankLines }"
+      :alternate="item.rankView"
       :primary-label="item.key === 'analyst' ? '季节调整值与价格' : '原始值与价格'"
       allow-table
     />
@@ -51,7 +51,7 @@
               }}</option></select
             ></label
           >
-          <span>周度观察 · 原始值 → 一年分位 → 均值与标准差</span>
+          <span>周度观察 · 原始值 → {{ percentileLabel }} → 均值与标准差</span>
         </div>
         <p v-if="loading" role="status">正在读取研究历史…</p>
         <p v-if="error" role="alert">{{ error }} <button @click="loadHistory">重试</button></p>
@@ -70,8 +70,9 @@
             ><span>{{ lastComplete?.date || '—' }} · 最近完整观察周</span></div
           >
           <div
-            ><span>一年历史分位</span><strong>{{ fmt(lastComplete?.rank) }}<small>%</small></strong
-            ><span>最近52个有效观察周</span></div
+            ><span>{{ percentileLabel }}</span
+            ><strong>{{ fmt(lastComplete?.rank) }}<small>%</small></strong
+            ><span>最近{{ CROWDING_WINDOW_WEEKS }}个有效观察周</span></div
           >
           <div
             ><span>相对滚动区间位置</span
@@ -97,9 +98,10 @@
           />
           <FinancingChart
             :key="indicator + '-rank'"
-            :title="indicatorTitle + ' · 一年分位与波动区间'"
+            :title="indicatorTitle + ' · ' + percentileViewLabel"
             :rows="researchRows"
             :lines="rankLines"
+            :note="rankHistoryNote(researchRows)"
             :range-days="calendarRanges ? undefined : range"
             :range-years="calendarRanges ? range : undefined"
             @range="range = $event"
@@ -114,10 +116,11 @@
             >计算口径与研报对应关系</component
           >
           <p
-            >{{
-              calculationNote
-            }}
-            一年采用52个周度观察值；交易数据依据平台独立交易日历排除整周休市，交易日缺值留空；分位是窗口内不高于当前值的比例。分位曲线的均值与总体标准差使用最近52个完整分位值，包含当周；缺周、缺值与零方差不推算。最新未结束周只显示原始值。价格对照为沪深300，区别于研报的万得全A。</p
+            >{{ calculationNote }} 分位是最近{{
+              CROWDING_WINDOW_WEEKS
+            }}个有效周中不高于当周值的比例。交易数据依据平台独立交易日历排除整周休市，交易日缺值留空。波动区间使用最近{{
+              CROWDING_WINDOW_WEEKS
+            }}个完整分位值的均值与总体标准差，包含当周。历史不足时留空，最新未结束周只显示原始值。价格对照为沪深300。</p
           >
           <p
             >相对位置 =（分位 −（分位滚动均值 − 标准差））÷（2 ×
@@ -127,136 +130,107 @@
       </template>
       <template v-else-if="tab === 'industry'">
         <div class="industry-comparison">
-          <div class="industry-toolbar">
-            <label
-              >比较方式<select
-                v-model="industryMode"
-                @change="changeWindow = industryMode === 'relative' ? 4 : 20"
-              >
-                <option value="relative">52周分位</option
-                ><option value="percentile">30交易日分位</option>
-              </select></label
-            >
-            <label
-              >拥挤度指标
-              <select v-model="metric"
-                ><option value="amount">成交额占比分位</option
-                ><option value="turnover">等权换手率分位</option></select
-              ></label
-            >
-            <label
-              >变化窗口
-              <select v-model.number="changeWindow"
-                ><option :value="industryMode === 'relative' ? 1 : 5">{{
-                  industryMode === 'relative' ? '1个观察周' : '5个观察日'
-                }}</option
-                ><option :value="industryMode === 'relative' ? 4 : 20">{{
-                  industryMode === 'relative' ? '4个观察周（约一月）' : '20个观察日'
-                }}</option></select
-              ></label
-            >
-            <span>{{ changes.baseDate || '—' }} → {{ changes.date || '—' }}</span>
-          </div>
-          <div class="quadrant-filters" role="group" aria-label="拥挤度象限筛选">
-            <button
-              v-for="item in quadrants"
-              :key="item.key"
-              type="button"
-              :aria-pressed="quadrant === item.key"
-              @click="quadrant = item.key"
-              >{{ item.label }}</button
-            >
-          </div>
-          <p v-if="monitorLoading" role="status">正在读取行业历史…</p>
-          <p v-if="monitorError" role="alert"
-            >{{ monitorError }} <button @click="loadMonitor">重试</button></p
+          <p v-if="industryLoading" role="status">正在读取行业历史…</p>
+          <p v-if="industryError" role="alert"
+            >{{ industryError }} <button @click="loadIndustryHistory">重试</button></p
           >
-          <div class="industry-workbench">
+          <div
+            class="industry-workbench"
+            :class="{ 'industry-workbench--paired': $slots['industry-strength'] }"
+          >
+            <slot name="industry-strength"></slot>
             <ResearchScatter
               title="行业拥挤度 · 分位与变化"
-              :subtitle="
-                metricTitle + (industryMode === 'relative' ? ' · 52周' : ' · 乐咕乐股30交易日')
-              "
+              :alternate-title="$slots['industry-heatmap'] ? '全行业拥挤度热力图' : undefined"
               :points="points"
-              x-label="当前分位（%）"
-              :y-label="
-                changeWindow + (industryMode === 'relative' ? '周' : '日') + '分位变化（百分点）'
-              "
+              :x-label="`当前${percentileLabel}（%）`"
+              :y-label="`${industryChangeWeeks}周分位变化（百分点）`"
               :x-bounds="[0, 100]"
               :x-middle="50"
               :selected="selected"
               show-names
-              compact-labels
+              hide-reset-zoom
               @select="selected = $event"
             >
-              {{ selectedIndustry?.name || '选择一个行业' }}：当前分位
-              {{ fmt(selectedIndustry?.value) }}%，变化
-              {{ signed(selectedIndustry?.change) }} 个百分点。
+              <template v-if="$slots['industry-heatmap']" #alternate>
+                <slot name="industry-heatmap"></slot>
+              </template>
+              <template #controls>
+                <div class="industry-toolbar">
+                  <select aria-label="拥挤度指标" v-model="metric">
+                    <option value="amount">成交额占比分位</option>
+                    <option value="turnover">等权换手率分位</option>
+                  </select>
+                </div>
+              </template>
+              <template #data>
+                <div class="industry-list">
+                  <div class="list-controls"
+                    ><input v-model="query" aria-label="筛选行业" placeholder="筛选行业"
+                  /></div>
+                  <div class="list-scroll" role="region" aria-label="行业拥挤度对照表" tabindex="0"
+                    ><table
+                      ><thead
+                        ><tr
+                          ><th scope="col">行业</th
+                          ><th
+                            v-for="column in comparisonColumns"
+                            :key="column.key"
+                            scope="col"
+                            :aria-sort="
+                              sort === column.key
+                                ? ascending
+                                  ? 'ascending'
+                                  : 'descending'
+                                : undefined
+                            "
+                            ><button type="button" @click="sortComparison(column.key)">{{
+                              column.label
+                            }}</button></th
+                          ></tr
+                        ></thead
+                      ><tbody>
+                        <tr
+                          v-for="row in industries"
+                          :key="row.code"
+                          :class="{ selected: selected === row.code }"
+                          ><th scope="row"
+                            ><button
+                              :aria-pressed="selected === row.code"
+                              @click="selected = row.code"
+                              >{{ row.name }}</button
+                            ></th
+                          ><td>{{ row.raw == null ? '—' : fmt(row.raw) + '%' }}</td
+                          ><td>{{ row.value == null ? '—' : fmt(row.value) + '%' }}</td
+                          ><td
+                            :class="{ rise: (row.change || 0) > 0, fall: (row.change || 0) < 0 }"
+                            >{{ signed(row.change) }}</td
+                          ></tr
+                        >
+                        <tr v-if="!industries.length"><td colspan="4">没有匹配行业</td></tr>
+                      </tbody></table
+                    ></div
+                  >
+                </div>
+              </template>
+              <template #default>
+                <span v-if="changes.baseDate && changes.date"
+                  >{{ changes.baseDate }} → {{ changes.date }}</span
+                >
+              </template>
             </ResearchScatter>
-            <aside class="industry-list" aria-label="行业拥挤度对照表">
-              <div class="list-controls"
-                ><input v-model="query" aria-label="筛选行业" placeholder="筛选行业"
-              /></div>
-              <div class="list-scroll" tabindex="0"
-                ><table
-                  ><thead
-                    ><tr
-                      ><th scope="col">行业</th
-                      ><th
-                        v-for="column in comparisonColumns"
-                        :key="column.key"
-                        scope="col"
-                        :aria-sort="
-                          sort === column.key ? (ascending ? 'ascending' : 'descending') : undefined
-                        "
-                        ><button type="button" @click="sortComparison(column.key)">{{
-                          column.label
-                        }}</button></th
-                      ></tr
-                    ></thead
-                  ><tbody>
-                    <tr
-                      v-for="row in industries"
-                      :key="row.code"
-                      :class="{ selected: selected === row.code }"
-                      ><th
-                        ><button
-                          :aria-pressed="selected === row.code"
-                          @click="selected = row.code"
-                          >{{ row.name }}</button
-                        ></th
-                      ><td>{{ row.raw == null ? '—' : fmt(row.raw) + '%' }}</td
-                      ><td>{{ row.value == null ? '—' : fmt(row.value) + '%' }}</td
-                      ><td :class="{ rise: (row.change || 0) > 0, fall: (row.change || 0) < 0 }">{{
-                        signed(row.change)
-                      }}</td></tr
-                    >
-                    <tr v-if="!industries.length"><td colspan="4">没有匹配行业</td></tr>
-                  </tbody></table
-                ></div
-              >
-            </aside>
           </div>
-          <component
-            :is="alwaysExpanded && view !== 'industry' ? 'section' : 'details'"
-            class="research-reference"
-            ><component
-              :is="alwaysExpanded && view !== 'industry' ? 'h3' : 'summary'"
-              :class="{ 'disclosure-title': alwaysExpanded && view !== 'industry' }"
-              >数据口径与综合模型的区别</component
-            ><p
-              >52周分位为窗口内不高于当前值的观测占比。源站周频值是周末观察，不代表整周成交合计；缺值或未完周不计算分位。30交易日分位采用源站日频分位。纵轴为两个观察端点的分位之差；两种模式均为成交或换手分项，不是综合拥挤度评分。</p
-            ></component
-          >
         </div>
-        <slot name="industry-history" :chart="industryChart">
+        <slot name="industry-history" :chart="industryChart" :raw-rows="industryRawHistory">
           <FinancingChart v-bind="industryChart" />
         </slot>
       </template>
       <template v-else>
         <div class="model-heading"
           ><h3>七项等权模型</h3
-          ><p>综合拥挤度 = 七项一年分位之和 ÷ 7。缺少任一输入时，不生成综合读数。</p></div
+          ><p
+            >综合拥挤度 = 七项{{ percentileLabel }}之和 ÷ 7。缺少任一输入时，不生成综合读数。</p
+          ></div
         >
         <p v-if="loading" role="status">正在读取七项历史…</p>
         <p v-if="error" role="alert">{{ error }} <button @click="loadHistory">重试</button></p>
@@ -269,7 +243,7 @@
           ><table
             ><thead
               ><tr
-                ><th>分项</th><th>最新完整周</th><th>原始值</th><th>一年分位</th
+                ><th>分项</th><th>最新完整周</th><th>原始值</th><th>{{ percentileLabel }}</th
                 ><th>有效分位周数</th></tr
               ></thead
             ><tbody>
@@ -292,7 +266,7 @@
           ></div
         >
         <FinancingChart
-          title="七项一年分位对照"
+          :title="`七项${percentileLabel}对照`"
           :rows="modelRows"
           :lines="modelLines"
           :bounds="[0, 100]"
@@ -319,10 +293,12 @@
             ><component
               :is="alwaysExpanded ? 'h3' : 'summary'"
               :class="{ 'disclosure-title': alwaysExpanded }"
-              >行业比较的原始定义</component
+              >综合模型的相对位置</component
             ><p
-              >以综合指标滚动一年均值±1倍标准差为上下界，相对位置
-              =（综合指标−下界）÷（上界−下界）。横轴是当前相对位置，纵轴是近一个月的相对位置变化；0%和100%对应滚动下界与上界。不能用普通行业成交分位替换横轴，也不能用20日均线上比例替换30日指标。</p
+              >七项数据齐全时，以综合指标滚动{{
+                CROWDING_WINDOW_WEEKS
+              }}周均值±1倍标准差为上下界。相对位置
+              =（综合指标−下界）÷（上界−下界），0%和100%分别对应下界和上界。纵轴是近一个月的相对位置变化。</p
             ></component
           >
         </div>
@@ -336,7 +312,7 @@
 <script setup lang="ts">
   import { inject, computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
   import Decimal from 'decimal.js';
-  import { getMarketMonitor, type MarketMonitor, type MonitorItem } from '@/api/cnMarketMonitor';
+  import type { MonitorItem } from '@/api/cnMarketMonitor';
   import type { EquityObservatory } from '@/api/equityObservatory';
   import {
     researchRequest,
@@ -350,6 +326,7 @@
   } from '../../components/indexValuationStats';
   import ResearchScatter from './ResearchScatter.vue';
   import {
+    CROWDING_WINDOW_WEEKS,
     alignedResearchRanks,
     financingSentiment,
     crowdingChanges,
@@ -358,6 +335,9 @@
     weeklyResearch,
     researchBands,
   } from './researchFrameworkAnalysis';
+
+  const percentileLabel = `${CROWDING_WINDOW_WEEKS}周分位`;
+  const percentileViewLabel = `${percentileLabel}与波动区间`;
 
   const alwaysExpanded = inject('themeResearchAlwaysExpanded', false);
   const calendarRanges = inject(RESEARCH_HISTORY_RANGE_KEY, false);
@@ -368,7 +348,6 @@
     marketOnly?: boolean;
     view?: 'history' | 'industry' | 'model';
   }>();
-  const emit = defineEmits<{ industry: [code: string] }>();
   const open = ref(true),
     localTab = ref('history'),
     indicator = ref('ma30'),
@@ -428,26 +407,17 @@
     { key: 'industry', label: '行业拥挤度' },
     { key: 'model', label: '七项模型' },
   ];
-  const industryMode = ref('relative');
+  const industryChangeWeeks = 4;
   const metric = ref<'amount' | 'turnover'>('amount'),
-    changeWindow = ref(4),
-    localSelected = ref('801080.SI'),
+    selected = ref('801080.SI'),
     query = ref(''),
     sort = ref<'raw' | 'value' | 'change'>('value');
   const ascending = ref(false);
-  const quadrants = [
-    { key: 'all', label: '全部' },
-    { key: 'high-up', label: '高位升温' },
-    { key: 'high-down', label: '高位降温' },
-    { key: 'low-up', label: '低位升温' },
-    { key: 'low-down', label: '低位降温' },
-  ];
-  const quadrant = ref('all');
   const comparisonColumns = computed(
     () =>
       [
         { key: 'raw', label: metric.value === 'amount' ? '成交占比' : '等权换手率' },
-        { key: 'value', label: '分位' },
+        { key: 'value', label: percentileLabel },
         { key: 'change', label: '变化（pp）' },
       ] as const,
   );
@@ -455,50 +425,42 @@
     ascending.value = sort.value === key ? !ascending.value : false;
     sort.value = key;
   }
-  const selected = computed({
-    get: () =>
-      props.industryCode ? `${props.industryCode.replace(/\.SI$/i, '')}.SI` : localSelected.value,
-    set: (value: string) => {
-      localSelected.value = value;
-      emit('industry', value.replace(/\.SI$/i, ''));
-    },
-  });
-  const monitor = shallowRef<MarketMonitor>(),
-    monitorLoading = ref(false),
-    monitorError = ref('');
-  let monitorAbort: AbortController | undefined, monitorKey: number | undefined;
-  async function loadMonitor() {
-    monitorAbort?.abort();
-    const current = (monitorAbort = new AbortController());
-    monitorLoading.value = true;
-    monitorError.value = '';
+  const historyIndustry = computed(() =>
+    props.industryCode ? `${props.industryCode.replace(/\.SI$/i, '')}.SI` : selected.value,
+  );
+  const industryLoading = ref(false),
+    industryError = ref('');
+  let industryAbort: AbortController | undefined, industryKey: number | undefined;
+  async function loadIndustryHistory() {
+    industryAbort?.abort();
+    const current = (industryAbort = new AbortController());
+    industryLoading.value = true;
+    industryError.value = '';
     try {
-      const [result, history] = await Promise.all([
-        getMarketMonitor(current.signal, ['industry']),
-        researchRequest<PublicResearch>({
-          method: 'GET',
-          url: '/research/a-share/crowding-research',
-          signal: current.signal,
-        }),
-      ]);
+      const history = await researchRequest<PublicResearch>({
+        method: 'GET',
+        url: '/research/a-share/crowding-research',
+        signal: current.signal,
+      });
       if (!current.signal.aborted) {
-        monitor.value = result;
         publicData.value = history;
-        monitorKey = props.refreshKey ?? 0;
+        industryKey = props.refreshKey ?? 0;
       }
     } catch {
-      if (!current.signal.aborted) monitorError.value = '行业数据读取失败，可重试。';
+      if (!current.signal.aborted) industryError.value = '行业数据读取失败，可重试。';
     } finally {
-      if (!current.signal.aborted) monitorLoading.value = false;
+      if (!current.signal.aborted) industryLoading.value = false;
     }
   }
-  const items = computed(() => (monitor.value?.sources.industry?.data || []) as MonitorItem[]);
   const weeklyRankItems = computed(() =>
     (publicData.value.industryHistory || []).map((item) => {
+      const history = item.history || [];
+      // The calendar may extend a provisional week past the archived source date.
+      const lastObserved = history.at(-1)?.date ?? '';
       const histories = (['amount', 'turnover'] as const).map((key) =>
         researchBands(
           weeklyResearch(
-            (item.history || []).map((r) => ({
+            history.map((r) => ({
               date: r.date,
               value: r[key] ?? null,
               close: r.close ?? null,
@@ -507,10 +469,16 @@
             new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date()),
             publicData.value.calendar || [],
           ),
-        ).filter((r) => !r.partial),
+        ).filter((r) => !r.partial && r.date <= lastObserved),
       );
       return {
         ...item,
+        rawHistory: histories[0].map((r, i) => ({
+          date: r.date,
+          amount: r.value,
+          turnover: histories[1][i]?.value ?? null,
+          close: r.close,
+        })),
         history: histories[0].map((r, i) => ({
           date: r.date,
           amount: r.rank,
@@ -520,11 +488,8 @@
       };
     }),
   );
-  const comparisonItems = computed(() =>
-    industryMode.value === 'relative' ? weeklyRankItems.value : items.value,
-  );
   const changes = computed(() =>
-    crowdingChanges(comparisonItems.value, metric.value, changeWindow.value),
+    crowdingChanges(weeklyRankItems.value, metric.value, industryChangeWeeks),
   );
   const comparisonRaw = computed(
     () =>
@@ -538,15 +503,6 @@
   const industries = computed(() =>
     changes.value.rows
       .filter((row) => row.name.includes(query.value.trim()))
-      .filter(
-        (row) =>
-          quadrant.value === 'all' ||
-          (row.value != null &&
-            row.change != null &&
-            row.change !== 0 &&
-            quadrant.value ===
-              `${row.value >= 50 ? 'high' : 'low'}-${row.change > 0 ? 'up' : 'down'}`),
-      )
       .map((row) => ({ ...row, raw: comparisonRaw.value.get(row.code) ?? null }))
       .sort((left, right) => {
         const first = left[sort.value],
@@ -556,27 +512,22 @@
         return ascending.value ? first - second : second - first;
       }),
   );
-  const points = computed(() => {
-    const visible = industries.value.filter((row) => row.value != null && row.change != null);
-    const extremes = [...visible].sort((left, right) => left.change! - right.change!);
-    return visible.map((row) => ({
-      id: row.code,
-      name: row.name,
-      x: row.value!,
-      y: row.change!,
-      highlightLabel: row === extremes[0] || row === extremes.at(-1),
-    }));
-  });
+  const points = computed(() =>
+    industries.value
+      .filter((row) => row.value != null && row.change != null)
+      .map((row) => ({ id: row.code, name: row.name, x: row.value!, y: row.change! })),
+  );
   const selectedIndustry = computed(() =>
-    changes.value.rows.find((r) => r.code === selected.value),
+    changes.value.rows.find((r) => r.code === historyIndustry.value),
   );
   const industryHistory = computed(
-    () => comparisonItems.value.find((r) => r.code === selected.value)?.history || [],
+    () => weeklyRankItems.value.find((r) => r.code === historyIndustry.value)?.history || [],
   );
-  const metricTitle = computed(() =>
-    metric.value === 'amount' ? '成交额占比分位' : '等权换手率分位',
+  const industryRawHistory = computed(
+    () =>
+      weeklyRankItems.value.find((item) => item.code === historyIndustry.value)?.rawHistory || [],
   );
-  const industryLines = computed<FinanceLine[]>(() => [
+  const industryLines: FinanceLine[] = [
     {
       key: 'amount',
       name: '成交额占比分位',
@@ -588,17 +539,16 @@
       name: '等权换手率分位',
       color: '#089184',
       unit: '%',
+      defaultSelected: false,
     },
-    ...(industryMode.value === 'relative'
-      ? [{ key: 'close', name: '行业指数', color: '#111827', unit: '点', right: true }]
-      : []),
-  ]);
+    { key: 'close', name: '行业指数', color: '#111827', unit: '点', right: true },
+  ];
   const industryChart = computed(() => ({
-    title:
-      (selectedIndustry.value?.name || '所选行业') +
-      (industryMode.value === 'relative' ? ' · 52周拥挤度分位历史' : ' · 30交易日拥挤度分位历史'),
+    title: `${
+      selectedIndustry.value?.name || '所选行业'
+    } · ${CROWDING_WINDOW_WEEKS}周拥挤度分位历史`,
     rows: industryHistory.value,
-    lines: industryLines.value,
+    lines: industryLines,
     bounds: [0, 100] as [number, number],
     initialRange: 0,
     allowTable: true,
@@ -658,13 +608,14 @@
         void loadHistory();
       if (tab.value === 'model' && loaded.get('model') !== (props.refreshKey ?? 0))
         void loadHistory();
-      if (tab.value === 'industry' && monitorKey !== (props.refreshKey ?? 0)) void loadMonitor();
+      if (tab.value === 'industry' && industryKey !== (props.refreshKey ?? 0))
+        void loadIndustryHistory();
     },
     { immediate: true },
   );
   onBeforeUnmount(() => {
     abort?.abort();
-    monitorAbort?.abort();
+    industryAbort?.abort();
   });
   const buy = computed(() => margin.value.find((s) => s.seriesId === 'cn_margin_financing_buy'));
   const price = computed(
@@ -735,7 +686,9 @@
   const historySource = computed(() =>
     publicKeys.includes(indicator.value)
       ? source.value?.sourceName ||
-        (['turnover', 'ma30', 'high60'].includes(indicator.value)
+        (indicator.value === 'turnover'
+          ? '沪深交易所日表、乐咕乐股'
+          : ['ma30', 'high60'].includes(indicator.value)
           ? '乐咕乐股公开历史'
           : '东方财富公开数据')
       : indicator.value === 'amount'
@@ -768,11 +721,10 @@
           ma30: '公开前复权收盘价严格高于30个交易日均值的股票占比。采用采集日沪深A股目录回看，包含ST，不含北交所和历史已退市股票；不是历史时点全市场样本。分母仅含窗口内每天有有效行情的股票，停牌缺口与上市不足30日不补值。',
           high60:
             '当周任一天收盘价严格超过此前59个交易日最高收盘价，按股票去重。分母要求本周每天均有完整60日窗口。使用采集日沪深A股目录回看，存在生存者偏差；收盘新高口径不含盘中触及新高，不冒充Wind全市场原值。',
-          fundflow:
-            '目前公开接口约覆盖半年，未满足一年分位所需的52个完整周。东财大单与超大单口径也未证实等同研报“单笔成交额大于20万元”，因此仅作独立对照，不计入七项模型。',
+          fundflow: `目前公开接口约覆盖半年，未满${CROWDING_WINDOW_WEEKS}个完整周。东财大单与超大单口径也未证实等同研报“单笔成交额大于20万元”，因此仅作独立对照。`,
           analyst:
             '每周买入与增持评级记录数，减去过去三年同ISO周的平均数。使用东方财富评级分类，与研报Wind统计样本有差异；第53周缺少同比周时留空。',
-          turnover: '日换手率求和为当周换手率。公开来源覆盖最近三年；与Wind全A统计样本可能有差异。',
+          turnover: '沪深两市股票合计口径，早期日值由交易所日表复算，近期取乐咕乐股公开数据。',
         } as Record<string, string>
       )[indicator.value] || ''),
   );
@@ -783,10 +735,9 @@
           financing:
             '融资买入情绪 = 近20个交易观察日融资买入额合计 ÷ 近60个合计，再取每周最后一个观察值。',
           amount: '含北交所的全A日成交额相加为当周成交额。',
-          turnover: '同一周日换手率求和为周换手率；缺少整周时留空。',
+          turnover: '日换手率为沪深股票成交额除以总市值，按周相加。交易日缺值时留空。',
           fundflow: '同一周主力净流入金额求和，单位亿元。',
-          analyst:
-            '先按自然周汇总评级记录数，再减去过去三年同ISO周均值；以调整后的周数值计算一年分位。',
+          analyst: `先按自然周汇总评级记录数，再减去过去三年同ISO周均值，以调整后的周值计算${percentileLabel}。`,
           ma30: '每周最后一个交易日采样；分子、分母来自同一股票池及同一30日有效窗口。',
           high60: '每周内创60日收盘新高的股票去重计数，再除以本周拥有完整窗口的股票数。',
         } as Record<string, string>
@@ -798,7 +749,7 @@
     { key: 'value', name, color: '#2563eb', unit, width: 2 },
     ...(['mean', 'upper', 'lower'] as const).map((key, i) => ({
       key,
-      name: ['52周均值', '均值+1σ', '均值−1σ'][i],
+      name: [`${CROWDING_WINDOW_WEEKS}周均值`, '均值+1σ', '均值−1σ'][i],
       unit,
       color: ['#94a3b8', '#ba8b3b', '#7c9b93'][i],
       lineType: 'dashed' as const,
@@ -808,10 +759,10 @@
   ];
   const rawLines = computed(() => rawLinesFor(indicatorTitle.value, unit.value));
   const rankLines: FinanceLine[] = [
-    { key: 'rank', name: '一年历史分位', color: '#2563eb', unit: '%', width: 2 },
+    { key: 'rank', name: percentileLabel, color: '#2563eb', unit: '%', width: 2 },
     {
       key: 'rankMean',
-      name: '分位52周均值',
+      name: `分位${CROWDING_WINDOW_WEEKS}周均值`,
       color: '#94a3b8',
       unit: '%',
       lineType: 'dashed',
@@ -835,21 +786,39 @@
     },
     { key: 'close', name: '沪深300', color: '#b95656', unit: '点', right: true },
   ];
+  function rankHistoryNote(rows: ReturnType<typeof researchBands>) {
+    if (!rows.length) return;
+    if (!rows.some((row) => row.rank != null))
+      return `尚无完整的${CROWDING_WINDOW_WEEKS}周窗口，分位暂缺。`;
+    if (!rows.some((row) => row.rankMean != null))
+      return `波动区间需满${CROWDING_WINDOW_WEEKS}个连续有效分位。`;
+  }
+  const rankView = (rows: ReturnType<typeof researchBands>, title?: string) => ({
+    rows,
+    lines: rankLines,
+    label: percentileViewLabel,
+    title,
+    note: rankHistoryNote(rows),
+  });
   const modelSeries = computed(() =>
     indicators.map((item) => ({ ...item, rows: rowsFor(item.key) })),
   );
   const breadthRanks = computed(() => ({
-    ma: { rows: rowsFor('ma30'), lines: rankLines, title: '30日均线上数量占比' },
-    highlow: { rows: rowsFor('high60'), lines: rankLines, title: '60日新高数量占比' },
+    ma: rankView(rowsFor('ma30'), '30日均线上数量占比'),
+    highlow: rankView(rowsFor('high60'), '60日新高数量占比'),
   }));
   const marketSeries = computed(() =>
     indicators
       .filter((item) => !['fundflow', 'ma30', 'high60'].includes(item.key))
-      .map((item) => ({
-        ...item,
-        rows: rowsFor(item.key),
-        lines: rawLinesFor(item.name, unitFor(item.key)),
-      })),
+      .map((item) => {
+        const rows = rowsFor(item.key);
+        return {
+          ...item,
+          rows,
+          lines: rawLinesFor(item.name, unitFor(item.key)),
+          rankView: rankView(rows),
+        };
+      }),
   );
   const modelRows = computed(() => alignedResearchRanks(modelSeries.value));
   const latestCompleteModelRow = computed(() =>
@@ -878,38 +847,43 @@
     [
       '量能',
       '成交额 / 行业成交占比',
-      '当周值 → 滚动一年分位',
+      `当周值 → 滚动${percentileLabel}`,
       '已接全A成交额及31行业五年周频成交占比',
     ],
-    ['量能', '换手率', '当周值 → 滚动一年分位', '已接全市场三年日换手及31行业五年周频等权换手'],
+    [
+      '量能',
+      '换手率',
+      `当周值 → 滚动${percentileLabel}`,
+      '已接全市场五年日换手及31行业五年周频等权换手',
+    ],
     [
       '价格',
       '30日均线上股票数量占比',
-      '周度采样 → 滚动一年分位',
+      `周度采样 → 滚动${percentileLabel}`,
       '已接公开前复权日线重建；当前目录回看，不等同历史全市场',
     ],
     [
       '价格',
       '创60日新高股票数量占比',
-      '周内股票去重 → 滚动一年分位',
+      `周内股票去重 → 滚动${percentileLabel}`,
       '已接周内收盘新高占比；当前目录回看，样本差异保留',
     ],
     [
       '资金',
       '融资买入情绪',
-      '20日买入合计 / 60日买入合计 → 一年分位',
+      `20日买入合计 / 60日买入合计 → ${percentileLabel}`,
       '已接日历史，支持周度分位及滚动区间',
     ],
     [
       '资金',
       '主力资金净流入',
-      '单笔成交额大于20万元 → 一年分位',
+      `单笔成交额大于20万元 → ${percentileLabel}`,
       '已接东财约半年历史；门槛差异和长度不足，不能纳入综合',
     ],
     [
       '分析师情绪',
       '增持 / 买入评级研报数量',
-      '当期值减过去三年同期均值，滚动一年分位',
+      `当期值减过去三年同期均值，滚动${percentileLabel}`,
       '已接东方财富每周评级记录数与三年同期调整',
     ],
   ];
@@ -932,39 +906,20 @@
     display: contents;
   }
 
-  .industry-split .industry-comparison {
-    margin-bottom: 14px;
-    padding: 14px;
-    border: 1px solid var(--strategy-border, #e2e8f0);
-    border-radius: 12px;
-    background: var(--strategy-surface, #fff);
-  }
-
-  .quadrant-filters {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 10px;
-  }
-
   .industry-toolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    margin: 18px 0 14px;
-    font-size: 13px;
-    gap: 16px;
+    gap: 6px;
   }
 
-  .history-toolbar label,
-  .industry-toolbar label {
+  .history-toolbar label {
     display: flex;
     align-items: center;
     gap: 8px;
   }
 
-  .history-toolbar > span,
-  .industry-toolbar > span {
+  .history-toolbar > span {
     color: #64748b;
     font-size: 12px;
   }
@@ -1005,37 +960,38 @@
 
   .industry-workbench {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 330px;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    margin: 0 0 14px;
+    gap: 14px;
+  }
+
+  .industry-workbench--paired {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: stretch;
-    margin: 12px 0 20px;
-    gap: 16px;
+  }
+
+  .industry-workbench--paired > :deep(.chart-expand:not(:has(:modal)) .chart-expand__surface),
+  .industry-workbench--paired > :deep(.chart-expand:not(:has(:modal)) .scatter-card) {
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
   }
 
   .industry-list {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
     min-width: 0;
-    padding: 12px;
-    border: 1px solid #dce5ee;
-    border-radius: 9px;
-    background: #fff;
-  }
-
-  .list-controls {
-    display: flex;
+    height: 100%;
+    padding-top: 8px;
     gap: 8px;
-    margin-bottom: 12px;
   }
 
   .list-controls input {
-    width: 100%;
-    min-width: 0;
-  }
-
-  .list-controls select {
-    width: 125px;
+    width: min(100%, 220px);
   }
 
   .list-scroll {
-    height: 500px;
     overflow: auto;
   }
 
@@ -1104,23 +1060,13 @@
     text-align: left;
   }
 
-  @media (min-width: 1800px) {
-    .industry-workbench {
-      grid-template-columns: minmax(0, 1fr) 380px;
-    }
-  }
-
   @media (max-width: 1150px) {
     .history-charts {
       grid-template-columns: 1fr;
     }
 
-    .industry-workbench {
-      grid-template-columns: 1fr;
-    }
-
-    .list-scroll {
-      height: 320px;
+    .industry-workbench--paired {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 

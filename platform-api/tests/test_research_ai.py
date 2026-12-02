@@ -159,6 +159,37 @@ def test_ai_routes_are_read_only_and_validate_ticker(monkeypatch, tmp_path):
         research_ai.read_ai("../../bad")
 
 
+def test_cloud_cash_investment_ratios_use_same_quarter_and_complete_positive_base(
+    monkeypatch, tmp_path
+):
+    from app.research_ai import read_ai
+    from app.research_equity_sources import publish_artifact
+
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    publish_artifact(
+        "ai/summary",
+        {
+            "capexHistory": [
+                {"date": "2024-12-31", "capex": "0", "cfo": "9"},
+                {"date": "2025-09-30", "capex": "40", "cfo": "20"},
+                {"date": "2025-12-31", "capex": "10", "cfo": "-3"},
+                {"date": "2026-06-30", "capex": "51", "cfo": None},
+                {"date": "2026-09-30", "capex": "60", "cfo": "50"},
+                {"date": "2026-12-31", "capex": None, "cfo": "50"},
+            ]
+        },
+    )
+    rows = read_ai()["capexHistory"]
+    assert [(r["capexYoy"], r["capexToCfo"]) for r in rows] == [
+        (None, "0"),
+        (None, "200"),
+        (None, None),
+        (None, None),
+        ("50.0", "120.0"),
+        (None, None),
+    ]
+
+
 def test_endpoint_permission_and_local_contract(monkeypatch, tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

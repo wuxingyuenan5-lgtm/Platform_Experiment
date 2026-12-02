@@ -5,7 +5,8 @@
     group-id="goldOpenInterest"
     :preferred-series-ids="[selected]"
     unit-label="手"
-    :years="5"
+    :years="10"
+    :range-options="[1, 3, 5, 10, 0]"
   >
     <template #controls>
       <button
@@ -34,7 +35,7 @@
     {
       id: 'shfe_gold_open_interest',
       label: '上期所 AU',
-      definition: '上期所日度期货持仓 · 每手 1000 克 · 全部交割月合计',
+      definition: '上期所日度期货持仓 · 每手 1000 克 · 交割月合计 · 2020 年前双边数折半',
     },
   ];
   const selected = ref('comex_gold_open_interest');

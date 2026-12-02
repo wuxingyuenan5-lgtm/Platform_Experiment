@@ -9,11 +9,11 @@ fs.mkdirSync(outDir, { recursive: true });
 
 const routes = [
   { name: '首页', hash: '/home/index', expect: ['全球变量'] },
-  { name: '宏观看板', hash: '/hedge-board/macro', expect: ['宏观日历', '宏观市场明细'] },
+  { name: '宏观看板', hash: '/hedge-board/macro', expect: ['宏观日历', '市场明细表'] },
   { name: '全球看板', hash: '/hedge-board/global', expect: ['全球'] },
-  { name: '商品看板', hash: '/hedge-board/gold', expect: ['商品市场明细'] },
-  { name: '加密看板', hash: '/hedge-board/crypto', expect: ['加密市场明细', '理财信息'] },
-  { name: 'A股看板', hash: '/hedge-board/a-share', expect: ['A股', '市场明细'] },
+  { name: '商品看板', hash: '/hedge-board/gold', expect: ['市场明细表'] },
+  { name: '加密看板', hash: '/hedge-board/crypto', expect: ['市场明细表', '理财信息'] },
+  { name: 'A股看板', hash: '/hedge-board/a-share', expect: ['A股', '市场明细表'] },
   { name: '美股看板', hash: '/hedge-board/us', expect: ['美股'] },
   { name: '策略管理', hash: '/strategy/management', expect: ['资费', '跨所价差', '海内外价差'] },
   { name: '资费', hash: '/strategy/platform?desk=funding', expect: ['资费'] },

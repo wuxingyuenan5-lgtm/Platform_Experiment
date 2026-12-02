@@ -11,12 +11,10 @@
     <template v-if="document">
       <template v-if="section === 'risk'">
         <FinancingChart
-          v-for="chart in riskCharts"
-          :key="chart.key + riskIndex"
-          :title="chart.title"
+          :key="riskIndex"
+          :title="`${riskNames[riskIndex]} · 股债性价比`"
           :rows="riskRows"
-          :lines="chart.lines"
-          :axis-names="chart.axisNames"
+          :lines="riskLines"
           :range-days="0"
           hide-ranges
           allow-table
@@ -70,7 +68,7 @@
             <span
               v-if="selectedBelowBook?.count != null && selectedBelowBook?.total != null"
               class="below-book-sample"
-              title="破净口径：0 < PB < 1，净资产为负的公司不计入破净数量"
+              title="平台计算口径：0 < PB < 1 的股票数 / PB > 0 的有效股票数"
               >{{ fmt(selectedBelowBook.count, 0) }} /
               {{ fmt(selectedBelowBook.total, 0) }} 只破净</span
             >
@@ -82,6 +80,7 @@
             :rows="breadthPart === 'belowBook' ? belowBookRows : rows('below_' + market)"
             :range-days="breadthPart === 'belowBook' ? 0 : undefined"
             :hide-ranges="breadthPart === 'belowBook'"
+            :allow-table="breadthPart === 'belowBook'"
             :lines="[
               { key: 'value', name: '破净比例', color: '#2864ec', unit: '%' },
               {
@@ -108,6 +107,7 @@
           <SourceState
             :source="document.sources['below_' + market]"
             :rows="rows('below_' + market)"
+            hide-source
           />
         </template>
         <div v-if="breadthPart === 'history'" class="breadth-history-grid">
@@ -282,6 +282,7 @@
           :rows="buffettRows"
           :range-days="0"
           hide-ranges
+          allow-table
           :lines="[
             { key: 'value', name: '总市值 / GDP', color: '#2864ec', unit: '%' },
             { key: 'close', name: '沪深300', color: '#171717', unit: '点', right: true },
@@ -324,7 +325,7 @@
     type MonitorValue,
   } from '@/api/cnMarketMonitor';
   import type { EquityObservatory } from '@/api/equityObservatory';
-  import FinancingChart, { type FinanceLine, type FinanceRow } from './FinancingChart.vue';
+  import FinancingChart, { type FinanceChartView, type FinanceLine } from './FinancingChart.vue';
   import {
     DEFAULT_RESEARCH_HISTORY_YEARS,
     RESEARCH_HISTORY_YEARS,
@@ -336,10 +337,7 @@
     refreshKey?: number;
     breadthPart?: 'history' | 'belowBook';
     breadthSnapshot?: EquityObservatory['breadth'];
-    breadthRanks?: Record<
-      'ma' | 'highlow',
-      { rows: FinanceRow[]; lines: FinanceLine[]; title: string }
-    >;
+    breadthRanks?: Record<'ma' | 'highlow', FinanceChartView>;
     snapshotStale?: boolean;
     belowBookRanges?: number[];
   }>();
@@ -348,7 +346,7 @@
     loading = ref(false),
     error = ref('');
   const riskIndex = ref('000300'),
-    market = ref('all'),
+    market = ref(props.breadthPart === 'belowBook' ? 'hs300' : 'all'),
     highLowPeriod = ref(20);
   const historyRanges = RESEARCH_HISTORY_YEARS;
   const riskYears = ref<number>(DEFAULT_RESEARCH_HISTORY_YEARS);
@@ -444,31 +442,14 @@
   });
   const riskRows = computed(() => windowRows(riskIndex.value, riskYears.value));
   const latestRisk = computed(() => latest(riskIndex.value, 'erpTtm'));
-  const riskCharts = computed<
-    { key: string; title: string; lines: FinanceLine[]; axisNames?: [string, string] }[]
-  >(() => [
+  const riskLines = computed<FinanceLine[]>(() => [
+    { key: 'erpTtm', name: '股债差', color: '#2864ec', unit: '百分点' },
     {
-      key: 'spread',
-      title: `${riskNames[riskIndex.value]} · 股债性价比`,
-      lines: [
-        { key: 'erpTtm', name: '股债差', color: '#2864ec', unit: '百分点' },
-        {
-          key: 'close',
-          name: riskNames[riskIndex.value],
-          color: '#171717',
-          unit: '点',
-          right: true,
-        },
-      ],
-    },
-    {
-      key: 'yields',
-      title: '盈利收益率与国债收益率',
-      lines: [
-        { key: 'earningsTtm', name: '盈利收益率', color: '#2864ec', unit: '%' },
-        { key: 'bond', name: '10年国债收益率', color: '#b57a08', unit: '%', right: true },
-      ],
-      axisNames: ['盈利收益率（%）', '10年国债收益率（%）'],
+      key: 'close',
+      name: riskNames[riskIndex.value],
+      color: '#171717',
+      unit: '点',
+      right: true,
     },
   ]);
   const fmt = (v: MonitorValue | undefined, digits = 2) =>

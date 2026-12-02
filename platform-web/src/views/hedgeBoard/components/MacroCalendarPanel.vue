@@ -1,9 +1,9 @@
 <template>
+  <EconomicCalendarPanel />
   <EventValidationCalendar />
-  <TradingViewEconomicCalendarPanel />
 </template>
 
 <script setup lang="ts">
+  import EconomicCalendarPanel from './EconomicCalendarPanel.vue';
   import EventValidationCalendar from './EventValidationCalendar.vue';
-  import TradingViewEconomicCalendarPanel from '../tradingTools/components/TradingViewEconomicCalendarPanel.vue';
 </script>

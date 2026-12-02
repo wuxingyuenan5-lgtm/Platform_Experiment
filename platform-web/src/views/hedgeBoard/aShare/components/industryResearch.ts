@@ -1,25 +1,10 @@
-import type { EquityObservatory, EquityTheme, EquityThemes } from '@/api/equityObservatory';
+import type { EquityObservatory, EquityTheme } from '@/api/equityObservatory';
 
 export type IndustryObservation = NonNullable<EquityObservatory['structure']>['industries'][number];
 
 /** The two existing sources use the same SW level-one code, with/without .SI. */
 export function industryCode(value?: string | null): string {
   return value && /^\d{6}(\.SI)?$/i.test(value) ? value.slice(0, 6) : '';
-}
-
-export function industryThemes(themes: EquityThemes | null | undefined, code: string) {
-  const key = industryCode(code);
-  if (!key) return [];
-  return (themes?.items || []).flatMap((theme) => {
-    const members = [
-      ...new Map(
-        theme.members
-          .filter((member) => industryCode(member.industryCode) === key)
-          .map((member) => [member.code, member]),
-      ).values(),
-    ];
-    return members.length ? [{ theme, members }] : [];
-  });
 }
 
 export function themeIndustries(theme: EquityTheme | undefined, industries: IndustryObservation[]) {

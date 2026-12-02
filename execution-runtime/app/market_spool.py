@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import shutil
 import threading
 import time
@@ -99,6 +100,21 @@ class MarketSpool:
                     valid = stream.tell()
             self.durable[path.name] = valid
             self._bytes += valid
+        receipt = self.root / "archive-ack.json"
+        if receipt.exists():
+            recorded = json.loads(receipt.read_text(encoding="utf-8"))
+            cursor = recorded.get("cursor")
+            checksum = recorded.get("checksum")
+            if not (
+                isinstance(cursor, str)
+                and re.fullmatch(r"\d{20}-[0-9a-f]{32}\.log:\d+", cursor)
+                and isinstance(checksum, str)
+                and re.fullmatch(r"[0-9a-f]{64}", checksum)
+            ):
+                raise ValueError("invalid stored archive acknowledgement")
+            self.acknowledged_cursor = cursor
+            if not logs or cursor.rsplit(":", 1)[0] < logs[0].name:
+                self.recovery_gaps.append("archived_cursor_segment_missing")
         self._thread = threading.Thread(target=self._write, name="market-spool", daemon=True)
         self._thread.start()
         self.capture(
@@ -224,13 +240,18 @@ class MarketSpool:
         with self.lock:
             bounds = sorted(self.durable.items())
         name, offset = "", 0
+        missing_anchor = False
         if after:
             try:
                 name, offset_text = after.rsplit(":", 1)
                 offset = int(offset_text)
             except (ValueError, AttributeError):
                 raise ValueError("invalid market cursor") from None
-            if name not in dict(bounds) or not 0 <= offset <= dict(bounds)[name]:
+            lengths = dict(bounds)
+            missing_anchor = after == self.acknowledged_cursor and (
+                not bounds or name < bounds[0][0]
+            )
+            if not missing_anchor and (name not in lengths or not 0 <= offset <= lengths[name]):
                 raise ValueError("cursor outside replay coverage")
         events, cursor = [], after
         for part, end in bounds:
@@ -251,6 +272,25 @@ class MarketSpool:
                     cursor = f"{part}:{stream.tell()}"
             if len(events) >= limit:
                 break
+        if missing_anchor and events:
+            first = events[0]
+            events.insert(
+                0,
+                {
+                    **first,
+                    "eventId": first["eventId"] + ":archive-gap",
+                    "sourceEventTimeMs": None,
+                    "sourcePublishTimeMs": None,
+                    "sourcePrecision": "unknown",
+                    "sourceLayer": "runtime_spool_recovery",
+                    "kind": "quality",
+                    "stream": "runtime",
+                    "quoteScope": "public",
+                    "sourceClock": None,
+                    "quality": ["capture_gap"],
+                    "payload": {"reason": "archived_cursor_segment_missing", "priorCursor": after},
+                },
+            )
         return {
             "schemaVersion": "market-events.v1",
             "after": after,
@@ -272,6 +312,8 @@ class MarketSpool:
         # Validate the frame boundary before persisting or reclaiming anything.
         name, _ = cursor.rsplit(":", 1)
         with self.lock:
+            if name not in self.durable:
+                raise ValueError("acknowledgement cursor segment must be retained")
             self.read(cursor, limit=1)
             if self.acknowledged_cursor:
                 old_name, old_offset = self.acknowledged_cursor.rsplit(":", 1)

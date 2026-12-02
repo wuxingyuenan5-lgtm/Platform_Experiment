@@ -19,6 +19,7 @@ from app.research_equity_sources import archive, publish_artifact, read_artifact
 from app.research_local_data import hedge_board_data_root
 
 ARTIFACT = "cn-crowding-research"
+INDUSTRY_CLOSE_BACKFILL = "cn-crowding-industry-choice-close"
 REPORT_URL = "https://reportapi.eastmoney.com/report/list"
 _LOCK = asyncio.Lock()
 
@@ -42,10 +43,20 @@ def read_crowding():
                 }
         breadth_sources[key] = live
     industry = read_artifact("cn-crowding-industry") or {}
+    choice_closes = read_artifact(INDUSTRY_CLOSE_BACKFILL).get("closes", {})
+    industry_history = []
+    for item in industry.get("data", []):
+        closes = choice_closes.get(item["code"], {})
+        history = [
+            {**row, "close": closes[row["date"]], "closeSource": "Choice CSD"}
+            if row.get("close") is None and row["date"] in closes else row
+            for row in item.get("history", [])
+        ]
+        industry_history.append({**item, "history": history})
     return {
         **doc,
         "sources": {**doc.get("sources", {}), **breadth_sources},
-        "industryHistory": industry.get("data", []),
+        "industryHistory": industry_history,
         "industryHistoryStatus": industry.get("status", "no_data"),
     }
 

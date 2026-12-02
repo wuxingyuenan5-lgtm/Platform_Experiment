@@ -1,18 +1,24 @@
 <template>
-  <section class="sp-research" aria-label="标普500长期统计">
-    <header
-      ><div><h2>标普500 · 长期统计</h2><p>价格回报，不含现金分红再投资</p></div
+  <section class="sp-research object-workspace" aria-label="标普500长期统计">
+    <header class="object-heading"
+      ><div
+        ><h2>{{
+          fixedSection
+            ? '标普500 · ' + tabs.find((tab) => tab.id === view)?.name
+            : '标普500 · 长期统计'
+        }}</h2
+        ><p>价格回报，不含现金分红再投资</p></div
       ><button @click="load">刷新</button></header
     >
     <p v-if="loading" role="status">正在读取长期统计…</p
     ><p v-if="error" role="alert">{{ error }} <button @click="load">重试</button></p>
     <p v-if="stale" class="notice">部分来源本轮更新失败，保留上次有效历史。</p>
-    <nav aria-label="标普500统计分类"
+    <nav v-if="!fixedSection" class="object-tabs" aria-label="标普500统计分类"
       ><button v-for="t in tabs" :key="t.id" :aria-pressed="view === t.id" @click="view = t.id">{{
         t.name
       }}</button></nav
     >
-    <div class="controls"
+    <div class="controls object-controls"
       ><label
         >开始年份
         <select v-model.number="start"
@@ -24,9 +30,7 @@
           ><option v-for="y in allYears" :key="y" :value="y">{{ y }}</option></select
         ></label
       ><button @click="reset">全部</button
-      ><button @click="methodOpen = !methodOpen" :aria-expanded="methodOpen"
-        >如何理解？</button
-      ></div
+      ><button @click="methodOpen = !methodOpen" :aria-expanded="methodOpen">计算口径</button></div
     >
     <p v-if="start > end" role="alert">开始年份应不晚于结束年份。</p>
     <template v-if="view === 'drivers' && drivers.length">
@@ -49,25 +53,28 @@
       <p class="definition"
         >同口径下，价格变动＝PE变动＋EPS变动＋交互项。图中交互项均分给两项，参考输入与价格序列的差额另列，避免误当成精确两项相加。</p
       >
-      <div class="table-scroll"
-        ><table
-          ><thead
-            ><tr
-              ><th>年份</th><th>价格回报</th><th>PE变化</th><th>EPS变化</th><th>口径差额（pp）</th
-              ><th>主导因素</th><th>年末PE</th><th>年末EPS</th></tr
-            ></thead
-          ><tbody
-            ><tr v-for="r in [...drivers].reverse()" :key="r.year"
-              ><th>{{ r.year }}</th
-              ><td :class="tone(r.returnPct)">{{ fmt(r.returnPct) }}%</td
-              ><td>{{ fmt(r.pePct) }}%</td><td>{{ fmt(r.epsPct) }}%</td
-              ><td>{{ fmt(r.residual) }}</td
-              ><td
-                ><span class="driver-tag">{{ driverName(r.driver) }}</span></td
-              ><td>{{ fmt(r.endingPE) }}×</td><td>{{ fmt(r.endingEPS) }}</td></tr
-            ></tbody
-          ></table
-        ></div
+      <details class="long-table"
+        ><summary>年度明细（{{ drivers.length }} 年）</summary
+        ><div class="table-scroll"
+          ><table
+            ><thead
+              ><tr
+                ><th>年份</th><th>价格回报</th><th>PE变化</th><th>EPS变化</th><th>口径差额（pp）</th
+                ><th>主导因素</th><th>年末PE</th><th>年末EPS</th></tr
+              ></thead
+            ><tbody
+              ><tr v-for="r in [...drivers].reverse()" :key="r.year"
+                ><th>{{ r.year }}</th
+                ><td :class="tone(r.returnPct)">{{ fmt(r.returnPct) }}%</td
+                ><td>{{ fmt(r.pePct) }}%</td><td>{{ fmt(r.epsPct) }}%</td
+                ><td>{{ fmt(r.residual) }}</td
+                ><td
+                  ><span class="driver-tag">{{ driverName(r.driver) }}</span></td
+                ><td>{{ fmt(r.endingPE) }}×</td><td>{{ fmt(r.endingEPS) }}</td></tr
+              ></tbody
+            ></table
+          ></div
+        ></details
       >
     </template>
     <template v-else-if="view === 'drawdown' && annual.length">
@@ -99,23 +106,27 @@
           { key: 'drawdown', name: '年内最大回撤', color: '#bd4a54', type: 'scatter' },
         ]"
       />
-      <div class="table-scroll"
-        ><table
-          ><thead
-            ><tr
-              ><th>年份</th><th>年内最大回撤</th><th>年度 / YTD收益</th><th>创历史新高次数</th
-              ><th>低点日期</th><th>最后收盘日期</th></tr
-            ></thead
-          ><tbody
-            ><tr v-for="r in [...annual].reverse()" :key="r.year"
-              ><th>{{ r.year }}{{ r.ongoing ? ' *' : '' }}</th
-              ><td class="negative">{{ fmt(r.drawdown) }}%</td
-              ><td :class="tone(r.returnPct)">{{ fmt(r.returnPct) }}%</td><td>{{ r.ath ?? '—' }}</td
-              ><td>{{ r.trough_date }}</td
-              ><td>{{ r.year_end_date }}</td></tr
-            ></tbody
-          ></table
-        ></div
+      <details class="long-table"
+        ><summary>年度明细（{{ annual.length }} 年）</summary
+        ><div class="table-scroll"
+          ><table
+            ><thead
+              ><tr
+                ><th>年份</th><th>年内最大回撤</th><th>年度 / YTD收益</th><th>创历史新高次数</th
+                ><th>低点日期</th><th>最后收盘日期</th></tr
+              ></thead
+            ><tbody
+              ><tr v-for="r in [...annual].reverse()" :key="r.year"
+                ><th>{{ r.year }}{{ r.ongoing ? ' *' : '' }}</th
+                ><td class="negative">{{ fmt(r.drawdown) }}%</td
+                ><td :class="tone(r.returnPct)">{{ fmt(r.returnPct) }}%</td
+                ><td>{{ r.ath ?? '—' }}</td
+                ><td>{{ r.trough_date }}</td
+                ><td>{{ r.year_end_date }}</td></tr
+              ></tbody
+            ></table
+          ></div
+        ></details
       ><p class="definition"
         >*为进行中年度，不参与完整年度均值与正收益比例；回撤取每日收盘相对此前高点的最深跌幅，不是年内最低价相对年初。</p
       >
@@ -174,24 +185,22 @@
     </template>
     <p v-else-if="!loading">所选区间暂无有效数据。</p>
     <article v-if="methodOpen" class="education" aria-label="标普统计方法"
-      ><h3>如何看这三张图</h3
-      ><p
-        >估值提高，意味着相同盈利被给予更高价格；盈利增长则提高每股对应的利润。两者反向变化时，不能只看涨跌推断哪一项没有作用。</p
-      ><p
-        >精确恒等式为(1+价格回报)=(1+PE变化)×(1+EPS变化)。交互项为PE变化×EPS变化。这里将交互项各分一半；由于来源的月度PE、季度TTM
-        EPS与年末价格并非完全同口径，剩余差额单列，不归给任何一方。分类沿用来源标签，不是因果识别。</p
-      ><p
-        >年内回撤描述持有过程中的损失，年度收益描述年末结果；经历回撤并不必然意味着全年亏损。月度上涨概率仅是历史样本频率，不是下个月获利的承诺。1957年前为标普综合指数历史，不是当时已存在的现代500只成分组合。</p
-      ><a
-        href="https://historyofmarket.com/zh-cn/sp500/sp500-driver-decomp/"
-        target="_blank"
-        rel="noopener noreferrer"
-        >数据与回报拆分说明 ↗</a
-      ></article
+      ><p v-if="view === 'drivers'"
+        >PE 与 EPS 的变动交互项各分一半。月度 PE、季度滚动 EPS
+        与年末价格的观察口径差异单列为残差。</p
+      ><p v-else-if="view === 'drawdown'"
+        >年内回撤衡量年中从高点到低点的跌幅。年度收益比较相邻年末，进行中年度单列。</p
+      ><p v-else>月度上涨频率为正收益年份数除以该月有效年份数，持平月份计入分母。</p
+      ><p v-if="start < 1957">1957 年前采用标普综合指数历史序列。</p></article
     >
     <footer
-      ><a :href="sourceLink" target="_blank" rel="noopener noreferrer">数据：History of Market ↗</a
-      ><span>CC BY 4.0 · {{ updated }}</span></footer
+      ><a v-if="sourceLink" :href="sourceLink" target="_blank" rel="noopener noreferrer"
+        >当前视图数据源 ↗</a
+      ><span
+        >History of Market ·
+        {{ sourceStatus?.status === 'ready' ? '更新于' : '保留历史，最近读取' }}
+        {{ sourceStatus?.fetchedAt?.slice(0, 10) || updated }}</span
+      ></footer
     >
   </section>
 </template>
@@ -200,8 +209,14 @@
   import { useReferenceBoard } from '../composables/useReferenceBoard';
   import ReferencePlot, { type ReferenceLine } from './ReferencePlot.vue';
 
+  const props = defineProps<{
+    /** Fixed single-view mount for embedding in earnings/valuation pages. */
+    section?: 'drivers' | 'drawdowns' | 'monthly';
+  }>();
+  const fixedSection = computed(() => props.section);
+
   const { data, error, loading, load } = useReferenceBoard('stocks');
-  const view = ref('drivers'),
+  const view = ref(props.section === 'drawdowns' ? 'drawdown' : props.section || 'drivers'),
     start = ref(1928),
     end = ref(new Date().getFullYear()),
     methodOpen = ref(false);
@@ -210,6 +225,12 @@
     { id: 'drawdown', name: '年内回撤与收益' },
     { id: 'monthly', name: '月度收益' },
   ];
+  watch(
+    () => props.section,
+    (section) => {
+      if (section) view.value = section === 'drawdowns' ? 'drawdown' : section;
+    },
+  );
   const allYears = computed(() => {
     const list =
       view.value === 'drivers'
@@ -223,7 +244,7 @@
     start.value = allYears.value[0] || 1928;
     end.value = allYears.value.at(-1) || new Date().getFullYear();
   }
-  watch(view, reset);
+  watch([view, () => allYears.value[0], () => allYears.value.at(-1)], reset, { immediate: true });
   const included = (r: any) => r.year >= start.value && r.year <= end.value;
   const drivers = computed(() => data.value?.driverRows?.filter(included) || []);
   const annual = computed(() =>
@@ -327,6 +348,9 @@
       ? 'sp_monthly'
       : 'sp_drawdowns',
   );
+  const sourceStatus = computed(() =>
+    data.value?.sources?.find((source: any) => source.id === sourceKey.value),
+  );
   const updated = computed(
     () =>
       data.value?.[sourceKey.value]?.updated ||
@@ -334,13 +358,13 @@
       '—',
   );
   const sourceLink = computed(
-    () => data.value?.[sourceKey.value]?._canonical || 'https://historyofmarket.com/',
+    () => sourceStatus.value?.sourceUrl || data.value?.[sourceKey.value]?._canonical,
   );
 </script>
 <style scoped>
   .sp-research {
     min-width: 0;
-    margin-top: 24px;
+    margin-top: 0;
     padding: 20px;
     border: 1px solid #dce5ef;
     border-radius: 14px;
@@ -436,6 +460,27 @@
     overflow: auto;
   }
 
+  .long-table {
+    margin-top: 20px;
+    border: 1px solid #dce5ef;
+    border-radius: 9px;
+    background: #fff;
+  }
+
+  .long-table summary {
+    padding: 12px 14px;
+    color: #526880;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .long-table .table-scroll {
+    margin: 0;
+    border: 0;
+    border-top: 1px solid #dce5ef;
+    border-radius: 0;
+  }
+
   table {
     width: 100%;
     border-collapse: collapse;
@@ -516,3 +561,4 @@
     color: #3876a4;
   }
 </style>
+<style scoped src="../aShare/components/objectResearch.css"></style>

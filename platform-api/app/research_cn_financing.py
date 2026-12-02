@@ -268,7 +268,26 @@ def broad_etfs(key, *, days=0, include_history=True):
     }
 
 
-def domestic_financing():
+def _margin_history(margin, index):
+    dates = {row["date"] for series in margin for row in series.get("observations", [])}
+    rows = []
+    for row in index.get("data", {}).get("rows", []):
+        if row["date"] not in dates:
+            continue
+        close = number(row.get("close"))
+        rows.append({"date": row["date"], "close": str(close) if close and close > 0 else None})
+    return {
+        "margin": [series for series in margin if series],
+        "marginIndex": {
+            "code": "000300",
+            "name": "沪深300",
+            "rows": sorted(rows, key=lambda row: row["date"]),
+            "sourceUrl": index.get("url"),
+        },
+    }
+
+
+def domestic_financing(mode=None):
     margin = [
         local(f"public/v1/macro/series/{sid}.json")
         for sid in (
@@ -280,6 +299,21 @@ def domestic_financing():
             "cn_margin_buy_share",
         )
     ]
+
+    # The margin view only needs the six credit series and the same-day HS300
+    # close.  Keep the legacy full response as the default, but allow the UI
+    # to avoid shipping the much larger derivative/IV histories when that tab
+    # is not visible.
+    if mode == "margin":
+        return {
+            **_margin_history(margin, read("index-turnover/hs300")),
+            "basis": [],
+            "futuresSource": {},
+            "iv": {"rows": []},
+            "ivIndices": [],
+            "goldIv": [],
+        }
+
     futures = local("public/v1/a-share/cffex-contracts.json")
     index_data = {
         key: read("index-turnover/" + key)
@@ -352,20 +386,8 @@ def domestic_financing():
         local(f"public/v1/commodity/series/{sid}.json")
         for sid in gold_manifest.get("seriesIds", [])
     ]
-    margin_days = {o["date"] for series in margin for o in series.get("observations", [])}
-    margin_index_rows = []
-    for row in index_data["hs300"].get("data", {}).get("rows", []):
-        if row["date"] not in margin_days:
-            continue
-        close = number(row.get("close"))
-        margin_index_rows.append({"date": row["date"], "close": str(close) if close and close > 0 else None})
     return {
-        "margin": [s for s in margin if s],
-        "marginIndex": {
-            "code": "000300", "name": "沪深300",
-            "rows": sorted(margin_index_rows, key=lambda row: row["date"]),
-            "sourceUrl": index_data["hs300"].get("url"),
-        },
+        **_margin_history(margin, index_data["hs300"]),
         "basis": basis,
         "futuresSource": {k: v for k, v in futures.items() if k != "rows"},
         "iv": iv,

@@ -3,8 +3,32 @@
     <article class="vibe-time-chart"
       ><div ref="plotMeasure" class="vibe-chart-measure"></div>
       <header class="vibe-chart-head"
-        ><h3>{{ title }}</h3
-        ><div class="range-buttons" role="group" :aria-label="`${title}历史范围`"
+        ><div class="vibe-chart-heading">
+          <h3>{{ title }}</h3>
+          <slot name="heading-controls" :show-alternate="showAlternate"></slot>
+          <div v-if="alternateTitle" class="range-buttons" role="group" aria-label="图表视图">
+            <button
+              type="button"
+              :aria-pressed="!showAlternate"
+              :class="{ active: !showAlternate }"
+              @click="showChart"
+              >走势</button
+            >
+            <button
+              type="button"
+              :aria-pressed="showAlternate"
+              :class="{ active: showAlternate }"
+              @click="showAlternate = true"
+              >{{ alternateTitle }}</button
+            >
+          </div>
+        </div>
+        <div
+          class="range-buttons"
+          :class="{ 'vibe-chart-hidden': showAlternate }"
+          :inert="showAlternate || undefined"
+          role="group"
+          :aria-label="`${title}历史范围`"
           ><button
             v-for="option in presets"
             :key="option.value"
@@ -16,218 +40,237 @@
           ></div
         ></header
       >
-      <div class="vibe-chart-subtitle"
-        ><span>{{ yLabel }}</span
-        ><span v-if="rightLabel">右轴：{{ rightLabel }}</span></div
-      >
-      <div class="vibe-chart-legend">
-        <button
-          v-for="(item, index) in series"
-          :key="item.name"
-          type="button"
-          class="vibe-legend-btn"
-          :class="{ off: hidden.has(index) }"
-          :aria-pressed="!hidden.has(index)"
-          @click="toggle(index)"
-          ><i :style="{ background: item.color }"></i>{{ item.name }}</button
+      <div class="vibe-chart-viewport">
+        <div
+          class="vibe-chart-content"
+          :class="{ 'vibe-chart-hidden': showAlternate }"
+          :inert="showAlternate || undefined"
         >
-      </div>
-      <div v-if="!hasValues" class="chart-empty">{{
-        visible.length ? '此范围暂无有效数据' : '点击图例选择要显示的数据'
-      }}</div>
-      <div v-else class="vibe-chart-stage">
-        <svg
-          ref="chartSvg"
-          class="vibe-chart-svg"
-          :viewBox="`0 0 ${plotWidth} ${plotHeight}`"
-          :style="{ height: `${plotHeight}px` }"
-          tabindex="0"
-          role="img"
-          :aria-label="`${title}，${shownDates[0]}至${shownDates.at(-1)}，左右方向键查看数值`"
-          @mousemove="onMove"
-          @mouseleave="hover = null"
-          @focus="hover = end"
-          @blur="hover = null"
-          @keydown.left.prevent="moveHover(-1)"
-          @keydown.right.prevent="moveHover(1)"
-          @wheel.prevent="
-            reveal.cancel();
-            onWheel($event);
-          "
-          @pointerdown="
-            reveal.cancel();
-            onPointerDown($event);
-          "
-          @pointermove="onPointerMove"
-          @pointerup="onPointerUp"
-          @pointercancel="onPointerUp"
-          @dblclick="onDoubleClick"
-        >
-          <defs>
-            <clipPath :id="clipId">
-              <rect :x="left" :y="top" :width="right - left" :height="bottom - top" />
-            </clipPath>
-          </defs>
-          <g v-for="tick in axisTicks('left')" :key="`left-${tick}`">
-            <line
-              :x1="left"
-              :y1="axisY('left', tick)"
-              :x2="right"
-              :y2="axisY('left', tick)"
-              class="chart-grid"
-            />
-            <text :x="left - 10" :y="axisY('left', tick) + 4" text-anchor="end">
-              {{ tickLabel('left', tick) }}
-            </text>
-          </g>
-          <g v-if="rightLabel">
-            <text
-              v-for="tick in axisTicks('right')"
-              :key="`right-${tick}`"
-              :x="right + 10"
-              :y="axisY('right', tick) + 4"
-            >
-              {{ tickLabel('right', tick) }}
-            </text>
-          </g>
-          <text
-            v-for="index in dateTicks"
-            :key="index"
-            :x="x(index)"
-            :y="plotHeight - 14"
-            :text-anchor="index === start ? 'start' : index === end ? 'end' : 'middle'"
+          <div class="vibe-chart-subtitle"
+            ><span>{{ yLabel }}</span
+            ><span v-if="rightLabel">右轴：{{ rightLabel }}</span></div
           >
-            {{ formatDateLabel(dates[index]) }}
-          </text>
-          <g
-            v-for="entry in geometry"
-            :key="entry.item.name"
-            v-memo="[entry]"
-            :clip-path="`url(#${clipId})`"
-          >
-            <g
-              :data-chart-kind="entry.item.type === 'bar' ? 'bar' : 'line'"
-              :style="{ transformOrigin: `0px ${y(0, entry.item)}px` }"
+          <div class="vibe-chart-legend">
+            <button
+              v-for="(item, index) in series"
+              :key="item.name"
+              type="button"
+              class="vibe-legend-btn"
+              :class="{ off: hidden.has(index) }"
+              :aria-pressed="!hidden.has(index)"
+              @click="toggle(index)"
+              ><i :style="{ background: item.color }"></i>{{ item.name }}</button
             >
-              <template v-if="entry.item.type === 'bar'">
-                <rect
-                  v-for="bar in entry.bars"
-                  :key="bar.index"
-                  :x="bar.x"
-                  :y="bar.y"
-                  :width="bar.width"
-                  :height="bar.height"
-                  :fill="entry.item.color"
-                  opacity="0.4"
+          </div>
+          <div v-if="!hasValues" class="chart-empty">
+            <slot name="empty">{{
+              visible.length ? '此范围暂无有效数据' : '点击图例选择要显示的数据'
+            }}</slot>
+          </div>
+          <div v-else class="vibe-chart-stage">
+            <svg
+              ref="chartSvg"
+              class="vibe-chart-svg"
+              :viewBox="`0 0 ${plotWidth} ${plotHeight}`"
+              :style="{ height: `${plotHeight}px` }"
+              tabindex="0"
+              role="img"
+              :aria-label="`${title}，${shownDates[0]}至${shownDates.at(-1)}，左右方向键查看数值`"
+              @mousemove="onMove"
+              @mouseleave="hover = null"
+              @focus="hover = end"
+              @blur="hover = null"
+              @keydown.left.prevent="moveHover(-1)"
+              @keydown.right.prevent="moveHover(1)"
+              @wheel.prevent="
+                reveal.cancel();
+                onWheel($event);
+              "
+              @pointerdown="
+                reveal.cancel();
+                onPointerDown($event);
+              "
+              @pointermove="onPointerMove"
+              @pointerup="onPointerUp"
+              @pointercancel="onPointerUp"
+              @dblclick="onDoubleClick"
+            >
+              <defs>
+                <clipPath :id="clipId">
+                  <rect :x="left" :y="top" :width="right - left" :height="bottom - top" />
+                </clipPath>
+              </defs>
+              <g v-for="tick in axisTicks('left')" :key="`left-${tick}`">
+                <line
+                  :x1="left"
+                  :y1="axisY('left', tick)"
+                  :x2="right"
+                  :y2="axisY('left', tick)"
+                  class="chart-grid"
                 />
-              </template>
-              <template v-else v-for="(segment, index) in entry.segments" :key="index">
-                <path
-                  v-if="entry.item.type === 'area'"
-                  :d="segment.area"
-                  :fill="entry.item.color"
-                  opacity="0.12"
-                />
+                <text :x="left - 10" :y="axisY('left', tick) + 4" text-anchor="end">
+                  {{ tickLabel('left', tick) }}
+                </text>
+              </g>
+              <g v-if="rightLabel">
+                <text
+                  v-for="tick in axisTicks('right')"
+                  :key="`right-${tick}`"
+                  :x="right + 10"
+                  :y="axisY('right', tick) + 4"
+                >
+                  {{ tickLabel('right', tick) }}
+                </text>
+              </g>
+              <text
+                v-for="index in dateTicks"
+                :key="index"
+                :x="x(index)"
+                :y="plotHeight - 14"
+                :text-anchor="index === start ? 'start' : index === end ? 'end' : 'middle'"
+              >
+                {{ formatDateLabel(dates[index]) }}
+              </text>
+              <g
+                v-for="entry in geometry"
+                :key="entry.item.name"
+                v-memo="[entry]"
+                :clip-path="`url(#${clipId})`"
+              >
+                <g
+                  :data-chart-kind="entry.item.type === 'bar' ? 'bar' : 'line'"
+                  :style="{ transformOrigin: `0px ${y(0, entry.item)}px` }"
+                >
+                  <template v-if="entry.item.type === 'bar'">
+                    <rect
+                      v-for="bar in entry.bars"
+                      :key="bar.index"
+                      :x="bar.x"
+                      :y="bar.y"
+                      :width="bar.width"
+                      :height="bar.height"
+                      :fill="entry.item.color"
+                      opacity="0.4"
+                    />
+                  </template>
+                  <template v-else v-for="(segment, index) in entry.segments" :key="index">
+                    <path
+                      v-if="entry.item.type === 'area'"
+                      :d="segment.area"
+                      :fill="entry.item.color"
+                      opacity="0.12"
+                    />
+                    <polyline
+                      :points="segment.points"
+                      :stroke="entry.item.color"
+                      :stroke-width="entry.item.lineWidth || 2"
+                      class="vibe-chart-line"
+                    />
+                    <circle
+                      v-if="segment.isolated"
+                      :cx="segment.isolated.x"
+                      :cy="segment.isolated.y"
+                      r="3"
+                      :fill="entry.item.color"
+                    />
+                  </template>
+                </g>
+              </g>
+              <line
+                v-if="hover != null"
+                :x1="x(hover)"
+                :x2="x(hover)"
+                :y1="top"
+                :y2="bottom"
+                class="hover-line"
+              />
+            </svg>
+            <div v-if="hover != null" class="vibe-chart-tooltip" role="status"
+              ><b>{{ dates[hover] }}</b
+              ><div v-for="entry in visible" :key="entry.item.name"
+                ><i :style="{ background: entry.item.color }"></i>{{ entry.item.name }}：{{
+                  valueLabel(entry.item.values[hover], entry.item)
+                }}</div
+              ></div
+            >
+          </div>
+          <div
+            v-if="dates.length > 1"
+            class="vibe-chart-range"
+            :style="{
+              '--range-start': `${rangeStartPercent}%`,
+              '--range-end': `${rangeEndPercent}%`,
+            }"
+          >
+            <div class="vibe-chart-range__labels" aria-hidden="true">
+              <span>{{ formatDateLabel(dates[start]) }}</span>
+              <span>{{ formatDateLabel(dates[end]) }}</span>
+            </div>
+            <div class="vibe-chart-range__viewport">
+              <svg viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true">
                 <polyline
-                  :points="segment.points"
-                  :stroke="entry.item.color"
-                  :stroke-width="entry.item.lineWidth || 2"
-                  class="vibe-chart-line"
+                  v-for="(segment, index) in overviewPoints"
+                  :key="index"
+                  :points="segment"
                 />
-                <circle
-                  v-if="segment.isolated"
-                  :cx="segment.isolated.x"
-                  :cy="segment.isolated.y"
-                  r="3"
-                  :fill="entry.item.color"
-                />
-              </template>
-            </g>
-          </g>
-          <line
-            v-if="hover != null"
-            :x1="x(hover)"
-            :x2="x(hover)"
-            :y1="top"
-            :y2="bottom"
-            class="hover-line"
-          />
-        </svg>
-        <div v-if="hover != null" class="vibe-chart-tooltip" role="status"
-          ><b>{{ dates[hover] }}</b
-          ><div v-for="entry in visible" :key="entry.item.name"
-            ><i :style="{ background: entry.item.color }"></i>{{ entry.item.name }}：{{
-              valueLabel(entry.item.values[hover], entry.item)
-            }}</div
-          ></div
-        >
-      </div>
-      <div
-        v-if="dates.length > 1"
-        class="vibe-chart-range"
-        :style="{
-          '--range-start': `${rangeStartPercent}%`,
-          '--range-end': `${rangeEndPercent}%`,
-        }"
-      >
-        <div class="vibe-chart-range__labels" aria-hidden="true">
-          <span>{{ formatDateLabel(dates[start]) }}</span>
-          <span>{{ formatDateLabel(dates[end]) }}</span>
+              </svg>
+              <span class="vibe-chart-range__rail" aria-hidden="true"></span>
+              <span class="vibe-chart-range__selection" aria-hidden="true"></span>
+              <input
+                v-model.number="startIndex"
+                class="vibe-chart-range__thumb vibe-chart-range__thumb--start"
+                type="range"
+                min="0"
+                :max="maxIndex"
+                :aria-label="`${title}起始日期`"
+                @input="
+                  reveal.cancel();
+                  onStartInput($event);
+                "
+                @wheel.prevent="
+                  reveal.cancel();
+                  onRangeWheel($event);
+                "
+              />
+              <input
+                v-model.number="endIndex"
+                class="vibe-chart-range__thumb vibe-chart-range__thumb--end"
+                type="range"
+                min="0"
+                :max="maxIndex"
+                :aria-label="`${title}结束日期`"
+                @input="
+                  reveal.cancel();
+                  onEndInput($event);
+                "
+                @wheel.prevent="
+                  reveal.cancel();
+                  onRangeWheel($event);
+                "
+              />
+            </div>
+          </div>
+          <footer v-if="!hideFooter"
+            >{{ shownDates[0] || '—' }} — {{ shownDates.at(-1) || '—'
+            }}<span
+              >{{ shownDates.length
+              }}{{
+                frequency === 'quarterly'
+                  ? '期（季度）'
+                  : frequency === 'monthly'
+                  ? '期（月度）'
+                  : frequency === 'weekly'
+                  ? '期（周度）'
+                  : '个交易日'
+              }}
+              · 空缺数据不连线</span
+            ></footer
+          >
         </div>
-        <div class="vibe-chart-range__viewport">
-          <svg viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true">
-            <polyline v-for="(segment, index) in overviewPoints" :key="index" :points="segment" />
-          </svg>
-          <span class="vibe-chart-range__rail" aria-hidden="true"></span>
-          <span class="vibe-chart-range__selection" aria-hidden="true"></span>
-          <input
-            v-model.number="startIndex"
-            class="vibe-chart-range__thumb vibe-chart-range__thumb--start"
-            type="range"
-            min="0"
-            :max="maxIndex"
-            :aria-label="`${title}起始日期`"
-            @input="
-              reveal.cancel();
-              onStartInput($event);
-            "
-            @wheel.prevent="
-              reveal.cancel();
-              onRangeWheel($event);
-            "
-          />
-          <input
-            v-model.number="endIndex"
-            class="vibe-chart-range__thumb vibe-chart-range__thumb--end"
-            type="range"
-            min="0"
-            :max="maxIndex"
-            :aria-label="`${title}结束日期`"
-            @input="
-              reveal.cancel();
-              onEndInput($event);
-            "
-            @wheel.prevent="
-              reveal.cancel();
-              onRangeWheel($event);
-            "
-          />
+        <div v-if="showAlternate" class="vibe-chart-alternate">
+          <slot name="alternate" :show-chart="showChart"></slot>
         </div>
       </div>
-      <footer v-if="!hideFooter"
-        >{{ shownDates[0] || '—' }} — {{ shownDates.at(-1) || '—'
-        }}<span
-          >{{ shownDates.length
-          }}{{
-            frequency === 'quarterly'
-              ? '期（季度）'
-              : frequency === 'monthly'
-              ? '期（月度）'
-              : '个交易日'
-          }}
-          · 空缺数据不连线</span
-        ></footer
-      >
     </article>
   </ChartExpand>
 </template>
@@ -265,9 +308,10 @@
   }
   const props = defineProps<{
     title: string;
+    alternateTitle?: string;
     yLabel: string;
     rightLabel?: string;
-    frequency?: 'monthly' | 'quarterly';
+    frequency?: 'weekly' | 'monthly' | 'quarterly';
     precision?: number;
     initialWindow?: number;
     hideFooter?: boolean;
@@ -275,6 +319,10 @@
     dates: string[];
     series: Series[];
   }>();
+  const showAlternate = ref(false);
+  function showChart() {
+    showAlternate.value = false;
+  }
   const calendarRanges = inject(RESEARCH_HISTORY_RANGE_KEY, false);
   const presets = computed(() => {
     if (calendarRanges)
@@ -287,9 +335,17 @@
         ? [4, 12, 0]
         : props.frequency === 'monthly'
         ? [36, 60, 0]
+        : props.frequency === 'weekly'
+        ? [13, 26, 52, 0]
         : [60, 90, 0];
     const unit =
-      props.frequency === 'quarterly' ? '季' : props.frequency === 'monthly' ? '期' : '日';
+      props.frequency === 'quarterly'
+        ? '季'
+        : props.frequency === 'monthly'
+        ? '期'
+        : props.frequency === 'weekly'
+        ? '周'
+        : '日';
     return sizes.map((value) => ({ value, label: value ? `近${value}${unit}` : '全部' }));
   });
   const remembered = useResearchViewState<{
@@ -297,7 +353,12 @@
     start: string;
     end: string;
     hidden: number[];
-  } | null>(`chart:${props.title}${calendarRanges ? ':calendar-years' : ''}`, null);
+  } | null>(
+    `chart:${props.title}${calendarRanges ? ':calendar-years' : ''}${
+      props.frequency === 'weekly' ? ':weekly' : ''
+    }`,
+    null,
+  );
   let restored = false;
   onBeforeUnmount(() => {
     if (props.dates.length)
@@ -310,10 +371,17 @@
   });
   const chartExpanded = ref(false);
   const { height: viewportHeight } = useWindowSize();
-  const defaultWindow = calendarRanges
-    ? DEFAULT_RESEARCH_HISTORY_YEARS
-    : props.initialWindow ??
-      (props.frequency === 'quarterly' ? 12 : props.frequency === 'monthly' ? 60 : 90);
+  const defaultWindow =
+    props.initialWindow ??
+    (calendarRanges
+      ? DEFAULT_RESEARCH_HISTORY_YEARS
+      : props.frequency === 'quarterly'
+      ? 12
+      : props.frequency === 'monthly'
+      ? 60
+      : props.frequency === 'weekly'
+      ? 26
+      : 90);
   const preset = ref<number | null>(defaultWindow);
   const startIndex = ref(0);
   const endIndex = ref(0);
@@ -735,6 +803,31 @@
     display: flex;
     gap: 5px;
     flex-wrap: wrap;
+  }
+
+  .vibe-chart-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    min-width: 0;
+    gap: 6px 12px;
+  }
+
+  .vibe-chart-viewport {
+    position: relative;
+  }
+
+  .vibe-chart-content {
+    display: flow-root;
+  }
+
+  .vibe-chart-hidden {
+    visibility: hidden;
+  }
+
+  .vibe-chart-alternate {
+    position: absolute;
+    inset: 9px 0 0;
   }
 
   button {

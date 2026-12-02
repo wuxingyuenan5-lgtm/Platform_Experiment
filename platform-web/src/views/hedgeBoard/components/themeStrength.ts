@@ -27,11 +27,15 @@ export function themeStrengthRows(themes: EquityTheme[]): ThemeStrengthRow[] {
     }));
 }
 
-export function strengthRanking(rows: ThemeStrengthRow[], field: StrengthPeriod) {
+export function strengthRanking<Row extends Pick<ThemeStrengthRow, 'name' | StrengthPeriod>>(
+  rows: readonly Row[],
+  field: StrengthPeriod,
+  limit = 5,
+) {
   const sorted = rows
     .filter((r) => r[field] !== null)
     .sort((a, b) => b[field]! - a[field]! || a.name.localeCompare(b.name, 'zh-CN'));
-  return { up: sorted.slice(0, 5), down: [...sorted].reverse().slice(0, 5) };
+  return { up: sorted.slice(0, limit), down: [...sorted].reverse().slice(0, limit) };
 }
 
 export function strengthMatrix(rows: ThemeStrengthRow[]) {

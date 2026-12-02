@@ -4,7 +4,53 @@ import type { components } from './generated/strategy';
 export type ResearchResponse = components['schemas']['ResearchResponse'];
 export type ResearchScenario = components['schemas']['Scenario'];
 export type ResearchExperiment = components['schemas']['Experiment'];
+export type CrossSpreadScenario = components['schemas']['CrossSpreadScenario'];
+export type CrossSpreadScenarioResult = components['schemas']['CrossSpreadScenarioResult'];
+export type CrossSpreadHistory = components['schemas']['CrossSpreadHistory'];
+export type CrossSpreadWindow = '7d' | '30d' | '90d' | '3y' | 'all';
+export type ResearchResolution = '5m' | '15m' | '1h' | '4h' | '1d';
 const api = createStrategyApi(30_000);
+const historyApi = createStrategyApi(90_000);
+
+export async function researchCrossSpreadHistory(
+  window: CrossSpreadWindow,
+  resolution: ResearchResolution,
+  signal: AbortSignal,
+) {
+  return strategyData(
+    await historyApi.GET('/api/v1/research/strategies/cross-spread/history', {
+      params: { query: { window, resolution } },
+      signal,
+    }),
+  );
+}
+
+export async function researchCrossSpreadScenario(body: CrossSpreadScenario) {
+  return strategyData(
+    await api.POST('/api/v1/research/strategies/cross-spread/scenario', { body }),
+  );
+}
+
+export type FundingAnalysisView = 'board' | 'trend' | 'basis' | 'borrow' | 'oi';
+export type FundingAnalysisWindow = '7d' | '30d' | '90d' | '3y' | 'all';
+
+export async function researchFundingAnalysis(
+  view: FundingAnalysisView,
+  symbol: string,
+  window: FundingAnalysisWindow,
+  resolution: ResearchResolution,
+  signal?: AbortSignal,
+) {
+  return strategyData(
+    await (view === 'board' ? api : historyApi).GET(
+      '/api/v1/research/strategies/funding/analysis',
+      {
+        params: { query: { view, symbol, window, resolution } },
+        signal,
+      },
+    ),
+  );
+}
 
 export async function researchCatalog() {
   return strategyData(await api.GET('/api/v1/research/strategies/catalog'));
@@ -12,10 +58,11 @@ export async function researchCatalog() {
 export async function researchStatus() {
   return strategyData(await api.GET('/api/v1/research/strategies/data-status'));
 }
-export async function researchLatest(pair: string) {
+export async function researchLatest(pair: string, signal?: AbortSignal) {
   return strategyData(
     await api.GET('/api/v1/research/strategies/pairs/{pair}/latest', {
       params: { path: { pair } },
+      signal,
     }),
   );
 }

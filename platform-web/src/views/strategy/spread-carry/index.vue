@@ -1,8 +1,7 @@
 <template>
   <div class="spread-page" data-testid="spread-original-structure">
-    <StrategyResearchWorkspace
+    <CrossVenueResearchAnalysis
       v-if="activeSection === 'analysis' && variant !== 'domesticOverseas'"
-      pair-id="cross-gold"
     />
     <DomesticOverseasMarketInsight v-else-if="activeSection === 'analysis'" />
     <DomesticOverseasExecutionWorkspace
@@ -20,7 +19,7 @@
   </div>
 </template>
 <script setup lang="ts">
-  import StrategyResearchWorkspace from '../shared/StrategyResearchWorkspace.vue';
+  import CrossVenueResearchAnalysis from './components/CrossVenueResearchAnalysis.vue';
   import CrossVenueExecutionWorkspace from './components/CrossVenueExecutionWorkspace.vue';
   import DomesticOverseasExecutionWorkspace from './components/DomesticOverseasExecutionWorkspace.vue';
   import DomesticOverseasMarketInsight from './components/DomesticOverseasMarketInsight.vue';

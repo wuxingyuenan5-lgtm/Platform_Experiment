@@ -239,6 +239,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/research/strategies/cross-spread/history': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Cross Spread Trend */
+    get: operations['cross_spread_trend_api_v1_research_strategies_cross_spread_history_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/research/strategies/cross-spread/scenario': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Calculate Cross Spread Scenario */
+    post: operations['calculate_cross_spread_scenario_api_v1_research_strategies_cross_spread_scenario_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/research/strategies/data-status': {
     parameters: {
       query?: never;
@@ -367,6 +401,23 @@ export interface paths {
     };
     /** Replay */
     get: operations['replay_api_v1_research_strategies_experiments__run_id__events__event_id__replay_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/research/strategies/funding/analysis': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Funding Analysis */
+    get: operations['funding_analysis_api_v1_research_strategies_funding_analysis_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1472,6 +1523,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/trading/funding/quotes': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Funding Market Quotes */
+    get: operations['funding_market_quotes_api_v1_trading_funding_quotes_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/trading/orders': {
     parameters: {
       query?: never;
@@ -2051,12 +2119,41 @@ export interface components {
       /** Recoveryidempotencykey */
       recoveryIdempotencyKey?: string | null;
     };
+    /** CrossSpreadClosePoint */
+    CrossSpreadClosePoint: {
+      /** At */
+      at: number;
+      /** Bucket */
+      bucket: number;
+      /**
+       * Fromticks
+       * @default false
+       */
+      fromTicks: boolean;
+      /** Spread */
+      spread: string;
+    };
     /** CrossSpreadCloseResult */
     CrossSpreadCloseResult: {
       executionBatch: components['schemas']['ExecutionBatchResponse'];
       exitPlan: components['schemas']['CrossSpreadExitPlanResponse'];
       limitExecution?: components['schemas']['CrossSpreadLimitExecutionResponse'] | null;
       orderIntent?: components['schemas']['CrossSpreadOrderIntentResponse'] | null;
+    };
+    /** CrossSpreadDistribution */
+    CrossSpreadDistribution: {
+      /** P10 */
+      p10: string | null;
+      /** P25 */
+      p25: string | null;
+      /** P50 */
+      p50: string | null;
+      /** P75 */
+      p75: string | null;
+      /** P90 */
+      p90: string | null;
+      /** Samplecount */
+      sampleCount: number;
     };
     /** CrossSpreadExitEvaluationResponse */
     CrossSpreadExitEvaluationResponse: {
@@ -2173,6 +2270,26 @@ export interface components {
       takeProfitMaxAdverseSpread?: string | null;
       /** Takeprofitspread */
       takeProfitSpread?: string | null;
+    };
+    /** CrossSpreadHistory */
+    CrossSpreadHistory: {
+      /** Archivethrough */
+      archiveThrough: number | null;
+      /** Bucketms */
+      bucketMs: number;
+      /** Closepoints */
+      closePoints?: components['schemas']['CrossSpreadClosePoint'][];
+      distribution: components['schemas']['CrossSpreadDistribution'];
+      /** Points */
+      points: components['schemas']['CrossSpreadPoint'][];
+      /** Sessiondistribution */
+      sessionDistribution?: {
+        [key: string]: components['schemas']['CrossSpreadSessionDistribution'];
+      } | null;
+      /** Windowend */
+      windowEnd: number;
+      /** Windowstart */
+      windowStart: number;
     };
     /** CrossSpreadHistoryPointResponse */
     CrossSpreadHistoryPointResponse: {
@@ -2447,6 +2564,24 @@ export interface components {
       /** Triggerid */
       triggerId: string;
     };
+    /** CrossSpreadPoint */
+    CrossSpreadPoint: {
+      /** At */
+      at: number;
+      /** Bucket */
+      bucket: number;
+      /** Buyspread */
+      buySpread: string;
+      /** Midspread */
+      midSpread: string;
+      /**
+       * Sample
+       * @enum {string}
+       */
+      sample: 'paired_sample' | 'minute_close' | 'partial_minute_close';
+      /** Sellspread */
+      sellSpread: string;
+    };
     /** CrossSpreadPositionOverviewResponse */
     CrossSpreadPositionOverviewResponse: {
       /** Abnormalorders */
@@ -2538,6 +2673,51 @@ export interface components {
        * @constant
        */
       status: 'ready';
+    };
+    /** CrossSpreadScenario */
+    CrossSpreadScenario: {
+      /** Additionalexecutioncost */
+      additionalExecutionCost?: (number | string) | null;
+      /** Carrycash */
+      carryCash?: string | null;
+      /**
+       * Direction
+       * @enum {string}
+       */
+      direction: 'buy_spread' | 'sell_spread';
+      /** Entryspread */
+      entrySpread: string;
+      /** Exitspread */
+      exitSpread: string;
+      /**
+       * Fxassumption
+       * @constant
+       */
+      fxAssumption: 'explicit_1_to_1';
+      /** Quantity */
+      quantity: string;
+      /** Tradingfees */
+      tradingFees?: (number | string) | null;
+    };
+    /** CrossSpreadScenarioResult */
+    CrossSpreadScenarioResult: {
+      /** Breakevenexitspread */
+      breakEvenExitSpread: string | null;
+      /** Netpnl */
+      netPnl: string | null;
+      /** Pricepnl */
+      pricePnl: string;
+    };
+    /** CrossSpreadSessionDistribution */
+    CrossSpreadSessionDistribution: {
+      /** P10 */
+      p10: string | null;
+      /** P50 */
+      p50: string | null;
+      /** P90 */
+      p90: string | null;
+      /** Samplecount */
+      sampleCount: number;
     };
     /** CrossSpreadSnapshotResponse */
     CrossSpreadSnapshotResponse: {
@@ -3533,6 +3713,45 @@ export interface components {
       quantity: string;
       /** Spotsymbol */
       spotSymbol: string;
+    };
+    /** FundingMarketQuoteLeg */
+    FundingMarketQuoteLeg: {
+      /** Ask */
+      ask: string;
+      /** Bid */
+      bid: string;
+      /** Mid */
+      mid: string;
+    };
+    /** FundingMarketQuotesResponse */
+    FundingMarketQuotesResponse: {
+      /**
+       * Asof
+       * Format: date-time
+       */
+      asOf: string;
+      /** Basis */
+      basis: string;
+      /** Dataqualitystate */
+      dataQualityState: string;
+      /** Executablespread */
+      executableSpread: {
+        [key: string]: string | null;
+      };
+      /** Fundingrate */
+      fundingRate: string | null;
+      /** Nextfundingtime */
+      nextFundingTime: string | null;
+      perpetualQuote: components['schemas']['FundingMarketQuoteLeg'];
+      /** Perpetualsymbol */
+      perpetualSymbol: string;
+      spotQuote: components['schemas']['FundingMarketQuoteLeg'];
+      /** Spotsymbol */
+      spotSymbol: string;
+      /** Symboloptions */
+      symbolOptions: components['schemas']['FundingSymbolOption'][];
+      /** Venue */
+      venue: string;
     };
     /** FundingOpenSizingResponse */
     FundingOpenSizingResponse: {
@@ -5685,6 +5904,71 @@ export interface operations {
       };
     };
   };
+  cross_spread_trend_api_v1_research_strategies_cross_spread_history_get: {
+    parameters: {
+      query?: {
+        window?: '7d' | '30d' | '90d' | '3y' | 'all';
+        resolution?: '5m' | '15m' | '1h' | '4h' | '1d';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CrossSpreadHistory'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  calculate_cross_spread_scenario_api_v1_research_strategies_cross_spread_scenario_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CrossSpreadScenario'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CrossSpreadScenarioResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   status_api_v1_research_strategies_data_status_get: {
     parameters: {
       query?: never;
@@ -5906,6 +6190,40 @@ export interface operations {
         run_id: string;
         event_id: string;
       };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ResearchResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  funding_analysis_api_v1_research_strategies_funding_analysis_get: {
+    parameters: {
+      query?: {
+        view?: 'board' | 'trend' | 'basis' | 'borrow' | 'oi';
+        symbol?: string;
+        window?: '7d' | '30d' | '90d' | '3y' | 'all';
+        resolution?: '5m' | '15m' | '1h' | '4h' | '1d';
+      };
+      header?: never;
+      path?: never;
       cookie?: never;
     };
     requestBody?: never;
@@ -8126,6 +8444,38 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['FundingPositionGroupResponse'][];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  funding_market_quotes_api_v1_trading_funding_quotes_get: {
+    parameters: {
+      query?: {
+        perpetualSymbol?: string | null;
+        spotSymbol?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FundingMarketQuotesResponse'];
         };
       };
       /** @description Validation Error */

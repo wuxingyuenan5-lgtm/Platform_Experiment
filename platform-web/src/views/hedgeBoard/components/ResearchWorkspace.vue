@@ -33,7 +33,7 @@
   import { provideResearchWorkspace } from '../composables/researchWorkspace';
 
   const props = defineProps<{
-    pages: Array<{ key: string; label: string; short?: string; path?: string }>;
+    pages: Array<{ key: string; label: string; short?: string; path?: string; pending?: boolean }>;
     active: string;
     sidebarActive?: string;
     label: string;

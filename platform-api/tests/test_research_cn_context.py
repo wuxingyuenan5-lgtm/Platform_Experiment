@@ -28,6 +28,24 @@ def test_below_ratio_and_bad_denominator():
         context.parse_context("below_all", [{"date":"2026-10-30", "belowNetAsset":1.5, "totalCompany":4}])
 
 
+def test_platform_below_book_continues_archived_history():
+    old = {"date": "2026-11-27", "value": "10", "conflictFields": "close"}
+    sample = {"date": "2026-11-30", "belowBookCount": 10, "pbCount": 49, "belowBookPct": "20.41"}
+    sources = context.below_book_sources(
+        {"below_all": {"sourceUrl": "https://example.org", "data": [old]}},
+        {"structureHistory": [{**sample, "date": old["date"]}, sample],
+         "indexCrowdingHistory": [{**sample, "code": "000016"}]},
+        lambda code: [{"observedAt": sample["date"], "close": "2879"}] if code == "000016" else [],
+    )
+    assert sources["below_all"]["data"] == [old, {
+        "date": sample["date"], "count": 10, "total": 49, "value": "20.41",
+        "basis": "platform", "close": None,
+    }]
+    assert "sourceUrl" not in sources["below_all"]
+    assert sources["below_sz50"]["data"][0]["close"] == "2879"
+    assert sources["below_hs300"]["status"] == "no_data"
+
+
 def test_marketcap_gdp_units_and_conflicting_price_are_independent():
     raw={"data":[{"date":"2026-10-30", "marketCap":1148975.43, "gdp":1401879, "close":3985},
                   {"date":"2026-10-30", "marketCap":1148975.43, "gdp":1401879, "close":3986}]}
@@ -60,8 +78,9 @@ def test_risk_pe_conventions_exact_date_join_and_no_fill():
 
 def test_failed_source_does_not_erase_history_or_block_other_sources(monkeypatch):
     old={"sources":{"ma":{"status":"ready","data":[{"date":"2026-10-09","ma5":"53"}]}},"generatedAt":None}
-    monkeypatch.setattr(context,"read_context",lambda group: old if group=='breadth' else {"sources":{},"generatedAt":None})
+    monkeypatch.setattr(context,"read_archived_context",lambda group: old if group=='breadth' else {"sources":{},"generatedAt":None})
     writes=[]
+    requested_urls = []
     monkeypatch.setattr(context,"publish_artifact",lambda key,doc:writes.append((key,doc)))
     monkeypatch.setattr(context,"archive",lambda *args:'hash')
     class Response:
@@ -72,6 +91,7 @@ def test_failed_source_does_not_erase_history_or_block_other_sources(monkeypatch
         async def __aenter__(self): return self
         async def __aexit__(self,*args): pass
         async def get(self,url,**kwargs):
+            requested_urls.append(url)
             if '/api/' not in url and 'statistics-data' not in url:
                 return Response(b'<meta name="_csrf" content="public">')
             if 'get-marketcap-gdp' in url:
@@ -89,6 +109,7 @@ def test_failed_source_does_not_erase_history_or_block_other_sources(monkeypatch
     async def no_delay(*args): pass
     monkeypatch.setattr(context.asyncio, 'sleep', no_delay)
     result=asyncio.run(context.collect_context(force=True))
+    assert not any("below-net-asset-statistics" in url for url in requested_urls)
     assert result['breadth']['sources']['ma']['status']=='error'
     assert result['breadth']['sources']['ma']['data']==[{"date":"2026-10-09","ma5":"53"}]
     buffett = result["macroValue"]["sources"]["buffett"]

@@ -237,13 +237,13 @@
   let dispose: ReturnType<typeof mountEtfObservation> | undefined,
     active = true;
   let lastRead = 0;
+  let snapshotMode: 'full' | 'flow' | undefined;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
   function referenceVersion(data?: ObservationSnapshot) {
     return `${data?.sources.reference?.sha256 || data?.sources.reference?.retrievedAt || ''}|${
       data?.sources.reference?.status || ''
     }|${JSON.stringify(data?.summary)}|${JSON.stringify(data?.intradaySummary)}`;
   }
-  let pending: Promise<ObservationSnapshot> | undefined;
   const provenance = computed(() => {
     const data = snapshot.value;
     if (!data || props.mode === 'daily') return '';
@@ -268,25 +268,22 @@
     }`;
   });
   async function read(force = false): Promise<ObservationSnapshot> {
-    if (!force && snapshot.value && Date.now() - lastRead < 1000) return snapshot.value;
-    if (!pending) {
-      pending = getEtfObservation()
-        .then((data) => {
-          if (active) {
-            if (
-              props.mode === 'intraday' ||
-              referenceVersion(snapshot.value) !== referenceVersion(data)
-            )
-              snapshot.value = data;
-            lastRead = Date.now();
-          }
-          return data;
-        })
-        .finally(() => {
-          pending = undefined;
-        });
+    const mode = props.flowOnly ? 'flow' : 'full';
+    if (!force && snapshotMode === mode && snapshot.value && Date.now() - lastRead < 1000)
+      return snapshot.value;
+    const data = await getEtfObservation(mode);
+    if (active && mode === (props.flowOnly ? 'flow' : 'full')) {
+      if (
+        snapshotMode !== mode ||
+        props.mode === 'intraday' ||
+        referenceVersion(snapshot.value) !== referenceVersion(data)
+      ) {
+        snapshot.value = data;
+        snapshotMode = mode;
+      }
+      lastRead = Date.now();
     }
-    return pending;
+    return data;
   }
   async function request(path: string) {
     const data = await read();
@@ -375,7 +372,11 @@
     startRefresh();
     document.addEventListener('visibilitychange', refreshArchived);
   });
-  watch(() => props.refreshKey, load);
+  watch([() => props.refreshKey, () => props.flowOnly], ([key, flowOnly], [previousKey]) => {
+    // Keep the broad chart mounted across the two views, but fetch the full
+    // observation when the ETF overview first needs its additional panels.
+    if (key !== previousKey || (!flowOnly && snapshotMode !== 'full')) void load();
+  });
   onDeactivated(() => {
     pageActive = false;
     stopRefresh();

@@ -17,7 +17,9 @@ from app.models import (
     VenueInstrumentSpecification,
     VenueOrderSnapshot,
 )
+from app.mt5_live_adapter import _logical_mt5_symbol
 from app.mt5_position_closing_adapter import Mt5PositionClosingAdapter
+from app.mt5_symbol_resolver import resolve_mt5_symbol
 from app.order_semantics import OrderStatus, normalize_mt5_order_status
 
 
@@ -175,15 +177,47 @@ class Mt5AcceptanceAdapter(Mt5PositionClosingAdapter):
         self._assert_account(account_id)
         normalized = symbol.upper()
         instrument_id = self.settings.mt5_instruments.get(normalized)
+        is_gold = _logical_mt5_symbol(normalized) == "XAUUSD"
+        if instrument_id is None and is_gold:
+            gold_ids = {
+                identity
+                for name, identity in self.settings.mt5_instruments.items()
+                if _logical_mt5_symbol(name.upper()) == "XAUUSD"
+            }
+            if len(gold_ids) == 1:
+                instrument_id = next(iter(gold_ids))
         if instrument_id is None:
             raise GatewayConfigurationError("MT5 symbol is not mapped to a Platform instrument")
         mt5 = self._connect()
-        info = mt5.symbol_info(symbol)
         account = mt5.account_info()
         terminal = mt5.terminal_info()
-        if info is None or account is None or terminal is None:
-            raise GatewayResultUnknownError(f"MT5 specification query failed: {mt5.last_error()}")
+        if account is None or terminal is None:
+            raise GatewayResultUnknownError(
+                f"MT5 account or terminal metadata unavailable: {mt5.last_error()}"
+            )
         actual_login = str(getattr(account, "login", ""))
+        if is_gold:
+            resolution = resolve_mt5_symbol(
+                mt5_module=mt5,
+                base_symbol="XAUUSD",
+                preferred=symbol,
+                cache_key=(actual_login, str(getattr(account, "server", "") or "")),
+            )
+            if resolution is not None:
+                resolved = resolution.symbol.upper()
+                mapped = self.settings.mt5_instruments.get(resolved)
+                if _logical_mt5_symbol(resolved) != "XAUUSD" or (
+                    mapped is not None and mapped != instrument_id
+                ):
+                    raise GatewayConfigurationError(
+                        "MT5 gold symbol conflicts with its Platform instrument"
+                    )
+                symbol = resolution.symbol
+        info = mt5.symbol_info(symbol)
+        if info is None:
+            raise GatewayResultUnknownError(
+                f"MT5 specification unavailable for {symbol}: {mt5.last_error()}"
+            )
         secret = self._secret_for_account(account_id)
         return VenueInstrumentSpecification(
             source=self.name,
@@ -191,7 +225,7 @@ class Mt5AcceptanceAdapter(Mt5PositionClosingAdapter):
             instrumentId=instrument_id,
             instrumentType="mt5_contract",
             category="mt5",
-            symbol=normalized,
+            symbol=symbol.upper(),
             status="available" if bool(getattr(info, "select", True)) else "unselected",
             priceTick=Decimal(str(getattr(info, "point", 0) or 0)),
             minQuantity=Decimal(str(getattr(info, "volume_min", 0) or 0)),

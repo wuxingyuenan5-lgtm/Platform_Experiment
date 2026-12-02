@@ -1,188 +1,152 @@
 <template>
-  <div aria-label="机构规模与配置">
-    <div v-if="!fixedKind" class="research-controls">
-      <label v-if="!fixedKind"
-        >资金类别
-        <select v-model="kind">
-          <option value="public">公募基金</option
-          ><option value="private">私募证券基金</option
-          ><option value="insurance">保险资金</option>
-        </select></label
-      >
-    </div>
-    <p v-if="kind !== 'public'" class="research-source"
-      >{{ source?.provider || '—' }} · 统计期 {{ rows.at(-1)?.date || '—' }} · {{ status }}</p
-    >
-    <FinancingChart
-      v-if="kind === 'public'"
-      title="公募基金资产净值"
-      :rows="rows"
-      :lines="publicAssets"
-      :initial-range="0"
-      independent-dates
-      allow-table
-    >
-      <template #toolbar>
-        <div class="public-toolbar">
-          <label>
-            统计口径
-            <select v-model="publicBasis" aria-label="统计口径">
-              <option value="all">全体基金分类（新表）</option>
-              <option value="open">开放式基金分类（旧表）</option>
-            </select>
-          </label>
-          <span class="research-source">
-            {{ source?.provider || '—' }} · 统计期 {{ rows.at(-1)?.date || '—' }} · {{ status }}
-          </span>
-        </div>
-      </template>
-    </FinancingChart>
-    <div v-if="kind === 'public'" class="public-share-grid">
-      <FinancingChart
-        title="股票与混合基金份额月变化"
-        :rows="changes"
-        :lines="shareChanges"
-        :initial-range="0"
-        allow-table
-        note="亿份；同口径相邻月份变化，含主动与被动产品。"
-      />
-      <slot name="issuance"></slot>
-    </div>
-    <template v-if="rows.length">
-      <div v-if="kind !== 'public'" class="research-metrics">
-        <article v-for="metric in metrics" :key="metric.key"
-          ><span>{{ metric.name }}</span
-          ><strong
-            >{{ fmt(latest[metric.key]) }}<small>{{ metric.unit }}</small></strong
-          ></article
-        >
-      </div>
-      <template v-if="kind === 'private'">
-        <FinancingChart
-          title="私募证券基金存续规模"
-          :rows="rows"
-          :lines="privateAssets"
-          :initial-range="0"
-          independent-dates
-          allow-table
-        />
-        <FinancingChart
-          title="私募证券基金新备案规模"
-          :rows="rows"
-          :lines="privateNew"
-          :initial-range="0"
-          independent-dates
-          allow-table
-        />
-        <FinancingChart
-          title="私募证券基金数量"
-          :rows="rows"
-          :lines="[line('securitiesCount', '存续基金数量', '#2563eb', '只')]"
-          :initial-range="0"
-          independent-dates
-          allow-table
-        />
-        <p class="research-note">规模含多种策略及FOF；新备案不等于净申购。</p>
-      </template>
-      <template v-else-if="kind === 'insurance'">
-        <FinancingChart
-          :key="insurer + '-total'"
-          :title="insurerName + '资金运用规模'"
-          :rows="rows"
-          :lines="[line(insurer + 'Total', '资金运用余额', '#2563eb')]"
-          :initial-range="0"
-          independent-dates
-          allow-table
-        >
-          <template #toolbar
-            ><div class="public-toolbar">
-              <label
-                >机构
-                <select v-model="insurer"
-                  ><option value="life">人身险公司</option
-                  ><option value="property">财产险公司</option></select
-                ></label
-              >
-            </div></template
+  <FinancingChart
+    v-if="kind === 'public'"
+    :title="publicChart.title"
+    :rows="publicChart.rows"
+    :lines="publicChart.lines"
+    :note="publicChart.note"
+    :initial-range="1095"
+    :independent-dates="publicView === 'assets'"
+    allow-table
+  >
+    <template #toolbar>
+      <div class="capital-controls">
+        <div class="object-tabs capital-chart-tabs" role="group" aria-label="公募规模与发行指标">
+          <button
+            v-for="(label, key) in publicViews"
+            :key="key"
+            type="button"
+            :aria-pressed="publicView === key"
+            @click="publicView = key"
+            >{{ label }}</button
           >
-        </FinancingChart>
-        <FinancingChart
-          :key="insurer + '-amount'"
-          :title="insurerName + '资金配置账面余额'"
-          :rows="rows"
-          :lines="insuranceAmounts"
-          :initial-range="0"
-          independent-dates
-          allow-table
-        />
-        <FinancingChart
-          :key="insurer + '-ratio'"
-          :title="insurerName + '配置比例'"
-          :rows="rows"
-          :lines="insuranceRatios"
-          :initial-range="0"
-          independent-dates
-          allow-table
-        />
-        <p class="research-note"
-          >比例以所选机构资金运用余额为分母；证券投资基金含非股票基金，账面余额变化不等于净买入。</p
-        >
-      </template>
-      <details class="research-reference"
-        ><summary>统计期与原始来源</summary>
-        <div class="research-table"
-          ><table
-            ><thead
-              ><tr><th>统计期</th><th>原始统计</th></tr></thead
-            ><tbody>
-              <tr v-for="row in [...rows].reverse()" :key="row.date"
-                ><th>{{ row.date }}</th
-                ><td
-                  ><a :href="String(row.sourceUrl)" target="_blank" rel="noopener noreferrer"
-                    >{{ row.sourceTitle }} ↗</a
-                  ></td
-                ></tr
-              >
-            </tbody></table
-          ></div
-        >
-      </details>
+        </div>
+        <label v-if="publicView !== 'issuance'">
+          统计口径
+          <select v-model="publicBasis" aria-label="统计口径">
+            <option value="all">全体基金分类（新表）</option>
+            <option value="open">开放式基金分类（旧表）</option>
+          </select>
+        </label>
+        <span class="object-source">
+          <a
+            v-if="publicView !== 'issuance' && sourceLink"
+            :href="sourceLink"
+            target="_blank"
+            rel="noopener noreferrer"
+            >{{ source?.provider }} ↗</a
+          >
+          <template v-else>{{ publicView === 'issuance' ? 'Choice' : source?.provider }}</template>
+          {{ publicChart.rows.at(-1)?.date || '暂无数据'
+          }}<template v-if="publicView !== 'issuance'">{{ sourceStatus }}</template>
+        </span>
+      </div>
     </template>
-    <p v-else-if="kind !== 'public'" class="research-note">暂无已核验的公开统计。</p>
-  </div>
+  </FinancingChart>
+
+  <FinancingChart
+    v-else
+    :title="institutionChart.title"
+    :rows="rows"
+    :lines="institutionChart.lines"
+    :note="institutionChart.note"
+    :initial-range="0"
+    independent-dates
+    allow-table
+  >
+    <template #toolbar>
+      <div class="capital-controls">
+        <div
+          v-if="kind === 'insurance'"
+          class="object-tabs capital-chart-tabs"
+          role="group"
+          aria-label="险资公开统计指标"
+        >
+          <button
+            v-for="(label, key) in insuranceViews"
+            :key="key"
+            type="button"
+            :aria-pressed="insuranceView === key"
+            @click="insuranceView = key"
+            >{{ label }}</button
+          >
+        </div>
+        <div v-else class="object-tabs capital-chart-tabs" role="group" aria-label="私募统计指标">
+          <button
+            v-for="(label, key) in privateViews"
+            :key="key"
+            type="button"
+            :aria-pressed="privateView === key"
+            @click="privateView = key"
+            >{{ label }}</button
+          >
+        </div>
+        <label v-if="kind === 'insurance' && insuranceView !== 'premium'">
+          机构
+          <select v-model="insurer" aria-label="险资机构类型">
+            <option value="life">人身险公司</option>
+            <option value="property">财产险公司</option>
+          </select>
+        </label>
+        <span class="object-source">
+          <a v-if="sourceLink" :href="sourceLink" target="_blank" rel="noopener noreferrer"
+            >{{ source?.provider }} ↗</a
+          >
+          <template v-else>{{ source?.provider }}</template>
+          {{ rows.at(-1)?.date || '暂无数据' }}{{ sourceStatus }}
+        </span>
+      </div>
+    </template>
+  </FinancingChart>
 </template>
+
 <script setup lang="ts">
   import { computed, ref } from 'vue';
   import Decimal from 'decimal.js';
-  import type { CapitalSource } from '@/api/platform/aShareCapital';
+  import type { CapitalRow, CapitalSource } from '@/api/platform/aShareCapital';
   import FinancingChart, { type FinanceLine } from './FinancingChart.vue';
-  import { formatResearch as fmt } from './researchFrameworkAnalysis';
 
-  const props = defineProps<{ sources?: Record<string, CapitalSource>; fixedKind?: string }>();
-  const selectedKind = ref('public');
-  const kind = computed({
-    get: () => props.fixedKind || selectedKind.value,
-    set: (v) => {
-      selectedKind.value = v;
-    },
+  const props = defineProps<{
+    sources?: Record<string, CapitalSource>;
+    kind: 'public' | 'private' | 'insurance';
+    issuance?: CapitalRow[];
+    issuanceLines?: FinanceLine[];
+  }>();
+
+  const publicViews = { assets: '资产净值', changes: '份额月变化', issuance: '新发份额' };
+  const insuranceViews = {
+    ratio: '配置比例',
+    amounts: '配置余额',
+    total: '运用规模',
+    premium: '保费收入',
+  };
+  const privateViews = { assets: '存续规模', count: '基金数量', new: '新备案规模' };
+  const publicView = ref<keyof typeof publicViews>('assets');
+  const insuranceView = ref<keyof typeof insuranceViews>('ratio');
+  const privateView = ref<keyof typeof privateViews>('assets');
+  const publicBasis = ref('all');
+  const insurer = ref('life');
+
+  const source = computed(
+    () =>
+      props.sources?.[
+        props.kind === 'insurance' && insuranceView.value === 'premium'
+          ? 'insurancePremium'
+          : props.kind
+      ],
+  );
+  const sourceStatus = computed(() => {
+    if (!source.value?.rows.length) return '';
+    if (source.value.status !== 'ready') return ' · 更新暂不可用';
+    return source.value.isStale ? ' · 待更新' : '';
   });
-  const insurer = ref('life'),
-    publicBasis = ref('all');
-  const source = computed(() => props.sources?.[kind.value]);
   const rows = computed(() =>
     (source.value?.rows || []).filter(
-      (r) => kind.value !== 'public' || r.basis === publicBasis.value,
+      (r) => props.kind !== 'public' || r.basis === publicBasis.value,
     ),
   );
-  const latest = computed(() => rows.value.at(-1) || {});
-  const status = computed(() =>
-    !rows.value.length
-      ? '暂无数据'
-      : source.value?.status !== 'ready'
-      ? '更新暂不可用'
-      : source.value?.isStale
-      ? '采集待更新'
-      : '公开统计',
+  const sourceLink = computed(() =>
+    String(rows.value.at(-1)?.sourceUrl || source.value?.sourceUrl || ''),
   );
   const insurerName = computed(() => (insurer.value === 'life' ? '人身险公司' : '财产险公司'));
   const line = (
@@ -191,43 +155,23 @@
     color: string,
     unit = '亿元',
     bar = false,
-  ): FinanceLine => ({ key, name, color, unit, bar });
+  ): FinanceLine => ({
+    key,
+    name,
+    color,
+    unit,
+    bar,
+    barColor: bar ? 'series' : undefined,
+  });
+  const colors = ['#2563eb', '#0d9488', '#a87932'];
   const publicAssets = [
-    line('stockAssets', '股票基金', '#2563eb'),
-    line('mixedAssets', '混合基金', '#0d9488'),
+    line('stockAssets', '股票基金', colors[0]),
+    line('mixedAssets', '混合基金', colors[1]),
   ];
-  const publicShares = [
-    line('stockShares', '股票基金份额', '#2563eb', '亿份'),
-    line('mixedShares', '混合基金份额', '#0d9488', '亿份'),
+  const shareChanges = [
+    line('stockSharesChange', '股票基金份额月变化', colors[0], '亿份', true),
+    line('mixedSharesChange', '混合基金份额月变化', colors[1], '亿份', true),
   ];
-  const shareChanges = publicShares.map(
-    (l): FinanceLine => ({
-      ...l,
-      key: l.key + 'Change',
-      name: l.name + '月变化',
-      bar: true,
-      barColor: 'series',
-    }),
-  );
-  const privateAssets = [line('securitiesAssets', '私募证券基金', '#2563eb')];
-  const privateNew = [line('newRegistered', '新备案规模', '#0d9488', '亿元', true)];
-  const insuranceAmounts = computed(() => [
-    line(insurer.value + 'Stock', '股票', '#2563eb'),
-    line(insurer.value + 'Funds', '证券投资基金', '#0d9488'),
-    line(insurer.value + 'Equity', '长期股权投资', '#a87932'),
-  ]);
-  const insuranceRatios = computed(() =>
-    insuranceAmounts.value.map((l) => ({ ...l, key: l.key + 'Pct', unit: '%' })),
-  );
-  const metrics = computed(() =>
-    kind.value === 'private'
-      ? [...privateAssets, ...privateNew, line('securitiesCount', '存续基金数量', '', '只')]
-      : [
-          line(insurer.value + 'Total', insurerName.value + '资金运用余额', ''),
-          line(insurer.value + 'Stock', '股票账面余额', ''),
-          line(insurer.value + 'StockPct', '股票配置比例', '', '%'),
-        ],
-  );
   const changes = computed(() =>
     rows.value.map((row, i) => {
       const previous = rows.value[i - 1];
@@ -244,31 +188,109 @@
       };
     }),
   );
-</script>
-<style scoped src="./researchSupplement.css"></style>
-<style scoped>
-  .public-share-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-  }
-
-  @media (max-width: 1000px) {
-    .public-share-grid {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0;
+  const publicChart = computed(() => {
+    switch (publicView.value) {
+      case 'changes':
+        return {
+          title: '股票与混合基金份额月变化',
+          rows: changes.value,
+          lines: shareChanges,
+          note: '同一统计口径的相邻月份份额变化，包含主动与被动产品。',
+        };
+      case 'issuance':
+        return {
+          title: '新成立股票与混合基金份额',
+          rows: props.issuance || [],
+          lines: props.issuanceLines || [],
+          note: '按基金成立日归入完整月份，包含主动与被动产品。',
+        };
+      default:
+        return { title: '公募基金资产净值', rows: rows.value, lines: publicAssets };
     }
-  }
+  });
+  const privateCharts = {
+    assets: {
+      title: '私募证券基金存续规模',
+      lines: [line('securitiesAssets', '私募证券基金', colors[0])],
+      note: '存续规模含多种策略及FOF。',
+    },
+    count: {
+      title: '私募证券基金数量',
+      lines: [line('securitiesCount', '存续基金数量', colors[0], '只')],
+    },
+    new: {
+      title: '私募证券基金新备案规模',
+      lines: [line('newRegistered', '新备案规模', colors[1], '亿元', true)],
+    },
+  };
+  const insuranceAmounts = computed(() => [
+    line(insurer.value + 'Stock', '股票', colors[0]),
+    line(insurer.value + 'Funds', '证券投资基金', colors[1]),
+    line(insurer.value + 'Equity', '长期股权投资', colors[2]),
+  ]);
+  const institutionChart = computed((): { title: string; lines: FinanceLine[]; note?: string } => {
+    if (props.kind === 'private') return privateCharts[privateView.value];
+    switch (insuranceView.value) {
+      case 'amounts':
+        return { title: insurerName.value + '资金配置账面余额', lines: insuranceAmounts.value };
+      case 'total':
+        return {
+          title: insurerName.value + '资金运用规模',
+          lines: [line(insurer.value + 'Total', '资金运用余额', colors[0])],
+        };
+      case 'premium':
+        return {
+          title: '原保险保费收入 · 月度',
+          lines: [line('premiumMonth', '当月原保险保费收入', colors[0], '亿元', true)],
+          note: '按同年相邻月份累计值计算，缺上月数据时留空。',
+        };
+      default:
+        return {
+          title: insurerName.value + '资金配置比例',
+          lines: insuranceAmounts.value.map((l) => ({ ...l, key: l.key + 'Pct', unit: '%' })),
+          note: '分母为所选险企资金运用余额，证券投资基金含非股票基金。',
+        };
+    }
+  });
+</script>
 
-  .public-toolbar {
+<style scoped src="./objectResearch.css"></style>
+<style scoped>
+  .capital-controls {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 14px;
+    gap: 6px 12px;
     font-size: 12px;
   }
 
-  .public-toolbar .research-source {
+  .capital-chart-tabs {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .capital-chart-tabs button {
+    min-height: 26px;
+    padding: 4px 8px;
+  }
+
+  .capital-controls label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .capital-controls select {
+    min-width: 0;
+    padding: 4px 7px;
+    border: 1px solid #d9e3ee;
+    border-radius: 6px;
+    background: #fff;
+  }
+
+  .capital-controls .object-source {
     margin: 0;
   }
 </style>

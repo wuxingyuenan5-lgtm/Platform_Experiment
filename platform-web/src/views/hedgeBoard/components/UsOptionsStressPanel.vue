@@ -4,22 +4,17 @@
       <div>
         <h2>美股期权微观结构与流动性踩踏监控仪表盘</h2>
         <p v-if="live" role="status">{{ liveStatus }}</p>
-        <p v-else>2026-11-18 至 11-19 · OPEX 前基准与情景推演</p>
+        <p v-else>2026-11-18 至 11-19 · OPEX 前基准与模拟推演</p>
       </div>
       <a :href="sourceUrl" target="_blank" rel="noopener noreferrer">查看原站 ↗</a>
     </header>
 
-    <div class="scenario-controls mode-controls" aria-label="数据模式">
-      <button type="button" :aria-pressed="live" @click="live = true">最新收盘</button>
+    <div class="scenario-controls mode-controls" role="group" aria-label="数据模式">
       <button type="button" :aria-pressed="!live" @click="live = false">历史情景</button>
+      <button type="button" :aria-pressed="live" @click="live = true">最新收盘</button>
       <button v-if="live && liveError" type="button" @click="loadLive">重试</button>
     </div>
-
-    <section v-if="live" class="stress-card">
-      <h3>综合压力与市场阶段</h3>
-      <p>待补齐 SPX GEX、做市商总 Gamma 和估算净 Delta 后计算。</p>
-    </section>
-    <section v-else class="stress-overview" aria-label="压力与市场状态">
+    <section v-if="!live" class="stress-overview" aria-label="压力与市场状态">
       <div class="stress-score">
         <h3>综合压力</h3>
         <strong :data-tone="scoreTone">{{ score }}<small> / 100</small></strong>
@@ -77,26 +72,45 @@
       </article>
       <article class="stress-card">
         <h3>期权流量扩散（Cboe Put/Call）</h3>
-        <p>{{ flowIndex === null ? '等待同日成交比' : `${flowState} · ${flowDescription}` }}</p>
-        <div ref="flowEl" class="stress-plot" role="img" :aria-label="flowLabel"></div>
-        <div class="reading-row">
-          <span v-for="(label, index) in flowLabels" :key="label"
-            >{{ label }} <b>{{ formatReading(flowValues[index], 2) }}</b> /
-            {{ flowLimits[index].toFixed(2) }}</span
+        <div v-if="live" class="scenario-controls" role="group" aria-label="Put/Call 视图">
+          <button
+            type="button"
+            :aria-pressed="!showPutCallHistory"
+            @click="showPutCallHistory = false"
+            >当日</button
+          >
+          <button type="button" :aria-pressed="showPutCallHistory" @click="openPutCallHistory"
+            >近5年</button
           >
         </div>
-      </article>
-      <article v-if="live" class="stress-card dealer-card">
-        <h3>做市商库存与对冲流</h3>
-        <div v-for="gauge in gauges" :key="gauge.key" class="dealer-reading">
-          <div
-            ><span>{{ gauge.name }}</span
-            ><strong>—</strong></div
-          >
+        <div v-show="!live || !showPutCallHistory">
+          <p>{{ flowIndex === null ? '等待同日成交比' : `${flowState} · ${flowDescription}` }}</p>
+          <div ref="flowEl" class="stress-plot" role="img" :aria-label="flowLabel"></div>
+          <div class="reading-row">
+            <span v-for="(label, index) in flowLabels" :key="label"
+              >{{ label }} <b>{{ formatReading(flowValues[index], 2) }}</b> /
+              {{ flowLimits[index].toFixed(2) }}</span
+            >
+          </div>
         </div>
-        <p>待接入同口径敞口数据。</p>
+        <template v-if="live && showPutCallHistory">
+          <p v-if="putCallLoading" role="status">正在读取历史数据…</p>
+          <p v-else-if="putCallError" role="alert">
+            历史数据读取失败。<button type="button" @click="openPutCallHistory">重试</button>
+          </p>
+          <VibeTimeChart
+            v-else-if="putCallHistory.length"
+            title="Put/Call 历史走势"
+            y-label="成交量比值"
+            :dates="putCallHistory.map((row) => row.date)"
+            :series="putCallLines"
+            :initial-window="0"
+            compact-plot
+          />
+          <p v-else role="status">暂无历史数据</p>
+        </template>
       </article>
-      <article v-else class="stress-card dealer-card">
+      <article v-if="!live" class="stress-card dealer-card">
         <h3>做市商库存与对冲流</h3>
         <p :data-tone="state.dealerGamma < 0 ? 'risk' : 'normal'">{{ dealerState }}</p>
         <div v-for="gauge in gauges" :key="gauge.key" class="dealer-reading">
@@ -134,52 +148,41 @@
       </article>
     </div>
 
-    <section class="stress-card">
-      <h3>{{ live ? '五大维度核心指标' : '五大维度核心指标与压力测试' }}</h3>
+    <section v-if="!live" class="stress-card">
+      <h3>五大维度核心指标与压力测试</h3>
       <div class="indicator-groups">
         <div v-for="group in indicatorGroups" :key="group.name" class="input-group">
           <h4>{{ group.name }}</h4>
-          <div v-if="live" class="live-readings">
-            <div v-for="item in group.indicators" :key="item.key" class="live-reading">
-              <span>{{ item.name }}</span>
-              <b
-                >{{ formatReading(liveValue(item.key), item.decimals) }}
-                <small v-if="liveValue(item.key) !== null">{{ item.unit }}</small>
-              </b>
-            </div>
-          </div>
-          <template v-else>
-            <div v-for="item in group.indicators" :key="item.key" class="indicator-row">
-              <div
-                ><label :for="'stress-number-' + item.key">{{ item.name }}</label
-                ><small>{{ item.threshold }}</small></div
-              >
+          <div v-for="item in group.indicators" :key="item.key" class="indicator-row">
+            <div
+              ><label :for="'stress-number-' + item.key">{{ item.name }}</label
+              ><small>{{ item.threshold }}</small></div
+            >
+            <input
+              type="range"
+              :aria-label="item.name + '滑块'"
+              :min="item.min"
+              :max="item.max"
+              :step="item.step"
+              :value="state[item.key]"
+              @input="change(item.key, $event, item.min, item.max)"
+            />
+            <div class="number-field">
               <input
-                type="range"
-                :aria-label="item.name + '滑块'"
+                :id="'stress-number-' + item.key"
+                type="number"
                 :min="item.min"
                 :max="item.max"
                 :step="item.step"
-                :value="state[item.key]"
-                @input="change(item.key, $event, item.min, item.max)"
+                :value="state[item.key].toFixed(item.decimals)"
+                @change="change(item.key, $event, item.min, item.max, item.decimals)"
               />
-              <div class="number-field">
-                <input
-                  :id="'stress-number-' + item.key"
-                  type="number"
-                  :min="item.min"
-                  :max="item.max"
-                  :step="item.step"
-                  :value="state[item.key].toFixed(item.decimals)"
-                  @change="change(item.key, $event, item.min, item.max, item.decimals)"
-                />
-                <small v-if="item.unit">{{ item.unit }}</small>
-              </div>
-              <span class="signal" :data-tone="item.signal(state)">{{
-                signalLabels[item.signal(state)]
-              }}</span>
+              <small v-if="item.unit">{{ item.unit }}</small>
             </div>
-          </template>
+            <span class="signal" :data-tone="item.signal(state)">{{
+              signalLabels[item.signal(state)]
+            }}</span>
+          </div>
         </div>
       </div>
     </section>
@@ -265,6 +268,7 @@
   import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue';
   import { researchRequest } from '@/api/hedgeResearch';
   import { useECharts } from '@/hooks/web/useECharts';
+  import VibeTimeChart from '../aShare/components/VibeTimeChart.vue';
   import type { IndicatorKey } from './optionsStressModel';
   import {
     checklists,
@@ -283,9 +287,43 @@
     readings: Record<IndicatorKey, string | null>;
     term: Record<'vix9d' | 'vix3m', string | null>;
   }
-  const live = ref(true);
+  const live = ref(false);
   const snapshot = ref<LiveSnapshot | null>(null);
   const liveError = ref(false);
+  type PutCallKey = 'pcEquity' | 'pcTotal' | 'pcIndex';
+  type PutCallRow = { date: string } & Partial<Record<PutCallKey, string>>;
+  const showPutCallHistory = ref(false);
+  const putCallHistory = ref<PutCallRow[]>([]);
+  const putCallLoading = ref(false);
+  const putCallError = ref(false);
+  const putCallDefinitions = [
+    { key: 'pcEquity', name: '个股', color: '#315ba1' },
+    { key: 'pcIndex', name: '指数', color: '#13796e' },
+    { key: 'pcTotal', name: '全市场', color: '#b46b32' },
+  ] as const;
+  const putCallLines = computed(() =>
+    putCallDefinitions.map(({ key, name, color }) => ({
+      name,
+      color,
+      type: 'line' as const,
+      values: putCallHistory.value.map((row) => (row[key] == null ? null : Number(row[key]))),
+    })),
+  );
+  async function openPutCallHistory() {
+    showPutCallHistory.value = true;
+    if (putCallLoading.value || putCallHistory.value.length) return;
+    putCallLoading.value = true;
+    putCallError.value = false;
+    try {
+      putCallHistory.value = await researchRequest<PutCallRow[]>({
+        url: '/research/us-options-stress/put-call-history',
+      });
+    } catch {
+      putCallError.value = true;
+    } finally {
+      putCallLoading.value = false;
+    }
+  }
   async function loadLive() {
     liveError.value = false;
     try {

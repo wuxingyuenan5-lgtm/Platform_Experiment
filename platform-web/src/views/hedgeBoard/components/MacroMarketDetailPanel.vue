@@ -2,15 +2,15 @@
   <p role="status">{{ statusText }}</p>
   <TerminalDetailPanel
     class="terminal-detail-panel--embedded"
-    title="市场明细"
     market-id="macro"
     :columns="config.detailColumns"
     :groups="groups"
+    :pinned-group="economicGroup"
   />
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue';
+  import { computed, ref } from 'vue';
 
   import { getMarketDetail, type MarketDetailResponse } from '@/api/hedgeResearch';
 
@@ -19,10 +19,18 @@
     mergeMacroMarketDetail,
     prepareMacroMarketDetail,
   } from '../nativeData/marketDetailAdapter';
+  import { useDashboardRefresh } from '../useDashboardRefresh';
   import TerminalDetailPanel from './TerminalDetailPanel.vue';
 
   const config = marketTerminalConfigs.macro;
   const groups = ref<TerminalTableGroup[]>(prepareMacroMarketDetail(config.detailGroups));
+  const economicSymbols = ['CPIAUCSL', 'PCEPI', 'UNRATE'];
+  const economicGroup = computed<TerminalTableGroup>(() => ({
+    label: '经济指标',
+    rows: groups.value.flatMap(({ rows }) =>
+      rows.filter(({ symbol }) => economicSymbols.includes(symbol)),
+    ),
+  }));
 
   const snapshot = ref<MarketDetailResponse | null>(null);
   const failed = ref(false);
@@ -41,16 +49,20 @@
       : `数据日期：${snapshot.value.asOf ?? '—'}`,
   );
 
-  onMounted(async () => {
-    try {
-      const response = await getMarketDetail('macro');
-      snapshot.value = response;
-      groups.value = mergeMacroMarketDetail(config.detailGroups, response.rows);
-    } catch (error) {
-      failed.value = true;
-      console.warn('[hedgeBoard] macro market detail unavailable', error);
-    } finally {
-      loading.value = false;
-    }
-  });
+  useDashboardRefresh(
+    async () => {
+      try {
+        const response = await getMarketDetail('macro');
+        snapshot.value = response;
+        groups.value = mergeMacroMarketDetail(config.detailGroups, response.rows);
+        failed.value = false;
+      } catch (error) {
+        failed.value = true;
+        console.warn('[hedgeBoard] macro market detail unavailable', error);
+      } finally {
+        loading.value = false;
+      }
+    },
+    { intervalMs: 300_000 },
+  );
 </script>

@@ -69,6 +69,30 @@ test('mixed units keep independent axes, native dates, gaps and exact tooltip va
   assert.equal(result.yAxis[1].scale, true);
 });
 
+test('weekly net changes have a zero-based bar axis separate from the stock in the same unit', () => {
+  const holdings = {
+    seriesId: 'holdings',
+    label: 'Holdings',
+    unit: 'USD billion',
+    observations: [{ date: '2026-11-25', value: 500 }],
+  };
+  const change = {
+    ...holdings,
+    seriesId: 'change',
+    label: 'Weekly change',
+    observations: [{ date: '2026-11-25', value: -2 }],
+  };
+  const plot = buildSourceSeriesOptions([holdings, change], ['blue', 'green'], '', ['change'], ['change']);
+  assert.equal(plot.yAxis.length, 2);
+  assert.equal(plot.yAxis[0].position, 'left');
+  assert.equal(plot.yAxis[1].position, 'right');
+  assert.equal(plot.yAxis[1].scale, false);
+  assert.equal(plot.series[0].type, 'line');
+  assert.equal(plot.series[1].type, 'bar');
+  assert.equal(plot.series[1].yAxisIndex, 1);
+  assert.equal(plot.series[1].data[0][1], -2);
+});
+
 test('one genuine observation remains a visible point', () => {
   const result = buildSourceSeriesOptions([{ seriesId: 'single', label: 'Snapshot', unit: 'BTC', observations: [{ date: '2026-01-01', value: 5 }] }], ['blue']);
   assert.equal(result.series[0].showSymbol, true);

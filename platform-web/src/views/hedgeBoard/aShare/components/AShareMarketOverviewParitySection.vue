@@ -70,19 +70,10 @@
       </div>
       <VibeTrendCharts
         v-if="allHistoryRows.length > 1"
-        mode="overview"
         :show-breadth="false"
         :rows="allHistoryRows"
       />
     </section>
-    <VibeTrendCharts
-      v-if="mode === 'crowding' && allHistoryRows.length > 1"
-      mode="crowding"
-      :show-breadth="false"
-      :rows="allHistoryRows"
-      :crowding-rows="dashboard?.crowding?.data?.history"
-      :innovation-rows="dashboard?.crowding?.data?.innovationHistory"
-    />
     <Modal
       v-if="marketBreadthOpen"
       v-model:open="marketBreadthOpen"

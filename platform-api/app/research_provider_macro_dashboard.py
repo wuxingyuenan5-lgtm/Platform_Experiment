@@ -55,14 +55,21 @@ class MacroDashboardResponse(ResearchApiModel):
     option_distribution: dict[str, Any] = Field(default_factory=dict)
     option_exposure: dict[str, OptionExposureSnapshot] = Field(default_factory=dict)
 
-    def select_groups(self, groups: str | None) -> MacroDashboardResponse:
-        if groups is None:
+    def select_groups(
+        self, groups: str | None, series_ids: str | None = None
+    ) -> MacroDashboardResponse:
+        if groups is None and series_ids is None:
             return self
-        selected = set(groups.split(","))
+        selected = set(groups.split(",")) if groups is not None else set(self.groups)
+        series = set(series_ids.split(",")) if series_ids is not None else None
         # Share the immutable observations with the validated provider cache; do not
         # copy or serialize unrelated histories for an individual chart request.
         return self.model_copy(update={
-            "groups": {key: value for key, value in self.groups.items() if key in selected},
+            "groups": {
+                key: value if series is None else [row for row in value if row.series_id in series]
+                for key, value in self.groups.items()
+                if key in selected
+            },
             "option_distribution": self.option_distribution if "optionDistribution" in selected else {},
             "option_exposure": self.option_exposure if "optionExposure" in selected else {},
         })
@@ -182,6 +189,50 @@ class DashboardGroupReader:
         return cached[1].stale_copy() if cached else None
 
 
+def _load_actual_inflation_momentum() -> list[MacroDashboardSeries]:
+    result = []
+    for series_id, symbol, label in (
+        ("us_cpi", "CPIAUCSL", "总体 CPI 环比"),
+        ("us_pce", "PCEPI", "总体 PCE 环比"),
+    ):
+        try:
+            source = MacroDashboardSeries.model_validate(
+                read_local_json(f"public/v1/macro/series/{series_id}.json")
+            )
+        except ResearchProviderError:
+            continue
+        if source.source_series_id != symbol or source.frequency != "monthly" or source.unit != "index":
+            continue
+        observations = []
+        previous_month = None
+        previous_value = None
+        for row in sorted(source.observations, key=lambda item: item.date):
+            day = datetime.fromisoformat(row.date).date()
+            month = day.year * 12 + day.month
+            value = None
+            if (
+                previous_month == month - 1
+                and previous_value is not None and previous_value > 0
+                and row.value is not None and row.value > 0
+            ):
+                value = ((row.value / previous_value - 1) * 100).quantize(Decimal("0.0001"))
+            observations.append(MacroDashboardObservation(date=row.date, value=value))
+            previous_month, previous_value = month, row.value
+        latest = next((row for row in reversed(observations) if row.value is not None), None)
+        if latest is not None:
+            result.append(source.model_copy(update={
+                "series_id": f"{series_id}_mom",
+                "label": label,
+                "unit": "percent",
+                "latest_value": latest.value,
+                "observation_date": latest.date,
+                "as_of": latest.date,
+                "methodology_version": "seasonally-adjusted-index-mom-v1",
+                "observations": observations,
+            }))
+    return result
+
+
 class MacroDashboardProvider:
     def __init__(self, *, timeout_seconds: float, user_agent: str) -> None:
         self._timeout_seconds = timeout_seconds
@@ -217,6 +268,8 @@ class MacroDashboardProvider:
             try:
                 # JSON decoding and Decimal validation must not block the API event loop.
                 if groups is not None:
+                    if "actualInflationMomentum" in groups.split(","):
+                        return await asyncio.to_thread(self._load_with_inflation_momentum, groups)
                     return await asyncio.to_thread(self._group_reader.load, groups)
                 return await asyncio.to_thread(self._load)
             except Exception as exc:
@@ -231,3 +284,13 @@ class MacroDashboardProvider:
                 raise ResearchProviderError(
                     f"macro_dashboard_unavailable:{type(exc).__name__}"
                 ) from exc
+
+    def _load_with_inflation_momentum(self, groups: str) -> MacroDashboardResponse:
+        dashboard = self._group_reader.load(groups)
+        series = _load_actual_inflation_momentum()
+        result = dashboard.model_copy(update={
+            "groups": {**dashboard.groups, "actualInflationMomentum": series},
+            "status": "partial" if len(series) < 2 else dashboard.status,
+        })
+        result.apply_freshness()
+        return result

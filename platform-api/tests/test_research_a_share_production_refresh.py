@@ -7,7 +7,21 @@ from types import SimpleNamespace
 import pytest
 
 from app import research_a_share_refresh
+from app.research_a_share_repository import _index_table_snapshot
 from app.research_a_share_refresh import _daily_market_archive_row, _scheduled_refresh_due
+
+
+def test_market_detail_snapshot_uses_only_ordered_real_closes_for_signals() -> None:
+    history = [
+        {"observedAt": f"2026-10-{day:02d}", "close": str(day)}
+        for day in range(12, 0, -1)
+    ]
+    result = _index_table_snapshot({"code": "000300", "history": history})
+    assert result["observationDate"].isoformat() == "2026-10-12"
+    assert result["spark90d"] == [Decimal(day) for day in range(1, 13)]
+    assert result["signals"]["d10"] == "▲"
+    assert result["signals"]["d20"] is None
+    assert "history" not in result
 
 
 def test_daily_archive_keeps_limit_pool_on_matching_all_a_date_only() -> None:
@@ -73,7 +87,11 @@ def test_periodic_worker_retries_after_unexpected_refresh_exception(monkeypatch)
         sleeps += 1
 
     monkeypatch.setattr(research_a_share_refresh, "refresh_a_share_research", refresh)
-    monkeypatch.setattr(research_a_share_refresh.asyncio, "sleep", sleep)
+    async def backfill() -> None:
+        return None
+
+    monkeypatch.setattr(research_a_share_refresh, "refresh_new_market_rows", backfill)
+    monkeypatch.setattr(research_a_share_refresh, "_wait_for_layout_or_interval", sleep)
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(research_a_share_refresh._run_periodic(900))

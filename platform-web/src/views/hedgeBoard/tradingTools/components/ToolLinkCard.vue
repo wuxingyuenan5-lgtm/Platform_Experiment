@@ -23,9 +23,9 @@
     display: flex;
     position: relative;
     flex-direction: column;
-    justify-content: flex-start;
-    min-height: 100px;
-    padding: 16px;
+    justify-content: center;
+    min-height: 0;
+    padding: 8px 10px;
     transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
     border: 1px solid rgb(193 207 220 / 90%);
     border-radius: 12px;
@@ -45,9 +45,8 @@
   .tool-link-card__head {
     display: flex;
     position: relative;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    min-height: 46px;
     gap: 12px;
   }
 
@@ -56,9 +55,9 @@
   }
 
   .tool-link-card__head h4 {
-    margin: 4px 0 0;
+    margin: 2px 0 0;
     color: #18313c;
-    font-size: 15px;
+    font-size: 13px;
     font-weight: 600;
     line-height: 1.35;
     word-break: break-word;

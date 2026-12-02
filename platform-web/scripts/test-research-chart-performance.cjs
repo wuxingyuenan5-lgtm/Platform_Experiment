@@ -137,7 +137,7 @@ test('A-share research charts share calendar-year history and keep all available
     ...modules, '@/hooks/web/useECharts': { useECharts: () => ({}) },
   });
   const vibe = setup('VibeTimeChart.vue', {
-    title: 'Test', dates, series: [{ ...line, values: dates.map(() => 1) }], initialWindow: 2,
+    title: 'Test', dates, series: [{ ...line, values: dates.map(() => 1) }],
   }, 'shownDates, preset, setPreset', modules);
   try {
     assert.equal(finance.range.value, 10);

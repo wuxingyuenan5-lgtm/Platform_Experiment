@@ -9,7 +9,9 @@
         <label
           >结束 <input v-model="end" type="date" :min="start" :max="rows.at(-1)?.date"
         /></label>
-        <button @click="table = !table">{{ table ? '查看图表' : '查看数据' }}</button>
+        <button type="button" :aria-pressed="table" @click="table = !table">{{
+          table ? '查看图表' : '查看数据'
+        }}</button>
       </div>
       <template v-if="latest">
         <p class="factor-equation"
@@ -34,28 +36,38 @@
         role="img"
         aria-label="金价四因子分解"
       ></div>
-      <div v-if="table" class="gold-table"
+      <div v-if="table" class="gold-table" role="region" aria-label="四因子数据" tabindex="0"
         ><table
           ><thead
             ><tr
-              ><th>日期</th><th>黄金 USD/oz</th><th>货币基准</th><th>通胀因子</th><th>利率因子</th
-              ><th>剩余溢价</th><th>M2观察月</th></tr
+              ><th>日期</th><th>黄金（美元/盎司）</th>
+              <th v-if="!contribution">联邦基金利率（%）</th
+              ><th v-if="!contribution">10年名义利率（%）</th>
+              <th v-for="factor in factorColumns" :key="factor.key"
+                >{{ factor.name }}（{{ contribution ? '%' : factor.unit }}）</th
+              >
+              <th v-if="contribution">金价变动（%）</th><th>M2观察月</th></tr
             ></thead
           ><tbody
             ><tr v-for="r in selected" :key="r.date"
               ><td>{{ r.date }}</td
               ><td>{{ n(r.gold, 2) }}</td
-              ><td>{{ n(r.mid, 2) }}</td
-              ><td>{{ n(r.tips, 4) }}</td
-              ><td>{{ n(r.yieldFactor, 4) }}</td
-              ><td>{{ n(r.premium, 4) }}</td
-              ><td>{{ r.monetaryObservation || '—' }}</td></tr
+              ><td v-if="!contribution">{{ n(r.fedFunds, 2) }}</td>
+              <td v-if="!contribution">{{ n(r.nominalYield, 2) }}</td>
+              <td v-for="factor in factorColumns" :key="factor.key">{{
+                n(
+                  contribution ? percentChange(r, factor.key) : r[factor.key],
+                  factor.key === 'mid' || contribution ? 2 : 4,
+                )
+              }}</td>
+              <td v-if="contribution">{{ n(percentChange(r, 'gold'), 2) }}</td>
+              <td>{{ r.monetaryObservation || '—' }}</td></tr
             ></tbody
           ></table
         ></div
       >
       <section v-if="attribution" aria-label="四因子贡献核对">
-        <h3>四因子贡献核对 · 新增</h3>
+        <h3>四因子贡献核对</h3>
         <p class="gold-meta"
           >{{ attribution.first }} — {{ attribution.last }} ·
           {{ attribution.count }}个共同有效观察。端点按所选区间内有效数据计算。</p
@@ -119,7 +131,13 @@
   import GoldReferenceSnapshots from './GoldReferenceSnapshots.vue';
   import { useDashboardRefresh } from '../useDashboardRefresh';
   import { useResearchViewState } from '../composables/researchWorkspace';
-  import { goldFactorOptions, type GoldFactorData } from '../charts/goldFactorOptions';
+  import {
+    factorNames,
+    goldFactorOptions,
+    goldFactorPercentChange,
+    type GoldFactorData,
+    type GoldFactorRow,
+  } from '../charts/goldFactorOptions';
 
   const data = shallowRef<GoldFactorData>();
   const error = ref('');
@@ -131,6 +149,16 @@
   const selected = computed(() =>
     rows.value.filter((r) => r.date >= start.value && r.date <= end.value),
   );
+  const factorColumns = (Object.keys(factorNames) as Array<keyof typeof factorNames>).map(
+    (key) => ({
+      key,
+      name: factorNames[key],
+      unit: key === 'mid' ? '美元/盎司' : '倍',
+    }),
+  );
+  const base = computed(() => selected.value.find((row) => row.available));
+  const percentChange = (row: GoldFactorRow, key: keyof GoldFactorRow) =>
+    goldFactorPercentChange(row, base.value, key);
   const attribution = computed(() => factorAttribution(selected.value));
   const latest = computed(() => [...selected.value].reverse().find((r) => r.available));
   const n = (v: number | undefined | null, digits: number) =>

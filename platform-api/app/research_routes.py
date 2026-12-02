@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal, NoReturn
 
@@ -32,7 +32,10 @@ from app.research_data_schemas import (
     StockSnapshotResponse,
 )
 from app.research_equity_observatory import read_equity_observatory
-from app.research_etf_observation import read_observation as etf_observation
+from app.research_etf_observation import (
+    read_flow_observation as etf_flow_observation,
+    read_observation as etf_observation,
+)
 from app.research_etf_turnover import read_turnover
 from app.research_etf_tracking import catalog as etf_catalog
 from app.research_etf_tracking import detail as etf_detail
@@ -41,6 +44,7 @@ from app.research_mutual_funds import detail as mutual_fund_detail
 from app.research_gold import analyst_page, read_gold
 from app.research_hk_share_refresh import refresh_hk_share_research
 from app.research_macro_narratives import read_macro_narratives
+from app.research_macro_calendar import read_macro_calendar
 from app.research_overseas_refresh import refresh_overseas
 from app.research_overseas_repository import (
     read_dataset_health,
@@ -129,6 +133,27 @@ def _raise_service_error(exc: ResearchServiceError | ResearchWatchlistServiceErr
 
 def _cache_header(response: Response, seconds: int) -> None:
     response.headers["Cache-Control"] = f"private, max-age={seconds}, stale-if-error=3600"
+
+
+@router.get("/us-market")
+def us_market(_: ResearchPrincipal):
+    from app.research_us_market import build_us_market_read_model
+
+    return JSONResponse(build_us_market_read_model(), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/us-earnings")
+def us_earnings(_: ResearchPrincipal):
+    from app.research_us_earnings import read_us_earnings
+
+    return JSONResponse(read_us_earnings(), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/us-price-history/{symbol}")
+def us_price_history(symbol: str, _: ResearchPrincipal):
+    from app.research_a_share_repository import read_us_price_history
+
+    return JSONResponse(read_us_price_history(symbol.upper()), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/equity/ai")
@@ -244,9 +269,11 @@ def equity_observatory(
     _: ResearchPrincipal,
     response: Response,
     theme: str | None = Query(None, max_length=100),
-    view: str | None = Query(None, pattern="^(overview|themes|valuation|crowding|structure|hk)$"),
+    view: str | None = Query(
+        None, pattern="^(overview|themes|valuation|industry-valuation|crowding|structure|hk)$"
+    ),
 ):
-    if market not in {"cn", "us"}:
+    if market not in {"cn", "us"} or (view == "industry-valuation" and market != "cn"):
         raise HTTPException(422, detail="Unsupported equity market")
     response.headers["Cache-Control"] = "no-store"
     # Published JSON already preserves financial Decimal values as text. Avoid
@@ -257,9 +284,13 @@ def equity_observatory(
 
 
 @router.get("/a-share/financing")
-def a_share_financing(_: ResearchPrincipal, response: Response):
+def a_share_financing(
+    _: ResearchPrincipal,
+    response: Response,
+    mode: str | None = Query(None, pattern="^(margin|derivatives)$"),
+):
     response.headers["Cache-Control"] = "no-store"
-    return JSONResponse(content=domestic_financing(), headers=dict(response.headers))
+    return JSONResponse(content=domestic_financing(mode), headers=dict(response.headers))
 
 
 @router.get("/a-share/crowding-research")
@@ -325,9 +356,16 @@ def a_share_broad_etfs(
 
 
 @router.get("/a-share/etf-observation")
-def a_share_etf_observation(_: ResearchPrincipal, response: Response):
+def a_share_etf_observation(
+    _: ResearchPrincipal,
+    response: Response,
+    mode: str | None = Query(None, pattern="^flow$"),
+):
     response.headers["Cache-Control"] = "no-store"
-    return etf_observation()
+    return JSONResponse(
+        content=etf_flow_observation() if mode == "flow" else etf_observation(),
+        headers=dict(response.headers),
+    )
 
 
 @router.get("/a-share/turnover-forecast")
@@ -443,12 +481,30 @@ def a_share_etf_detail(
 @router.get("/a-share/dashboard", response_model=AShareDashboardResponse)
 async def a_share_dashboard(
     response: Response,
-    _: ResearchPrincipal,
+    principal: ResearchPrincipal,
 ) -> AShareDashboardResponse:
     try:
         result = await get_persisted_a_share_dashboard()
     except ResearchServiceError as exc:
         _raise_service_error(exc)
+    rows = result.market_detail.data or []
+    def quote_code(row):
+        return row["code"] if isinstance(row, dict) else row.code
+
+    if any("." in quote_code(row) for row in rows):
+        from app.research_cn_market_layout import resolve_layout_instrument
+        from app.research_market_layout_repository import read_layout
+
+        layout = await asyncio.to_thread(read_layout, principal.user_id, "aShare")
+        requested = {
+            instrument[0]
+            for group in layout["groups"] or []
+            for row in group["rows"]
+            if (instrument := resolve_layout_instrument(row))
+        }
+        result.market_detail.data = [
+            row for row in rows if "." not in quote_code(row) or quote_code(row) in requested
+        ]
     _cache_header(response, 0)
     return result
 
@@ -646,6 +702,27 @@ async def macro_expectations(
     return result
 
 
+@router.get("/macro/calendar", tags=["research"])
+async def macro_calendar(
+    response: Response,
+    _: ResearchPrincipal,
+    start: date | None = Query(None),
+    end: date | None = Query(None),
+) -> dict[str, object]:
+    """Return a bounded, structured economic-calendar window."""
+    today = (datetime.now(UTC) + timedelta(hours=8)).date()
+    try:
+        window_start = start or (end - timedelta(days=6) if end else today)
+        window_end = end or window_start + timedelta(days=6)
+    except OverflowError as exc:
+        raise HTTPException(status_code=422, detail="invalid_calendar_dates") from exc
+    if window_end < window_start or (window_end - window_start).days + 1 > 7:
+        raise HTTPException(status_code=422, detail="macro_calendar_window_too_large")
+    result = await asyncio.to_thread(read_macro_calendar, window_start, window_end)
+    response.headers["Cache-Control"] = "private, no-store"
+    return result
+
+
 @router.get("/market-detail/{market_id}", response_model=MarketDetailResponse)
 async def market_detail(
     market_id: str,
@@ -702,6 +779,7 @@ async def commodity_dashboard_v1(
     response: Response,
     _: ResearchPrincipal,
     groups: str | None = Query(None, max_length=1500, pattern="^[A-Za-z0-9_,]+$"),
+    series_ids: str | None = Query(None, max_length=1500, pattern="^[A-Za-z0-9_,]+$"),
 ) -> MacroDashboardResponse:
     try:
         result = await _commodity_dashboard_provider.get(groups)
@@ -711,7 +789,7 @@ async def commodity_dashboard_v1(
             detail={"code": "commodity_dashboard_unavailable", "message": str(exc)},
         ) from exc
     _cache_header(response, 300)
-    return result.select_groups(groups)
+    return result.select_groups(groups, series_ids)
 
 
 @router.get("/commodity/gold-positioning")
@@ -768,6 +846,7 @@ async def crypto_dashboard_v1(
     response: Response,
     _: ResearchPrincipal,
     groups: str | None = Query(None, max_length=1500, pattern="^[A-Za-z0-9_,]+$"),
+    series_ids: str | None = Query(None, max_length=1500, pattern="^[A-Za-z0-9_,]+$"),
 ) -> MacroDashboardResponse:
     try:
         result = await _crypto_dashboard_provider.get(groups)
@@ -777,7 +856,7 @@ async def crypto_dashboard_v1(
             detail={"code": "crypto_dashboard_unavailable", "message": str(exc)},
         ) from exc
     _cache_header(response, 300)
-    return result.select_groups(groups)
+    return result.select_groups(groups, series_ids)
 
 
 @router.get("/macro/fedwatch", tags=["research"])
@@ -1066,11 +1145,28 @@ def us_options_stress(_: ResearchPrincipal):
     return JSONResponse(read_options_stress(), headers={"Cache-Control": "private, no-store"})
 
 
+@router.get("/us-options-stress/put-call-history")
+def us_options_put_call_history(_: ResearchPrincipal):
+    from app.research_us_options_stress import read_put_call_history
+
+    return JSONResponse(read_put_call_history(), headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/a-share/timing-radar")
 def a_share_timing_radar(_: ResearchPrincipal):
     from app.research_timing_radar import read_timing_radar
 
     return JSONResponse(read_timing_radar(), headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/a-share/style-attribution")
+def a_share_style_attribution(_: ResearchPrincipal):
+    from app.research_equity_sources import read_artifact
+
+    return JSONResponse(
+        read_artifact("cn-style-attribution") or None,
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/macro/cross-asset-screening", tags=["research"])

@@ -2,10 +2,10 @@
   <section class="basis-panel">
     <div class="basis-panel__head">
       <div>
-        <h3>期现价差</h3>
-        <p>合约mid - 现货mid</p>
+        <h3>资费基差</h3>
+        <p>现货 mid − 合约 mid</p>
       </div>
-      <div class="basis-panel__ranges" role="group" aria-label="期现价差时间范围">
+      <div class="basis-panel__ranges" role="group" aria-label="资费基差时间范围">
         <a
           class="basis-panel__template-link"
           href="https://cn.tradingview.com/chart/fLzPjgRY/"
@@ -25,7 +25,7 @@
         </button>
       </div>
     </div>
-    <p v-if="loading" class="basis-panel__status" role="status">正在读取期现价差…</p>
+    <p v-if="loading" class="basis-panel__status" role="status">正在读取资费基差…</p>
     <p v-else-if="error" class="basis-panel__status basis-panel__status--error" role="alert">
       {{ error }}
     </p>
@@ -85,7 +85,7 @@
     } catch {
       rowsBySymbol.value = {};
     }
-    if (!Object.keys(rowsBySymbol.value).length) error.value = '期现价差暂不可用，请稍后刷新。';
+    if (!Object.keys(rowsBySymbol.value).length) error.value = '资费基差暂不可用，请稍后刷新。';
     loading.value = false;
   }
 

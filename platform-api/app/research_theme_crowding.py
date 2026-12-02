@@ -2,9 +2,11 @@
 
 from decimal import Decimal
 
-from app.research_equity_catalog import CATALOG_EFFECTIVE_FROM, CATALOG_VERSION, CN_THEMES
+from app.research_equity_catalog import CN_CATALOG_EFFECTIVE_FROM, CN_CATALOG_VERSION, CN_THEMES
 from app.research_equity_metrics import number
 from app.research_equity_themes import price_map
+
+THEME_HISTORY_LIMIT = 1500
 
 
 def close_amount_points(stocks, date_key, *, closed):
@@ -38,7 +40,9 @@ def build_theme_crowding(histories, amount_points, sessions, end, *, names=None)
             if value is not None and value >= 0:
                 amounts.setdefault(day, {})[code] = value
     first = min([d for points in prices.values() for d in points] + list(amounts), default="")
-    days = sorted(set(d for d in sessions if first <= d <= (end or "")) | set(amounts))[-1500:]
+    days = sorted(set(d for d in sessions if first <= d <= (end or "")) | set(amounts))[
+        -THEME_HISTORY_LIMIT:
+    ]
 
     def basket(name, codes):
         codes = sorted(set(codes))
@@ -89,7 +93,10 @@ def build_theme_crowding(histories, amount_points, sessions, end, *, names=None)
                 concentration = {
                     "date": end,
                     "sharePct": sum(latest_amounts[c] for c in leaders) / total * 100,
-                    "leaders": [{"code": c, "name": (names or {}).get(c), "amountYuan": latest_amounts[c]} for c in leaders],
+                    "leaders": [
+                        {"code": c, "name": (names or {}).get(c), "amountYuan": latest_amounts[c]}
+                        for c in leaders
+                    ],
                 }
         return {
             "name": name,
@@ -100,8 +107,8 @@ def build_theme_crowding(histories, amount_points, sessions, end, *, names=None)
         }
 
     return {
-        "version": CATALOG_VERSION,
-        "effectiveFrom": CATALOG_EFFECTIVE_FROM,
+        "version": CN_CATALOG_VERSION,
+        "effectiveFrom": CN_CATALOG_EFFECTIVE_FROM,
         "date": end,
         "items": [
             {

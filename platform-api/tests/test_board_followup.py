@@ -69,9 +69,12 @@ def test_monitor_subset_cache_preserves_missing_and_revision(monkeypatch):
 
 def test_index_completion_requires_actual_latest_history_date():
     from app.research_a_share_refresh import _stale_index_codes
-    from app.research_provider_a_share import INDEX_DEFINITIONS
-    rows = [{"code": code, "history": [{"observedAt": "2026-11-02"}]} for code, _, _ in INDEX_DEFINITIONS[:8]]
+    from app.research_provider_a_share import MARKET_DETAIL_DEFINITIONS
+    rows = [
+        {"code": code, "history": [{"observedAt": "2026-11-02"}]}
+        for code, _, _ in MARKET_DETAIL_DEFINITIONS
+    ]
     assert _stale_index_codes(rows, "2026-11-02") == []
     rows[0]["history"] = [{"observedAt": "2026-10-30"}]
     assert _stale_index_codes(rows, "2026-11-02") == [rows[0]["code"]]
-    assert len(_stale_index_codes([], "2026-11-02")) == 8
+    assert len(_stale_index_codes([], "2026-11-02")) == len(MARKET_DETAIL_DEFINITIONS)

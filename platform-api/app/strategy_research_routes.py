@@ -8,10 +8,15 @@ from pydantic import BaseModel, Field
 from app.auth import Principal, require_permission
 from app.config import get_settings
 from app.strategy_research_ingest import LATEST, STATUS
-from app.strategy_research_policy import scenario
+from app.strategy_research_policy import cross_spread_scenario, scenario
 from app.strategy_research_projection import (
+    FUNDING_RESEARCH_GROUPS,
+    FUNDING_RESEARCH_SYMBOLS,
+    cross_spread_history,
     funding_basis_status,
+    funding_research_history,
     history_chart,
+    history_window_start,
     price_coverage,
     projection_status,
     read_projection,
@@ -28,9 +33,13 @@ from app.strategy_research_repository import (
     read_rows,
     save_draft,
 )
-from app.strategy_research_responses import ResearchResponse
-from app.strategy_research_schemas import DraftRequest, Experiment, Scenario
-from app.strategy_research_series import distribution, time_ms
+from app.strategy_research_responses import (
+    CrossSpreadHistory,
+    CrossSpreadScenarioResult,
+    ResearchResponse,
+)
+from app.strategy_research_schemas import CrossSpreadScenario, DraftRequest, Experiment, Scenario
+from app.strategy_research_series import FUNDING_BASIS_METHOD, distribution, seconds_series, time_ms
 
 router = APIRouter(
     prefix=get_settings().api_prefix + "/research/strategies", tags=["strategy-research"]
@@ -137,8 +146,9 @@ def access(pair, principal):
         raise HTTPException(403, "Broker quote scope requires existing trade.read permission")
 
 
-def envelope(data, warnings=None, method="observed-spread.v1"):
-    state = capture_metadata()
+def envelope(data, warnings=None, method="observed-spread.v1", *, state=None):
+    if state is None:
+        state = capture_metadata()
     through = state["publishedThrough"]
     stale = through is None or datetime.now(UTC).timestamp() * 1000 - time_ms(through) > 120000
     return ResearchEnvelope(
@@ -197,13 +207,14 @@ def funding_candle_basis_rows(symbol_base: str, lo: int, hi: int, interval_ms: i
     for at, values in sorted(legs.items()):
         if "linear" not in values or "spot" not in values:
             continue
-        basis = values["linear"] - values["spot"]
+        basis = values["spot"] - values["linear"]
         rows.append(
             {
                 "timeMs": str(at),
                 "validDurationMs": interval_ms,
                 "quality": [],
                 "ohlc": {"midSpread": {"close": str(basis)}},
+                "basisDefinition": FUNDING_BASIS_METHOD,
             }
         )
     return rows
@@ -282,7 +293,51 @@ def status(principal: Reader):
     data = capture_status()
     data["consumer"] = dict(STATUS)
     data["projection"] = projection_status()
-    return envelope(data)
+    return envelope(data, state=data)
+
+
+@router.get("/funding/analysis", response_model=ResearchResponse)
+def funding_analysis(
+    principal: Reader,
+    view: Literal["board", "trend", "basis", "borrow", "oi"] = "board",
+    symbol: Annotated[str, Query(max_length=24)] = "BTC",
+    window: Literal["7d", "30d", "90d", "3y", "all"] = "30d",
+    resolution: Literal["5m", "15m", "1h", "4h", "1d"] = "15m",
+):
+    symbol = symbol.strip().upper().removesuffix("USDT")
+    if symbol not in FUNDING_RESEARCH_SYMBOLS:
+        raise HTTPException(422, "Unsupported funding research symbol")
+    if view == "board":
+        rates = {row["payload"]["symbol"]: row for row in read_projection("funding_latest")}
+        return envelope(
+            {
+                "groups": [
+                    {
+                        "id": key,
+                        "label": label,
+                        "symbols": [
+                            {
+                                "symbol": name,
+                                "rate": rate["payload"].get("fundingRate"),
+                                "observedAt": rate.get("receivedAt"),
+                                "nextFundingTime": rate["payload"].get("nextFundingTime"),
+                                "markPrice": rate["payload"].get("markPrice"),
+                                "fundingIntervalHours": rate["payload"].get("fundingIntervalHour"),
+                            }
+                            for name in names
+                            for rate in [rates.get(name + "USDT", {"payload": {}})]
+                        ],
+                    }
+                    for key, label, names in FUNDING_RESEARCH_GROUPS
+                ],
+            }
+        )
+    hi = int(datetime.now(UTC).timestamp() * 1000)
+    lo = history_window_start(window, hi)
+    data = funding_research_history(symbol, view, resolution, lo, hi)
+    if view == "borrow":
+        data["borrow"] = borrow_observations(data.pop("borrowRows"), data["bucketMs"])
+    return envelope(data, method="bybit-funding-analysis.v1")
 
 
 @router.get("/funding/board", response_model=ResearchResponse)
@@ -415,6 +470,22 @@ def funding_board(
             "aggregation": "single_venue_no_OI_weighting",
         }
     )
+
+
+@router.get("/cross-spread/history", response_model=CrossSpreadHistory)
+def cross_spread_trend(
+    principal: Reader,
+    window: Literal["7d", "30d", "90d", "3y", "all"] = "30d",
+    resolution: Literal["5m", "15m", "1h", "4h", "1d"] = "15m",
+):
+    access("cross-gold", principal)
+    return cross_spread_history(window, int(datetime.now(UTC).timestamp() * 1000), resolution)
+
+
+@router.post("/cross-spread/scenario", response_model=CrossSpreadScenarioResult)
+def calculate_cross_spread_scenario(request: CrossSpreadScenario, principal: Reader):
+    access("cross-gold", principal)
+    return cross_spread_scenario(request)
 
 
 @router.get("/pairs/{pair}/history", response_model=ResearchResponse)
@@ -591,7 +662,7 @@ def series(
                 "basisSource": "backend_series_projection",
                 "emptyReason": None
                 if any(series_by_symbol.values())
-                else "所选窗口暂无有效期现价差观测。",
+                else "所选窗口暂无有效资费基差观测。",
                 "qualityProfileId": "research-quality.v2",
             }
         )
@@ -619,7 +690,10 @@ def series(
         {
             "resolution": resolution,
             "symbol": symbol_base,
-            "chartSeries": spread_chart(data),
+            "chartSeries": spread_chart(
+                seconds_series(data, valid_only=view == "valid") if resolution == "event" else data,
+                pair,
+            ),
             "view": view,
             "rows": data,
             "distribution": stats,

@@ -7,7 +7,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -516,9 +516,16 @@ class ResearchCapture:
             delay = 300
             try:
                 client = self.gateway.bybit._connections.client(account)
-                from app.research_rate_history import capture_funding_history
+                from app.research_price_history import FUNDING_RESEARCH_SYMBOLS
+                from app.research_rate_history import (
+                    capture_borrow_history,
+                    capture_daily_open_interest,
+                    capture_funding_history,
+                )
 
-                for symbol in ("XAUTUSDT", "BTCUSDT"):
+                for symbol in FUNDING_RESEARCH_SYMBOLS:
+                    if self.stop_event.is_set():
+                        return
                     capture_funding_history(
                         client, self.spool, symbol, self.settings.research_funding_history_days
                     )
@@ -550,6 +557,18 @@ class ResearchCapture:
                     "status": "received",
                     "lastReceivedAt": datetime.now(UTC).isoformat(),
                 }
+                try:
+                    capture_borrow_history(client, self.spool)
+                    self.source_health["bybit:borrow_history"] = {
+                        "status": "received",
+                        "lastReceivedAt": datetime.now(UTC).isoformat(),
+                    }
+                except Exception as exc:
+                    self._quality("bybit:borrow_history", "public", type(exc).__name__)
+                try:
+                    capture_daily_open_interest(client, self.spool, FUNDING_RESEARCH_SYMBOLS)
+                except Exception as exc:
+                    self._quality("bybit:open_interest", "public", type(exc).__name__)
                 retry_delay = 2
             except Exception as exc:
                 self._quality("bybit:rates", "public", type(exc).__name__)
@@ -561,6 +580,8 @@ class ResearchCapture:
         from app.research_price_history import (
             DAILY_HISTORY_DAYS,
             DAILY_SPOT_STREAMS,
+            FUNDING_PAIRED_SYMBOLS,
+            FUNDING_RESEARCH_SYMBOLS,
             STREAMS,
             capture_prices,
         )
@@ -572,11 +593,18 @@ class ResearchCapture:
             streams += [
                 (c, s, p, "1", self.settings.research_price_history_days) for c, s, p in STREAMS
             ]
+            streams += [("linear", symbol, "trade", "5", 2) for symbol in FUNDING_RESEARCH_SYMBOLS]
+            streams += [
+                (category, symbol, price, "5", 2)
+                for symbol in FUNDING_PAIRED_SYMBOLS
+                for category, price in (("spot", "trade"), ("linear", "index"))
+            ]
             for category, symbol, price_type, interval, days in streams:
                 if self.stop_event.is_set():
                     return
-                key = f"history:{category}:{symbol}:{price_type}" + (
-                    ":1d" if interval == "D" else ""
+                key = (
+                    f"history:{category}:{symbol}:{price_type}"
+                    + ({"D": ":1d", "5": ":5m", "1": ""}[interval])
                 )
                 try:
                     client = self.gateway.bybit._connections.client(
@@ -706,7 +734,14 @@ class ResearchCapture:
                     {
                         "spot": project_scan_fields(spot, {"symbol", "status"}),
                         "linearTickers": project_scan_fields(
-                            tickers, {"symbol", "fundingRate", "markPrice", "nextFundingTime"}
+                            tickers,
+                            {
+                                "symbol",
+                                "fundingRate",
+                                "markPrice",
+                                "nextFundingTime",
+                                "fundingIntervalHour",
+                            },
                         ),
                     },
                     source_layer="rest_funding_field_projection_60s",
@@ -725,7 +760,7 @@ class ResearchCapture:
         return self.spool.status() | {
             "error": self.error or self.spool.error,
             "sources": dict(self.source_health),
-            "borrowHistory": "not_connected_requires_account_permission",
+            "borrowHistory": self.source_health.get("bybit:borrow_history", {}).get("status"),
             "quoteSamplingIntervalMs": 60000,
             "researchDepth": 1,
             "clockCalibration": {
@@ -791,7 +826,11 @@ def create_research_market_router(capture):
             ) from exc
 
     @router.get("/v1/market-data/xauusd-intraday")
-    def xauusd_intraday(count: int = Query(default=35000, ge=1, le=35000)):
+    def xauusd_intraday(
+        count: int = Query(default=35000, ge=1, le=35000),
+        timeframe: Literal["M5", "M30"] = "M30",
+        position: int = Query(default=1, ge=1, le=1_000_000),
+    ):
         account = capture.settings.mt5_primary_account_id
         if (
             capture.settings.live_write_enabled
@@ -800,9 +839,15 @@ def create_research_market_router(capture):
         ):
             raise HTTPException(503, "fixed MT5 research source unavailable or busy")
         try:
-            return capture.gateway.get_research_intraday_rates(account_id=account, count=count)
+            if timeframe == "M30" and position == 1:
+                return capture.gateway.get_research_intraday_rates(account_id=account, count=count)
+            return capture.gateway.get_research_intraday_rates(
+                account_id=account, count=count, timeframe=timeframe, position=position,
+            )
         except Exception as exc:
-            raise HTTPException(503, f"MT5 intraday history unavailable: {type(exc).__name__}") from exc
+            raise HTTPException(
+                503, f"MT5 intraday history unavailable: {type(exc).__name__}"
+            ) from exc
 
     @router.get("/v1/market-data/status")
     def status():

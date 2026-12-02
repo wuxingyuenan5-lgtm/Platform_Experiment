@@ -143,6 +143,36 @@ def test_overview_matches_broad_chart_categories_while_intraday_keeps_25_funds(o
     assert broad["futures"] == fixed["futures"] and broad["baseline"] == fixed["baseline"]
 
 
+def test_flow_observation_projection_preserves_chart_inputs_without_live_payload(monkeypatch):
+    full = {
+        "reference": {
+            "broadData": {"dates": ["2026-11-03"], "cats": ["A"], "series": {"A": ["1"]}},
+            "indexPrices": {"hs300": {"rows": [{"date": "2026-11-03", "close": "4000"}]}},
+            "nativeCoverage": {"broad": {}},
+            "broadInnovationRatio": {"rows": [{"date": "2026-11-03"}]},
+            "dailyData": {"dates": ["2026-11-03"]},
+        },
+        "summary": {"flow1Yi": "1", "futures": {}},
+        "intradaySummary": {"flow1Yi": "2"},
+        "live": {"klines": {"sh000300": [{"close": "1"}]}},
+        "sources": {"reference": {"status": "ready"}, "live": {"status": "ready"}},
+    }
+    monkeypatch.setattr(etf, "read_observation", lambda: full)
+    result = etf.read_flow_observation()
+    assert result["reference"]["broadData"] == {
+        key: full["reference"]["broadData"][key]
+        for key in ("dates", "cats", "series")
+    }
+    assert result["reference"]["indexPrices"] == full["reference"]["indexPrices"]
+    assert result["reference"]["nativeCoverage"] == full["reference"]["nativeCoverage"]
+    assert result["reference"]["broadInnovationRatio"]["rows"] == [
+        full["reference"]["broadInnovationRatio"]["rows"][-1]
+    ]
+    assert result["summary"] == full["summary"]
+    assert result["live"] == {} and "intradaySummary" not in result
+    assert result["sources"] == {"reference": full["sources"]["reference"]}
+
+
 def test_broad_summary_keeps_observed_members_but_never_fills_an_unknown_day(overview_inputs):
     daily, _, _ = overview_inputs
     dates = daily["dailyData"]["dates"]

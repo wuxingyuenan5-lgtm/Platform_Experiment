@@ -21,7 +21,7 @@
 - 消费者通胀预期：NY Fed `frbny-sce-data.xlsx` 的 1/3/5 年中位数，不与 Cleveland Fed 模型预期互换。
 - 信贷标准：FRED `DRTSCILM`、`DRTSCIS`。
 - Fed 结构：WALCL 总资产周三值、WDTGAL/WRESBAL/WCURCIR 周均值分别绘制；不把不同日期口径作会计分项求和。
-- 美国国债总发行额：Fiscal Data 拍卖 `total_accepted` 按 `issue_date` 月份汇总，含滚动续发；当月不完整。
+- 美国国债拍卖总发行额：Fiscal Data 按发行月份汇总实际中标面额，含滚动续发和SOMA获配。2025年及以前使用旧接口 `total_accepted`，2026年起使用新版 `grand_total_par_awarded`。当月为月内累计。
 - 美元净流动性、VIX、NFCI 改用已有/新增本地序列；来源、观察日期和质量随 API 返回。
 - DSPX/COR1M：Cboe 官方 `daily_prices/{symbol}_History.csv`，分别使用 DSPX 列和 CLOSE 列；原始 CSV、规范序列及 DuckDB 镜像由 platform-data 保存。既有四次调度先刷新来源、后生成宏观明细；美股 API 从同一规范序列写入 SQLite 快照。2026-10-10 实取最新 2026-10-09，两者分别为 36.02、6.93；上线前回溯值不冒充当时实时发布值。
 - A 股 CN10Y 复用宏观中国国债 10 年序列及来源日期，不在页面另行抓取。

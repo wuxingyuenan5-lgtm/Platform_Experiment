@@ -9,30 +9,93 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.config import get_settings
-from app.database_connection import connection
+from app.database_connection import read_only_connection
+from app.disaster_recovery import integrity_result, online_backup, sha256_file
+from app.schema_migrations import PLATFORM_MIGRATIONS, validate_migrations
 from app.strategy_research_repository import assert_sqlite_safe, backup, verify_backup
+from app.user_product_migrations import USER_PRODUCT_MIGRATIONS
 
 parser = argparse.ArgumentParser()
-parser.add_argument("action", choices=["check", "backup", "verify-backup"])
+parser.add_argument("action", choices=["check", "backup", "verify-backup", "backup-business"])
 parser.add_argument("--destination", type=Path)
 args = parser.parse_args()
 
+
+def migration_preflight(db: sqlite3.Connection) -> dict:
+    """Report only migrations the current database initializer can apply."""
+    migrations = tuple(
+        sorted((*PLATFORM_MIGRATIONS, *USER_PRODUCT_MIGRATIONS), key=lambda item: item.version)
+    )
+    validate_migrations(migrations)
+    table = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+    ).fetchone()
+    if table is None:
+        raise RuntimeError("schema_migrations ledger is missing; refusing startup migration")
+    applied = {
+        int(row["version"]): (row["name"], row["checksum"])
+        for row in db.execute("SELECT version,name,checksum FROM schema_migrations")
+    }
+    latest = migrations[-1].version
+    if max(applied, default=0) > latest:
+        raise RuntimeError("Database migration ledger is ahead of code")
+    pending = []
+    for migration in migrations:
+        record = applied.get(migration.version)
+        if record is None:
+            pending.append(migration.version)
+        elif record != (migration.name, migration.checksum):
+            raise RuntimeError(f"Schema migration {migration.version} changed after it was applied")
+    return {
+        "migration": max(applied, default=0),
+        "latest": latest,
+        "pending": pending,
+        "migrationPending": bool(pending),
+    }
+
+
+def backup_business(destination: Path) -> dict:
+    settings = get_settings()
+    business = Path(settings.database_path).resolve()
+    research = (
+        Path(settings.strategy_research_database_path).resolve()
+        if settings.strategy_research_database_path
+        else business
+    )
+    if business == research:
+        return {"status": "not_required", "sameAsResearch": True}
+    if not business.exists():
+        raise RuntimeError(f"Business database is unavailable: {business}")
+    destination.mkdir(parents=True, exist_ok=False)
+    target = destination / "business-platform.db"
+    online_backup(business, target)
+    integrity = integrity_result(target)
+    if integrity != "ok":
+        raise RuntimeError(f"Business backup integrity failed: {integrity}")
+    checksum = sha256_file(target)
+    target.with_suffix(".db.sha256").write_text(f"{checksum}  {target.name}\n", encoding="ascii")
+    return {"status": "verified", "integrity": integrity, "path": str(target), "sha256": checksum}
+
+
 if args.action == "check":
     settings = get_settings()
-    with connection() as db:
+    database = Path(settings.database_path).resolve()
+    if not database.is_file():
+        raise RuntimeError(f"Business database is unavailable: {database}")
+    with read_only_connection() as db:
         assert_sqlite_safe(db)
-        migration = db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0]
+        migrations = migration_preflight(db)
         print(
             json.dumps(
                 {
                     "sqliteVersion": sqlite3.sqlite_version,
-                    "migration": migration,
                     "journalMode": db.execute("PRAGMA journal_mode").fetchone()[0],
                     "synchronous": db.execute("PRAGMA synchronous").fetchone()[0],
                     "liveWrite": settings.live_trading_enabled,
                     "researchEnabled": settings.strategy_research_enabled,
-                    "database": str(Path(settings.database_path).resolve()),
+                    "database": str(database),
                     "archive": str(Path(settings.strategy_research_path).resolve()),
+                    **migrations,
                 }
             )
         )
@@ -42,7 +105,11 @@ elif args.action == "backup":
     if args.destination is None:
         parser.error("--destination is required")
     print(json.dumps(backup(args.destination.resolve())))
-else:
+elif args.action == "verify-backup":
     if args.destination is None:
         parser.error("--destination is required")
     print(json.dumps(verify_backup(args.destination)))
+else:
+    if args.destination is None:
+        parser.error("--destination is required")
+    print(json.dumps(backup_business(args.destination.resolve())))

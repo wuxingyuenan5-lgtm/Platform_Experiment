@@ -9,6 +9,7 @@
       :view="view"
       :config="config"
       :market-tabs="tabs"
+      :quotes-by-symbol="view === 'details' ? quotesBySymbol : undefined"
       detail-section-id="a-share-market-detail"
     >
       <template v-if="$slots.breadth" #breadth><slot name="breadth"></slot></template>
@@ -33,6 +34,7 @@
     marketTerminalConfigs,
     type TerminalMarketId,
     type MarketTerminalPageConfig,
+    type TerminalTableRow,
   } from '../../nativeData/marketTerminal';
 
   const props = defineProps<{
@@ -46,9 +48,50 @@
   ];
   const pct = (value: unknown) =>
     value == null ? '—' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`;
+  const snapshots = computed(() => props.dashboard?.marketDetail.data || []);
+  const quotesBySymbol = computed(() => {
+    const quotes = Object.fromEntries(
+      snapshots.value.map((quote) => [
+        quote.code,
+        {
+          spark: (quote.spark90d?.length ? quote.spark90d : quote.spark).map(Number),
+          price: quote.close == null ? '—' : String(quote.close),
+          d1: pct(quote.return1dPct),
+          ytd: pct(quote.returnYtdPct),
+          qtd: pct(quote.returnQtdPct),
+          w1: pct(quote.return1wPct),
+          m1: pct(quote.return1mPct),
+          y1: pct(quote.return1yPct),
+          high: pct(quote.distance52wHighPct),
+          d10: quote.signals?.d10 ?? '—',
+          d20: quote.signals?.d20 ?? '—',
+          d50: quote.signals?.d50 ?? '—',
+          d200: quote.signals?.d200 ?? '—',
+          x2050: quote.signals?.x2050 ?? '—',
+          x50200: quote.signals?.x50200 ?? '—',
+          observationDate: quote.observationDate ?? undefined,
+        } satisfies Partial<TerminalTableRow>,
+      ]),
+    );
+    const exchanges: Record<string, string> = { SH: 'SSE', SZ: 'SZSE', BJ: 'BSE', CSI: 'CSI' };
+    for (const quote of snapshots.value) {
+      const qualified = /^(\d{6})\.(SH|SZ|BJ|CSI)$/.exec(quote.code);
+      const source = /^(sh|sz|bj|csi)?(\d{6})$/i.exec(quote.sourceSymbol);
+      if (!source) continue;
+      const code = source[2];
+      const exchange = (source[1] || 'csi').toUpperCase();
+      const row = quotes[quote.code];
+      quotes[`${exchanges[exchange]}:${code}`] = row;
+      quotes[`${exchanges[exchange]}${code}`] = row;
+      quotes[`${exchange}:${code}`] = row;
+      quotes[`${exchange}${code}`] = row;
+      quotes[`${code}.${exchange}`] = row;
+      if (qualified) quotes[code] ??= row;
+    }
+    return quotes;
+  });
   const config = computed<MarketTerminalPageConfig>(() => {
-    const snapshots = props.dashboard?.marketDetail.data || [];
-    const benchmark = snapshots.find((row) => row.code === '000300');
+    const benchmark = snapshots.value.find((row) => row.code === '000300');
     return {
       ...base,
       updatedAt: props.dashboard?.generatedAt || '',
@@ -65,18 +108,19 @@
       detailGroups: base.detailGroups.map((group) => ({
         ...group,
         rows: group.rows.map((row) => {
-          const quote = snapshots.find((item) => item.code === row.symbol);
+          const quote = quotesBySymbol.value[row.symbol];
+          if (quote) return { ...row, ...quote };
           return {
             ...row,
-            spark: quote?.spark.map(Number) || [],
-            price: quote?.close == null ? '—' : String(quote.close),
-            d1: pct(quote?.return1dPct),
-            ytd: pct(quote?.returnYtdPct),
-            qtd: pct(quote?.returnQtdPct),
-            w1: pct(quote?.return1wPct),
-            m1: pct(quote?.return1mPct),
-            y1: pct(quote?.return1yPct),
-            high: pct(quote?.distance52wHighPct),
+            spark: [],
+            price: '—',
+            d1: '—',
+            ytd: '—',
+            qtd: '—',
+            w1: '—',
+            m1: '—',
+            y1: '—',
+            high: '—',
             d10: '—',
             d20: '—',
             d50: '—',

@@ -1,6 +1,6 @@
 export const FUNDING_PENDING_DRAFT_STORAGE_KEY = 'vg.platform.funding.pendingDraft';
 
-export type FundingExecutionPolicy = 'market' | 'fok' | 'post_only_chase';
+export type FundingExecutionPolicy = 'market' | 'post_only_chase';
 
 export type FundingDraftState =
   | 'accepted'
@@ -20,7 +20,7 @@ export interface FundingPendingDraft {
   spotSymbol: string;
   quantity: string;
   expectedPerpetualQuantity?: string;
-  executionPolicy?: FundingExecutionPolicy;
+  executionPolicy?: FundingExecutionPolicy | 'fok';
   perpetualLimitPrice?: string;
   targetOpenInstructionId?: string;
   state: FundingDraftState;

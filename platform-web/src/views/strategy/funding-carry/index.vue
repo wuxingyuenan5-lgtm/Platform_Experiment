@@ -1,6 +1,6 @@
 <template>
   <div class="funding-page" data-testid="funding-original-structure">
-    <StrategyResearchWorkspace v-if="localSection === 'analysis'" pair-id="funding-btc" />
+    <FundingResearchAnalysis v-if="localSection === 'analysis'" />
 
     <template v-else>
       <ResearchDraftImport
@@ -10,6 +10,12 @@
       />
       <FundingOrderPanel
         :context="context"
+        :market-quotes="marketQuotes"
+        :market-synced="marketSynced"
+        :market-error="marketError"
+        :context-error="contextError"
+        :selected-perpetual-symbol="selectedPerpetualSymbol"
+        :symbol-options="symbolOptions"
         :position-groups="positionGroups"
         :pending-draft="pendingDraft"
         :workspace-state="workspaceState"
@@ -19,7 +25,6 @@
         :quantity-input="quantityInput"
         :close-quantity-input="closeQuantityInput"
         :execution-policy="executionPolicy"
-        :perpetual-limit-price-input="perpetualLimitPriceInput"
         :can-close="canClose"
         :notional-input="notionalInput"
         :selected-close-instruction-id="selectedCloseInstructionId"
@@ -28,9 +33,9 @@
         @update:notional-input="notionalInput = $event"
         @update:quantity-input="quantityInput = $event"
         @update:close-quantity-input="closeQuantityInput = $event"
-        @update:execution-policy="executionPolicy = $event as FundingExecutionPolicy"
-        @update:perpetual-limit-price-input="perpetualLimitPriceInput = $event"
+        @update:execution-policy="executionPolicy = $event"
         @refresh="refreshAll"
+        @refresh-market="refreshMarket"
         @submit-open="submit('open')"
         @submit-close="submit('close')"
         @select-symbol="handleExecutionSymbolUpdate"
@@ -45,10 +50,9 @@
   import { computed, ref, watch } from 'vue';
   import ResearchDraftImport from '../shared/ResearchDraftImport.vue';
   import type { components } from '@/api/platform/generated/strategy';
-  import StrategyResearchWorkspace from '../shared/StrategyResearchWorkspace.vue';
+  import FundingResearchAnalysis from './FundingResearchAnalysis.vue';
   import FundingOrderPanel from './components/FundingOrderPanel.vue';
   import { useFundingWorkspace } from './composables/useFundingWorkspace';
-  import type { FundingExecutionPolicy } from './composables/fundingExecutionRecovery';
   import type { FundingExchange, FundingSymbol } from './types';
 
   const props = withDefaults(
@@ -71,6 +75,12 @@
     submitting,
     error,
     context,
+    marketQuotes,
+    marketSynced,
+    marketError,
+    contextError,
+    selectedPerpetualSymbol,
+    symbolOptions,
     positionGroups,
     pendingDraft,
     activeInstruction,
@@ -79,12 +89,12 @@
     quantityInput,
     closeQuantityInput,
     executionPolicy,
-    perpetualLimitPriceInput,
     selectedCloseInstructionId,
     selectedCloseGroup,
     canSubmit,
     canClose,
     refreshAll,
+    refreshMarket,
     submit,
     selectSymbol,
     selectCloseInstruction,

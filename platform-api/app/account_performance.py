@@ -169,14 +169,15 @@ def _classified_intervals(db, account_id, points, scope, value_key):
     valuation and non-positive-capital rule live here so the drawdown series and
     the daily P&L series can never drift apart.
     """
+    first_observed = stamp(points[0].as_of)
+    last_observed = stamp(points[-1].as_of)
     raw_windows = [
         (stamp(r[0]), stamp(r[1]))
         for r in db.execute(
             "SELECT start_at,end_at FROM account_capital_coverage WHERE account_id=? "
             "AND asset_scope=? AND julianday(end_at)>=julianday(?) "
             "AND julianday(start_at)<=julianday(?) ORDER BY start_at",
-            (account_id, scope, stamp(points[0].as_of).isoformat(),
-             stamp(points[-1].as_of).isoformat()),
+            (account_id, scope, first_observed.isoformat(), last_observed.isoformat()),
         )
     ]
     # Coverage is a union of windows. Merge it once so each interval can advance
@@ -190,13 +191,17 @@ def _classified_intervals(db, account_id, points, scope, value_key):
     events = db.execute(
         "SELECT occurred_at,currency,amount FROM account_capital_movements WHERE "
         "account_id=? AND asset_scope=? AND (amount IS NULL OR amount!='0') AND "
+        "occurred_at>=? AND occurred_at<? AND "
         "julianday(occurred_at)>=julianday(?) AND julianday(occurred_at)<=julianday(?) "
         "ORDER BY julianday(occurred_at)",
         (
             account_id,
             scope,
-            stamp(points[0].as_of).isoformat(),
-            stamp(points[-1].as_of).isoformat(),
+            # Bound the timestamp index while allowing stored ISO offsets.
+            (first_observed.date() - timedelta(days=1)).isoformat(),
+            (last_observed.date() + timedelta(days=2)).isoformat(),
+            first_observed.isoformat(),
+            last_observed.isoformat(),
         ),
     ).fetchall()
     events = [(stamp(row[0]), row[1], row[2]) for row in events]

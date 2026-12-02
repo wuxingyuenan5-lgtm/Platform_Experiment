@@ -10,6 +10,64 @@ from decimal import Decimal, InvalidOperation, localcontext
 from functools import wraps
 
 METHOD = "observed-spread.v1"
+FUNDING_PAIR = "funding-btc"
+FUNDING_BASIS_METHOD = "funding-spot-minus-perpetual.v1"
+
+
+def funding_basis_view(row, *, aggregate=None):
+    """Normalize a legacy funding fact without modifying its sealed source."""
+    if row.get("basisDefinition") == FUNDING_BASIS_METHOD:
+        return row
+    source = row.get(aggregate, {}) if aggregate else row
+    converted = {}
+    for dest, original in (
+        ("midSpread", "midSpread"),
+        ("buySpread", "sellSpread"),
+        ("sellSpread", "buySpread"),
+    ):
+        if original not in source:
+            continue
+        value = source[original]
+        converted[dest] = (
+            {
+                {"high": "low", "low": "high"}.get(field, field): negate_decimal_text(price)
+                for field, price in value.items()
+            }
+            if aggregate
+            else negate_decimal_text(value)
+        )
+    result = dict(row, basisDefinition=FUNDING_BASIS_METHOD)
+    if aggregate:
+        result[aggregate] = converted
+    else:
+        for key in ("midSpread", "buySpread", "sellSpread"):
+            result.pop(key, None)
+        result.update(converted)
+    return result
+
+
+def normalize_funding_archive_row(row):
+    if row.get("pairId") != FUNDING_PAIR:
+        return row
+    if row["kind"] == "spread":
+        return funding_basis_view(row)
+    if row["kind"] == "spread_minute":
+        return funding_basis_view(row, aggregate="values")
+    return row
+
+
+def buys_pair_value(pair, direction):
+    # Direction tokens retain their original leg meaning: buy_spread buys the perpetual.
+    return (direction == "buy_spread") != (pair == FUNDING_PAIR)
+
+
+def negate_decimal_text(value):
+    if value is None:
+        return None
+    number = Decimal(value)
+    return str(number.copy_abs() if number.is_zero() else number.copy_negate())
+
+
 QUALITY = "research-quality.v2"
 
 
@@ -223,6 +281,44 @@ class Deriver:
                     }
                 )
             return out
+        if kind == "funding_open_interest":
+            for item in p["rows"]:
+                try:
+                    stamp, size = int(item["timestamp"]), decimal(item["openInterest"])
+                except (KeyError, TypeError, ValueError, InvalidOperation):
+                    continue
+                if stamp <= 0 or size < 0:
+                    continue
+                out.append(
+                    {
+                        "kind": kind,
+                        "symbol": p["symbol"],
+                        "timestamp": stamp,
+                        "openInterest": str(size),
+                        "receivedAt": event["runtimeReceivedAt"],
+                        "eventId": event["eventId"] + ":" + str(stamp),
+                        "quoteScope": "public",
+                    }
+                )
+            return out
+        if kind == "borrow_history":
+            return [
+                {
+                    "kind": "borrow_profile",
+                    "eventId": event["eventId"] + ":" + str(item["timestamp"]),
+                    "stream": stream,
+                    "receivedAt": event["runtimeReceivedAt"],
+                    "observedAt": datetime.fromtimestamp(
+                        int(item["timestamp"]) / 1000, UTC
+                    ).isoformat(),
+                    "quoteScope": "public",
+                    "payload": {
+                        "result": {"vipCoinList": [{"vipLevel": item["vipLevel"], "list": [item]}]}
+                    },
+                    "historyCoverage": "bybit_native_hourly",
+                }
+                for item in p["rows"]
+            ]
         if kind == "borrow_rates":
             return [
                 {
@@ -241,13 +337,16 @@ class Deriver:
             ]
         if kind in {"quote_minute", "spread_minute"}:
             return [
-                dict(
-                    p,
-                    receivedAt=event["runtimeReceivedAt"],
-                    quoteScope=event["quoteScope"],
-                    pairId=p["entity"] if kind == "spread_minute" else "",
-                    eventId=event["eventId"],
-                    ingestionMode=event["ingestionMode"],
+                normalize_funding_archive_row(
+                    dict(
+                        p,
+                        kind=kind,
+                        receivedAt=event["runtimeReceivedAt"],
+                        quoteScope=event["quoteScope"],
+                        pairId=p["entity"] if kind == "spread_minute" else "",
+                        eventId=event["eventId"],
+                        ingestionMode=event["ingestionMode"],
+                    )
                 )
             ]
         if kind == "quote_sample":
@@ -379,7 +478,7 @@ class Deriver:
                         "clockBasis": "observed",
                     }
                 )
-        return result
+        return [normalize_funding_archive_row(row) for row in result]
 
     def _invalid(self, event, key, flags):
         self.state["quotes"].pop(key, None)
@@ -497,7 +596,7 @@ class Deriver:
                     **values,
                 }
             )
-        return out
+        return [normalize_funding_archive_row(row) for row in out]
 
 
 def seconds_series(events, *, valid_only=True, max_age_ms=2000):
@@ -528,6 +627,8 @@ def seconds_series(events, *, valid_only=True, max_age_ms=2000):
                     },
                     "sampling": "minute_observed_point_not_OHLC",
                 }
+                if row.get("pairId") == FUNDING_PAIR:
+                    buckets[bucket // 1000]["basisDefinition"] = FUNDING_BASIS_METHOD
             continue
         # Last event is a point, not evidence of future coverage.
         end = start
@@ -551,6 +652,8 @@ def seconds_series(events, *, valid_only=True, max_age_ms=2000):
                     "ohlc": {},
                 },
             )
+            if row.get("pairId") == FUNDING_PAIR:
+                b["basisDefinition"] = FUNDING_BASIS_METHOD
             if start == time_ms(row["receivedAt"]):
                 b["updates"] += 1
             b["quality"] = sorted(set(b["quality"] + row["quality"]))

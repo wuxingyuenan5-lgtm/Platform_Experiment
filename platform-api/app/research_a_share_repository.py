@@ -15,6 +15,7 @@ from app.research_data_schemas import (
     AShareIndexHistoryPoint,
     ResearchModuleResult,
 )
+from app.research_provider_market_detail import moving_average_signals
 
 # Initial platform-owned theme baskets migrated from the approved historical
 # stock-pool definition.  They are research configuration, not market facts.
@@ -764,6 +765,26 @@ def archive_csi300_history(points: list[AShareIndexHistoryPoint], source_name: s
     return inserted
 
 
+def _index_table_snapshot(item: dict[str, Any]) -> dict[str, Any]:
+    snapshot = {key: value for key, value in item.items() if key != "history"}
+    by_date: dict[date, Decimal] = {}
+    for point in item.get("history") or []:
+        try:
+            history = AShareIndexHistoryPoint.model_validate(point)
+        except ValueError:
+            continue
+        by_date[history.observed_at] = history.close
+    if by_date:
+        dates = sorted(by_date)
+        closes = [by_date[day] for day in dates]
+        snapshot.update(
+            observationDate=dates[-1],
+            spark90d=closes[-90:],
+            signals=moving_average_signals(closes),
+        )
+    return snapshot
+
+
 def read_dashboard() -> AShareDashboardResponse | None:
     with connection() as db:
         rows = db.execute(
@@ -786,9 +807,7 @@ def read_dashboard() -> AShareDashboardResponse | None:
         # first-screen payload needlessly large.
         if name == "market_detail" and isinstance(payload, list):
             payload = [
-                {key: value for key, value in item.items() if key != "history"}
-                if isinstance(item, dict)
-                else item
+                _index_table_snapshot(item) if isinstance(item, dict) else item
                 for item in payload
             ]
         values[name] = {
@@ -1229,6 +1248,21 @@ def read_dataset(dataset: str) -> Any:
             (dataset,),
         ).fetchone()
     return json.loads(row["payload_json"]) if row and row["payload_json"] else None
+
+
+def read_us_price_history(symbol: str) -> list[dict[str, str]]:
+    from app.database_connection import read_only_connection
+
+    with read_only_connection() as db:
+        row = db.execute(
+            """SELECT json_extract(item.value, '$.history')
+               FROM research_a_share_dataset_snapshots AS snapshot,
+                    json_each(snapshot.payload_json, '$.rows') AS item
+               WHERE snapshot.dataset = ? AND json_extract(item.value, '$.symbol') = ?
+               LIMIT 1""",
+            ("market_detail_us", symbol),
+        ).fetchone()
+    return json.loads(row[0]) if row and row[0] else []
 
 
 def read_dataset_metadata(dataset: str) -> dict[str, Any] | None:

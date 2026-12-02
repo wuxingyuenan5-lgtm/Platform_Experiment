@@ -16,13 +16,13 @@
       >
       <p v-if="note" class="note">{{ note }}</p>
       <div
-        v-show="rows.length"
+        v-show="hasValues"
         ref="element"
         class="plot"
         role="img"
         :aria-label="title + '，可悬浮查看数值并拖动时间范围'"
       ></div
-      ><p v-if="!rows.length" class="empty">暂无有效历史</p>
+      ><p v-if="!hasValues" class="empty" role="status">所选区间暂无已披露数值。</p>
     </article>
   </ChartExpand>
 </template>
@@ -60,11 +60,14 @@
     d.setUTCDate(d.getUTCDate() - range.value);
     return props.rows.filter((r) => r.date >= d.toISOString().slice(0, 10));
   });
+  const hasValues = computed(() =>
+    filtered.value.some((row) => props.lines.some((line) => numeric(row[line.key]) !== null)),
+  );
   watch(
     [filtered, () => props.lines],
     async () => {
       await nextTick();
-      if (!element.value || !filtered.value.length) return;
+      if (!element.value || !hasValues.value) return;
       const rows = filtered.value;
       const temporal = props.lines.every((line) => line.scatter || line.observedLine);
       chart.setOptions(
@@ -136,7 +139,7 @@
     padding: 16px;
     border: 1px solid #dce6ef;
     border-radius: 12px;
-    background: linear-gradient(#fff, #f5f9fc);
+    background: #fff;
   }
 
   header {
@@ -144,6 +147,7 @@
     flex-wrap: wrap;
     justify-content: space-between;
     gap: 12px;
+    padding-right: 34px;
   }
 
   h3 {

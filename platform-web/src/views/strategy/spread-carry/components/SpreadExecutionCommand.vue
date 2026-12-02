@@ -158,19 +158,6 @@
               </select>
             </div>
           </label>
-
-          <label v-if="takeProfitExecution === 'limit'" class="field-block">
-            <span>止盈限价策略</span>
-            <div class="input-row input-row--single-select">
-              <select
-                :value="takeProfitLimitStrategy"
-                @change="emitSelect('takeProfitLimitStrategy', $event)"
-              >
-                <option value="market">触发后市价</option>
-                <option value="post_only_chase">追逐限价</option>
-              </select>
-            </div>
-          </label>
         </div>
 
         <div class="execution-column execution-column--right">
@@ -199,6 +186,7 @@
                 class="input-row input-row--single-select"
               >
                 <select
+                  aria-label="止盈触发后执行"
                   :value="takeProfitLimitStrategy"
                   @change="emitSelect('takeProfitLimitStrategy', $event)"
                 >

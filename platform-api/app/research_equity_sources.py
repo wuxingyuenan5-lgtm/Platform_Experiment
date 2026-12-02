@@ -517,9 +517,17 @@ async def collect_sources(*, force=False):
     }
 
     from app.research_choice_index_values import collect_choice_css_indices
+    from app.research_core_index_participation import refresh_core_index_participation
     from app.research_equity_valuation import collect_choice_indices
+    from app.research_industry_strength import collect_industry_strength
+    from app.research_shenwan_valuation import collect_shenwan_valuation
 
     # Keep the licensed SDK sessions sequential. CSS and CSD have separate quotas.
     daily = await asyncio.to_thread(collect_choice_indices)
     monthly = await asyncio.to_thread(collect_choice_css_indices)
+    await asyncio.to_thread(collect_industry_strength)
+    await asyncio.to_thread(collect_shenwan_valuation)
+    await asyncio.to_thread(
+        refresh_core_index_participation, daily.get("choice_index_000300", {}).get("observationDate")
+    )
     return {**documents, **daily, **monthly}

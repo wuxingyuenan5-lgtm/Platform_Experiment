@@ -21,10 +21,6 @@
 
       <FundingAnalysisDemo v-if="currentKey === 'funding' && activeSection === 'analysisDemo'" />
 
-      <CrossSpreadMarketDemo
-        v-else-if="currentKey === 'crossSpread' && activeSection === 'analysisDemo'"
-      />
-
       <FundingCarryWorkspace
         v-else-if="currentKey === 'funding'"
         :active-section="legacySection"
@@ -58,9 +54,6 @@
   const FundingAnalysisDemo = defineAsyncComponent(
     () => import('@/views/strategy/funding-carry/analysisDemo/index.vue'),
   );
-  const CrossSpreadMarketDemo = defineAsyncComponent(
-    () => import('@/views/strategy/spread-carry/market-demo/CrossSpreadMarketDemo.vue'),
-  );
 
   type DeskKey = 'funding' | 'crossSpread' | 'domesticOverseas';
 
@@ -81,9 +74,6 @@
   const fundingVenueOptions = ['Bybit', 'Binance', 'OKX'];
   const platformSections = computed(() => [
     { key: 'analysis', label: '\u884c\u60c5\u5206\u6790' },
-    ...(currentKey.value === 'crossSpread'
-      ? [{ key: 'analysisDemo', label: '行情分析 · 新版' }]
-      : []),
     ...(currentKey.value === 'funding' ? [{ key: 'analysisDemo', label: '行情分析（新）' }] : []),
     { key: 'execution', label: '\u4ea4\u6613\u6267\u884c' },
   ]);
@@ -129,7 +119,7 @@
   const selectedResolution = ref('\u0033\u0030\u5206\u949f');
   const activeSection = computed<'analysis' | 'analysisDemo' | 'execution'>({
     get: () =>
-      route.query.section === 'analysisDemo' && currentKey.value !== 'domesticOverseas'
+      route.query.section === 'analysisDemo' && currentKey.value === 'funding'
         ? 'analysisDemo'
         : route.query.section === 'analysis' || route.query.section === 'analysisDemo'
         ? 'analysis'
@@ -150,6 +140,14 @@
 
   const currentDeskConfig = computed(
     () => desks.find((item) => item.key === currentKey.value) || desks[0],
+  );
+
+  watch(
+    () => [currentKey.value, route.query.section],
+    ([desk, section]) => {
+      if (desk === 'crossSpread' && section === 'analysisDemo') activeSection.value = 'analysis';
+    },
+    { immediate: true },
   );
 
   watch(

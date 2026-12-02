@@ -66,7 +66,7 @@
     { label: '对冲基金看板', path: '/hedge-board/macro' },
     { label: '策略', path: '/strategy/index' },
     { label: '风控管理', path: '/risk/detail' },
-    { label: '金融AI分析', path: '/financial-ai/index' },
+    { label: '金融AI分析 · 待开发', path: '/financial-ai/index' },
   ];
 
   const entryItems: LandingItem[] = [
@@ -89,7 +89,7 @@
       icon: DeploymentUnitOutlined,
     },
     {
-      label: '金融AI分析',
+      label: '金融AI分析 · 待开发',
       path: '/financial-ai/index',
       desc: '结构化提炼与变量关联',
       icon: ClusterOutlined,
@@ -101,6 +101,9 @@
   }
 
   async function go(path: string) {
+    // The public page renders before checking the session. Resolve it here
+    // so choosing an entry keeps the existing logout-and-sign-in flow.
+    await userStore.hydrateSession();
     await userStore.logout(false);
     router.push({
       path: '/login',

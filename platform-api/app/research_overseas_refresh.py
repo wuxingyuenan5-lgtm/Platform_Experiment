@@ -369,11 +369,17 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 async def _run_market_periodic() -> None:
+    from app.research_us_earnings import refresh_us_earnings
+
     while True:
         try:
             await refresh_market_details()
         except Exception:
             logging.getLogger(__name__).exception("Market detail refresh failed")
+        try:
+            await refresh_us_earnings()
+        except Exception:
+            logging.getLogger(__name__).exception("US earnings release refresh failed")
         await asyncio.sleep(300)
 
 

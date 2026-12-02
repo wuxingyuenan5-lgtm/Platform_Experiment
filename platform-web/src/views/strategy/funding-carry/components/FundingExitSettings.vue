@@ -12,12 +12,12 @@
     <button v-if="canTrade && !plan?.triggeredAt" type="button" @click="openEditor">设置</button>
     <div v-if="editing" class="funding-exit__editor" role="group" aria-label="Funding 自动平仓设置">
       <p
-        >平仓价差 = 现货买一 − 永续卖一，单位
+        >平仓基差 = 现货买一 − 永续卖一，单位
         USDT/币。触发后按市价平掉该组全部剩余仓位，最终成交价可能变化。</p
       >
-      <label><input v-model="enabled" type="checkbox" />启用价差自动平仓</label>
-      <label>止盈价差（≥）<input v-model="takeProfit" type="text" inputmode="decimal" /></label>
-      <label>止损价差（≤）<input v-model="stopLoss" type="text" inputmode="decimal" /></label>
+      <label><input v-model="enabled" type="checkbox" />启用基差自动平仓</label>
+      <label>止盈基差（≥）<input v-model="takeProfit" type="text" inputmode="decimal" /></label>
+      <label>止损基差（≤）<input v-model="stopLoss" type="text" inputmode="decimal" /></label>
       <small
         >至少填写一个阈值；同时填写时，止损须小于止盈。实盘权限关闭或行情不可用时不派单。</small
       >
@@ -73,7 +73,7 @@
       const sl = stopLoss.value.trim() ? new Decimal(stopLoss.value.trim()) : null;
       if ((tp && !tp.isFinite()) || (sl && !sl.isFinite())) throw new Error('请输入有效数值');
       if (enabled.value && !tp && !sl) throw new Error('启用时至少填写一个阈值');
-      if (tp && sl && sl.gte(tp)) throw new Error('止损价差须小于止盈价差');
+      if (tp && sl && sl.gte(tp)) throw new Error('止损基差须小于止盈基差');
       if (!confirming.value) {
         confirming.value = true;
         message.value = '';

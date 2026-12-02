@@ -6,6 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.strategies import funding_workspace
+from app.strategies.funding_schemas import FundingMarketQuotesResponse
 
 
 def test_funding_execution_context_uses_explicit_spot_and_perp_runtime_scopes(
@@ -115,6 +116,56 @@ def test_funding_execution_context_uses_explicit_spot_and_perp_runtime_scopes(
             {"accountId": "bybit-live-main", "instrumentType": "crypto_spot", "category": "spot"},
         ),
     ]
+
+
+def test_public_funding_quote_survives_failed_private_specs(monkeypatch) -> None:
+    pair = {
+        "baseAsset": "BTC",
+        "quoteCurrency": "USDT",
+        "perpetualSymbol": "BTCUSDT",
+        "spotSymbol": "BTCUSDT",
+        "perpetualInstrumentId": "fixture-perp",
+        "spotInstrumentId": "fixture-spot",
+    }
+    monkeypatch.setattr(funding_workspace, "list_funding_pairs", lambda: [pair])
+    monkeypatch.setattr(
+        funding_workspace,
+        "_funding_account_binding",
+        lambda: {"account_id": "fixture", "venue_code": "BYBIT"},
+    )
+    calls = []
+
+    def read(path, *, params):
+        calls.append(path)
+        if path.startswith("/venue/instruments/"):
+            raise HTTPException(502, "private check unavailable")
+        assert path == "/venue/quotes/BTCUSDT"
+        perp = params["category"] == "linear"
+        return {
+            "accountId": "fixture",
+            "bid": "100" if perp else "103",
+            "ask": "102" if perp else "105",
+            "mid": "101" if perp else "104",
+            "fundingRate": "0.0001" if perp else None,
+            "asOf": "2026-12-01T14:55:05Z",
+            "dataQualityState": "complete",
+            "sourceAsOf": "2026-12-01T14:55:03Z" if perp else "2026-12-01T14:55:04Z",
+        }
+
+    monkeypatch.setattr(funding_workspace, "_runtime_get", read)
+    params = dict(perpetual_symbol="BTCUSDT", spot_symbol="BTCUSDT")
+    quote = FundingMarketQuotesResponse.model_validate(
+        funding_workspace.get_funding_market_quotes(**params)
+    ).model_dump(mode="json")
+    assert calls == ["/venue/quotes/BTCUSDT"] * 2
+    assert quote["basis"] == "3"
+    assert quote["executableSpread"]["open"] == "5"
+    assert quote["executableSpread"]["close"] == "1"
+    assert quote["asOf"] == "2026-12-01T14:55:03Z"
+    assert quote["spotQuote"] == {"bid": "103", "ask": "105", "mid": "104"}
+    with pytest.raises(HTTPException) as error:
+        funding_workspace.get_funding_execution_context(**params, notional=Decimal("100"))
+    assert error.value.status_code == 502
 
 
 def test_close_summary_and_group_snapshot_track_remaining_closable_quantity(monkeypatch) -> None:
@@ -519,14 +570,15 @@ def test_funding_spot_quantity_rounds_up_after_coin_fee():
     assert residual == Decimal("-0.000000001")
 
 
-def test_executable_spread_uses_crossed_bid_ask_prices():
-    spread = funding_workspace._executable_spread(
+def test_executable_basis_uses_spot_minus_perpetual_on_both_sides():
+    basis = funding_workspace._executable_basis(
         {"bid": "101", "ask": "102"},
         {"bid": "99", "ask": "100"},
     )
-    assert spread["open"] == "1"
-    assert spread["close"] == "-3"
-    assert spread["openPercent"] == "1.00"
+    assert basis["open"] == "-1"
+    assert basis["close"] == "-3"
+    assert basis["openPercent"] == "-1.00"
+    assert Decimal(basis["closePercent"]) == Decimal(-3) / Decimal(99) * 100
 
 
 @pytest.mark.parametrize(
@@ -619,18 +671,44 @@ def test_large_catalog_matches_pairs_without_quadratic_scan(monkeypatch):
                     "base_currency,"
                     "quote_currency,settle_currency,quantity_unit,data_quality_state,created_at) "
                     "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (identity, identity, identity, kind, f"PERF{index}", "USDT", "USDT",
-                     "coin", "complete", at),
+                    (
+                        identity,
+                        identity,
+                        identity,
+                        kind,
+                        f"PERF{index}",
+                        "USDT",
+                        "USDT",
+                        "coin",
+                        "complete",
+                        at,
+                    ),
                 )
                 db.execute(
                     "INSERT INTO instrument_mappings VALUES (?,?,?,?,?,?,?)",
-                    (identity, identity, "venue_crypto", f"perf{index}usdt", "direct",
-                     "active", at),
+                    (
+                        identity,
+                        identity,
+                        "venue_crypto",
+                        f"perf{index}usdt",
+                        "direct",
+                        "active",
+                        at,
+                    ),
                 )
                 db.execute(
                     "INSERT INTO contract_specifications VALUES (?,?,?,?,?,?,?,?,?)",
-                    (identity, identity, "v1", "0.01", "0.001", "0.001", "1", at,
-                     "partial" if index == 249 else "complete"),
+                    (
+                        identity,
+                        identity,
+                        "v1",
+                        "0.01",
+                        "0.001",
+                        "0.001",
+                        "1",
+                        at,
+                        "partial" if index == 249 else "complete",
+                    ),
                 )
         db.execute("UPDATE instrument_mappings SET status='inactive' WHERE id='perf-248-spot'")
     steps = [0]
@@ -638,9 +716,11 @@ def test_large_catalog_matches_pairs_without_quadratic_scan(monkeypatch):
     @contextmanager
     def budgeted_connection():
         with connection() as db:
+
             def progress():
                 steps[0] += 1000
                 return int(steps[0] > 200_000)
+
             db.set_progress_handler(progress, 1000)
             yield db
 

@@ -1,15 +1,9 @@
 <template>
-  <section class="cycle-analysis" :aria-label="compact ? '资产驱动周期' : '周期分析'">
-    <h2 v-if="!compact">{{ mode ? chartTitle : '周期分析' }}</h2>
-    <nav v-if="!compact && !mode" class="cycle-controls" aria-label="周期分析分类"
-      ><button
-        v-for="tab in tabs"
-        :key="tab.id"
-        :aria-pressed="view === tab.id"
-        @click="view = tab.id"
-        >{{ tab.label }}</button
-      ></nav
-    >
+  <section
+    class="cycle-analysis"
+    :aria-label="compact ? '资产驱动周期' : view === 'rotation' ? chartTitle : '周期分析'"
+  >
+    <h2 v-if="!compact && !hideHeading">{{ chartTitle }}</h2>
     <p v-if="loading && !data" role="status">正在读取周期研究数据…</p>
     <p v-if="error" role="alert">{{ error }} <button @click="load">重试</button></p>
     <template v-if="data">
@@ -196,8 +190,8 @@
             >
             <a
               v-if="effectiveDriver === 'btc-usd'"
-              href="#/hedge-board/crypto?view=crypto-onchain-toolbox"
-              >查看既有减半周期对比 ↗</a
+              href="#/hedge-board/macro?view=cycles&amp;section=crypto"
+              >查看比特币减半周期 ↗</a
             >
           </template>
           <template v-else>
@@ -297,6 +291,7 @@
   import { useDashboardRefresh } from '../useDashboardRefresh';
   import ChartExpand from '../components/ChartExpand.vue';
   import CycleChart from '../components/CycleChart.vue';
+  import { macroCycleViews, type MacroCycleView } from './cycleViews';
   import {
     cleanPoints,
     correlationWindows,
@@ -311,14 +306,13 @@
     rotation,
   } from '../charts/cycleAnalysis';
 
-  const props = defineProps<{ compact?: boolean; asset?: string; mode?: 'drivers' | 'rotation' }>();
-  const tabs = [
-    { id: 'economy', label: '经济周期' },
-    { id: 'policy', label: '货币政策周期' },
-    { id: 'drivers', label: '资产驱动周期' },
-    { id: 'rotation', label: '跨资产轮动' },
-  ];
-  const view = ref(props.mode || (props.compact ? 'drivers' : 'economy')),
+  const props = defineProps<{
+    compact?: boolean;
+    asset?: string;
+    mode: MacroCycleView;
+    hideHeading?: boolean;
+  }>();
+  const view = computed(() => props.mode),
     data = shallowRef<CycleInputs>(),
     loading = ref(false),
     error = ref('');
@@ -574,7 +568,9 @@
       ranks: map.get(month)?.ranks || [],
     }));
   });
-  const chartTitle = computed(() => tabs.find((t) => t.id === view.value)?.label || '周期分析');
+  const chartTitle = computed(
+    () => macroCycleViews.find((item) => item.key === view.value)?.label || '周期分析',
+  );
   const sourceRows = computed(() =>
     [
       ...Object.entries(data.value?.indicators || {}),

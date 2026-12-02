@@ -25,6 +25,17 @@ export const factorNames = {
   yieldFactor: '名义利率因子',
   premium: '剩余溢价',
 };
+export function goldFactorPercentChange(
+  row: GoldFactorRow,
+  base: GoldFactorRow | undefined,
+  key: keyof GoldFactorRow,
+) {
+  const value = row[key];
+  const anchor = base?.[key];
+  return row.available && typeof value === 'number' && typeof anchor === 'number' && anchor > 0
+    ? 100 * (value / anchor - 1)
+    : null;
+}
 export function goldFactorOptions(rows: GoldFactorRow[], contribution: boolean): EChartsOption {
   const common = rows.filter((r) => r.available);
   const base = common[0];
@@ -62,17 +73,10 @@ export function goldFactorOptions(rows: GoldFactorRow[], contribution: boolean):
     for (const row of source) {
       if (previous && Date.parse(row.date) - Date.parse(previous) > 7 * 86400000)
         points.push([new Date(Date.parse(previous) + 86400000).toISOString(), null]);
-      const value = row[key],
-        anchor = base?.[key];
+      const value = row[key];
       points.push([
-        `${row.date}T00:00:00Z`,
-        typeof value !== 'number'
-          ? null
-          : change
-          ? typeof anchor === 'number' && anchor > 0
-            ? 100 * (value / anchor - 1)
-            : null
-          : value,
+        row.date + 'T00:00:00Z',
+        change ? goldFactorPercentChange(row, base, key) : typeof value === 'number' ? value : null,
       ]);
       previous = row.date;
     }
@@ -104,6 +108,7 @@ export function goldFactorOptions(rows: GoldFactorRow[], contribution: boolean):
   }
   return {
     animation: false,
+    useUTC: true,
     tooltip: {
       trigger: 'axis',
       confine: true,

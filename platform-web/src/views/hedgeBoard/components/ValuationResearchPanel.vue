@@ -1,23 +1,23 @@
 <template>
   <section
     class="valuation-research"
-    :class="{ 'scenario-only': scenarioContext }"
-    :aria-label="scenarioContext ? '盈利 × PE 情景矩阵' : '估值研究'"
+    :class="{ 'scenario-only': scenarioOnly }"
+    :aria-label="scenarioOnly ? '盈利 × PE 情景矩阵' : '估值研究'"
   >
-    <template v-if="!scenarioContext">
+    <template v-if="!scenarioOnly">
       <header
         ><div
-          ><h2>估值研究 <small>新增</small></h2
-          ><p>历史位置 · 相对溢价 · 盈利与估值情景</p></div
+          ><h2>估值研究</h2
+          ><p v-if="linkedResearch">{{ currentMetric?.label }} · {{ cutoff }}</p></div
         >
-        <label
+        <label v-if="!linkedResearch"
           >研究截止日 <input v-model="asOf" type="date" aria-label="研究截止日" :max="latestDate"
         /></label>
       </header>
       <p class="note"
         >各项显示实际观察日；历史为来源最新修订版本，按日期回看不代表当时已知。分位越高表示数值越高，股息率与估值倍数的方向不同。</p
       >
-      <div class="controls"
+      <div v-if="!linkedResearch" class="controls"
         ><label
           >历史定位指标
           <select v-model="key" aria-label="历史定位指标"
@@ -28,7 +28,7 @@
           ></label
         ></div
       >
-      <div class="scroll"
+      <div v-if="!hideHistoricalComparison" class="scroll"
         ><table
           ><caption>一、历史定位：比较多个窗口，识别结论是否依赖起点</caption>
           <thead
@@ -41,7 +41,13 @@
           <tbody
             ><tr v-for="row in rows" :key="row.chart.id"
               ><th
-                ><button @click="selectedId = row.chart.id">{{ row.chart.name }}</button
+                ><button
+                  @click="
+                    linkedResearch
+                      ? emit('select-index', row.chart.id)
+                      : (selectedId = row.chart.id)
+                  "
+                  >{{ row.chart.name }}</button
                 ><small>{{ row.metric?.label || '未接入此指标' }}</small></th
               >
               <td
@@ -66,7 +72,7 @@
         ></div
       >
       <p class="note">分位按窗口内有效样本计算，实际起点和样本数见表格。</p>
-      <div class="controls"
+      <div v-if="!linkedResearch" class="controls"
         ><label
           >研究指数
           <select v-model="selectedId" aria-label="研究指数"
@@ -75,7 +81,10 @@
         ></div
       >
       <article
-        ><h3>二、相对估值：{{ selected?.name }} / {{ benchmark?.name }}</h3>
+        ><h3
+          >{{ hideHistoricalComparison ? '' : '二、' }}相对估值：{{ selected?.name }} /
+          {{ benchmark?.name }}</h3
+        >
         <div class="controls"
           ><label
             >比较指数
@@ -298,10 +307,20 @@
   const props = defineProps<{
     charts: IndexValuationChart[];
     windows: number[];
+    linkedResearch?: boolean;
+    hideHistoricalComparison?: boolean;
     scenarioContext?: { indexId?: string; asOf: string; metricId?: string; years: number };
   }>();
-  const key = ref('pe'),
-    selectedId = ref(''),
+  const emit = defineEmits<{ 'select-index': [id: string] }>();
+  const scenarioOnly = computed(() => !!props.scenarioContext && !props.linkedResearch);
+  const localMetric = ref('pe');
+  const key = computed({
+    get: () => (props.linkedResearch ? props.scenarioContext?.metricId || 'pe' : localMetric.value),
+    set: (value: string) => {
+      localMetric.value = value;
+    },
+  });
+  const selectedId = ref(''),
     benchmarkId = ref(''),
     asOf = ref('');
   const referenceYears = ref(5);
@@ -328,6 +347,7 @@
       props.charts[0],
   );
   const cutoff = computed(() => props.scenarioContext?.asOf || asOf.value || latestDate.value);
+  const currentMetric = computed(() => researchMetric(selected.value, key.value));
   watch(
     () => props.scenarioContext?.years,
     (years) => {
@@ -354,7 +374,7 @@
       return {
         chart,
         metric,
-        stats: props.windows.map((y) => researchStats(metric, y, asOf.value || latestDate.value)),
+        stats: props.windows.map((y) => researchStats(metric, y, cutoff.value)),
       };
     }),
   );
@@ -363,11 +383,11 @@
       researchMetric(selected.value, key.value),
       researchMetric(benchmark.value, key.value),
       relativeYears.value,
-      asOf.value || latestDate.value,
+      cutoff.value,
     ),
   );
   const relativeStats = computed(() =>
-    valuationStats(relativeRows.value, relativeYears.value, asOf.value || latestDate.value),
+    valuationStats(relativeRows.value, relativeYears.value, cutoff.value),
   );
   const comparisonChoices = computed(() =>
     props.charts
@@ -379,7 +399,7 @@
           researchMetric(selected.value, key.value),
           researchMetric(c, key.value),
           relativeYears.value,
-          asOf.value || latestDate.value,
+          cutoff.value,
         ).filter((p) => p.value != null).length,
       })),
   );
@@ -405,7 +425,11 @@
     valuationAnchor(
       selected.value,
       cutoff.value,
-      props.scenarioContext?.metricId === 'official_pe' ? 'official_pe' : 'pe',
+      ['official_pe', 'pe', 'peForwardNtm', 'peForwardFy1'].includes(
+        props.scenarioContext?.metricId || '',
+      )
+        ? props.scenarioContext?.metricId || 'pe'
+        : 'pe',
     ),
   );
   const referenceStats = computed(() =>

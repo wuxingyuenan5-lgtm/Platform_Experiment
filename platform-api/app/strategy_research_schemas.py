@@ -25,6 +25,17 @@ class ResearchModel(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
+class CrossSpreadScenario(ResearchModel):
+    direction: Literal["buy_spread", "sell_spread"]
+    quantity: Money = Field(gt=0, le=1000000)
+    entrySpread: Money
+    exitSpread: Money
+    tradingFees: Money | None = Field(default=None, ge=0)
+    additionalExecutionCost: Money | None = Field(default=None, ge=0)
+    carryCash: Money | None = None
+    fxAssumption: Literal["explicit_1_to_1"]
+
+
 class FundingEvent(ResearchModel):
     at: datetime
     rate: Money

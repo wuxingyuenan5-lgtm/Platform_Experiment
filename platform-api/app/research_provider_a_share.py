@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlencode
@@ -54,7 +55,41 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, str], ...] = (
     ("H30590", "机器人", "H30590"),
 )
 
-_CSI_THEME_INDEX_CODES = frozenset({"931071", "931238", "932082", "H30590"})
+MARKET_DETAIL_ADDITIONS: tuple[tuple[str, str, str], ...] = (
+    ("399673", "创业板50", "sz399673"),
+    ("000905", "中证500", "sh000905"),
+    ("932000", "中证2000", "932000"),
+    ("930050", "中证A50", "930050"),
+    ("512000", "券商ETF", "sh512000"),
+    ("512760", "芯片ETF", "sh512760"),
+    ("159755", "电池ETF", "sz159755"),
+    ("512800", "银行ETF", "sh512800"),
+    ("159928", "消费ETF", "sz159928"),
+    ("000932", "中证消费", "sh000932"),
+    ("000933", "中证医药", "sh000933"),
+    ("000965", "基本面200", "sh000965"),
+    ("000994", "全指通信", "sh000994"),
+    ("399395", "国证有色", "sz399395"),
+    ("399432", "智能汽车", "sz399432"),
+    ("399808", "中证新能源", "sz399808"),
+    ("399959", "军工指数", "sz399959"),
+    ("399971", "中证传媒", "sz399971"),
+    ("399975", "证券公司", "sz399975"),
+    ("399997", "中证白酒", "sz399997"),
+    ("931087", "科技龙头", "931087"),
+    ("300750", "宁德时代", "sz300750"),
+    ("600519", "贵州茅台", "sh600519"),
+    ("688041", "海光信息", "sh688041"),
+    ("688981", "中芯国际", "sh688981"),
+    ("688256", "寒武纪", "sh688256"),
+)
+MARKET_DETAIL_DEFINITIONS = INDEX_DEFINITIONS + MARKET_DETAIL_ADDITIONS
+_MARKET_DETAIL_ADDED_CODES = frozenset(code for code, _, _ in MARKET_DETAIL_ADDITIONS)
+_CSI_THEME_INDEX_CODES = frozenset({"931071", "931238", "932082", "H30590", "932000", "930050", "931087"})
+_TENCENT_MARKET_SYMBOLS = frozenset(
+    symbol for code, _, symbol in MARKET_DETAIL_DEFINITIONS if code not in _CSI_THEME_INDEX_CODES
+)
+_TENCENT_CORE_INDICES = frozenset(symbol for _, _, symbol in INDEX_DEFINITIONS) & _TENCENT_MARKET_SYMBOLS
 _CSI_INDEX_PERFORMANCE_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
 
 _EM_ALL_A_PATH = "/api/qt/clist/get"
@@ -657,19 +692,18 @@ class AShareResearchProvider:
 
         return await asyncio.to_thread(load)
 
-    async def index_snapshots(self) -> list[AShareIndexSnapshot]:
-        tasks = [
-            self._index_snapshot(code, name, symbol) for code, name, symbol in INDEX_DEFINITIONS
-        ]
-        # The public quote hosts throttle short concurrent bursts.  A bounded
-        # sequential collection is eight requests and runs only in the refresh
-        # worker, never in a page request.
-        results: list[AShareIndexSnapshot | BaseException] = []
-        for task in tasks:
-            try:
-                results.append(await task)
-            except Exception as exc:
-                results.append(exc)
+    async def index_snapshots(
+        self, definitions: tuple[tuple[str, str, str], ...] = MARKET_DETAIL_DEFINITIONS
+    ) -> list[AShareIndexSnapshot]:
+        limit = asyncio.Semaphore(4)
+
+        async def collect(code: str, name: str, symbol: str) -> AShareIndexSnapshot:
+            async with limit:
+                return await self._index_snapshot(code, name, symbol)
+
+        results = await asyncio.gather(
+            *(collect(*item) for item in definitions), return_exceptions=True
+        )
         snapshots = [item for item in results if isinstance(item, AShareIndexSnapshot)]
         # A rate-limited theme-index host must not suppress the four benchmark
         # cards. Theme data is retained from the last valid snapshot until its
@@ -686,6 +720,13 @@ class AShareResearchProvider:
             # are listed by Eastmoney under market 2.  Both are fetched here
             # directly and persisted by Platform's refresh job.
             history = self._direct_index_history(code, symbol)
+            if code in _MARKET_DETAIL_ADDED_CODES or "." in code:
+                now = datetime.now(ZoneInfo("Asia/Shanghai"))
+                history = [
+                    item for item in history
+                    if item["date"] < now.date()
+                    or (item["date"] == now.date() and now.time() >= time(16, 15))
+                ]
             history.sort(key=lambda item: item["date"])
             if len(history) < 2:
                 raise ResearchProviderError(f"index_history_empty:{code}")
@@ -737,19 +778,23 @@ class AShareResearchProvider:
     def _direct_index_history(self, code: str, symbol: str) -> list[dict[str, Any]]:
         if code in _CSI_THEME_INDEX_CODES:
             return self._csindex_theme_history(code)
+        if re.fullmatch(r"csi\d{6}", symbol):
+            return self._csindex_theme_history(symbol[3:])
 
         opener = build_opener(ProxyHandler({}))
-        if code in {"000001", "000016", "000300", "000852", "399006", "000688"}:
+        if symbol in _TENCENT_MARKET_SYMBOLS or re.fullmatch(r"(sh|sz|bj)\d{6}", symbol):
+            is_core_index = symbol in _TENCENT_CORE_INDICES
             payload = self._direct_json(
                 opener, "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get",
-                {"param": f"{symbol},day,,,640,qfq"},
+                {"param": f"{symbol},day,,,640,{'qfq' if is_core_index else ''}"},
                 headers={"User-Agent": "Mozilla/5.0"},
             )
             node = (payload.get("data") or {}).get(symbol) or {}
             rows = self._normalize_tencent_history(node.get("day") or [])
             if len({r["date"] for r in rows}) != len(rows) or not rows:
                 raise ResearchProviderError(f"tencent_index_history_invalid:{code}")
-            return [{**row, "source": "tencent-index-daily"} for row in rows][-800:]
+            source = "tencent-index-daily" if is_core_index else "tencent-unadjusted-daily"
+            return [{**row, "source": source} for row in rows][-800:]
 
         endpoint = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
         response = self._direct_json(
@@ -802,7 +847,10 @@ class AShareResearchProvider:
             raise ResearchProviderError("csi_theme_index_history_request_failed") from exc
         if not isinstance(payload, dict) or str(payload.get("code")) != "200":
             raise ResearchProviderError("csi_theme_index_history_invalid_payload")
-        return self._normalize_csindex_history(payload.get("data") or [])
+        rows = payload.get("data") or []
+        if any(isinstance(row, dict) and row.get("indexCode") not in (None, code) for row in rows):
+            raise ResearchProviderError("csi_index_history_identity_mismatch")
+        return [{**row, "source": "csindex-index-daily"} for row in self._normalize_csindex_history(rows)]
 
     def _direct_json(
         self,

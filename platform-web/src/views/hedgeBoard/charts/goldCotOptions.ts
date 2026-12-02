@@ -2,6 +2,28 @@ import type { BarSeriesOption, EChartsOption, LineSeriesOption } from 'echarts';
 import type { PositionRow } from '../components/goldResearch';
 import type { MacroDashboardObservation } from '@/api/hedgeResearch';
 
+export function managedShare(row: PositionRow, side: 'long' | 'short') {
+  const managed = row.categories.managed;
+  return managed?.spreading == null || row.openInterest <= 0
+    ? null
+    : ((managed[side] + managed.spreading) / row.openInterest) * 100;
+}
+
+function referenceBand(history: PositionRow[], side: 'long' | 'short') {
+  const sample = history
+    .slice(-156)
+    .map((row) => managedShare(row, side))
+    .filter((value): value is number => value !== null)
+    .sort((a, b) => a - b);
+  if (sample.length < 156) return [];
+  return [0.1, 0.9].map((p) => {
+    const rank = p * (sample.length - 1);
+    const lower = Math.floor(rank);
+    const value = sample[lower] + (rank - lower) * (sample[lower + 1] - sample[lower]);
+    return { name: `近156期 P${p * 100}`, yAxis: Number(value.toFixed(2)) };
+  });
+}
+
 export function cotChanges(first: PositionRow, last: PositionRow) {
   const spreads = (r: PositionRow) => {
     const groups = Object.entries(r.categories).filter(
@@ -69,6 +91,7 @@ export function cotHistoryOptions(
   price: MacroDashboardObservation[],
   start: string,
   end: string,
+  showReference = false,
 ): EChartsOption {
   const rows = history.filter((r) => r.date >= start && r.date <= end);
   const prices = price.filter((r) => r.date >= start && r.date <= end);
@@ -114,18 +137,25 @@ export function cotHistoryOptions(
       ...(['long', 'short'] as const).map(
         (key): LineSeriesOption => ({
           type: 'line' as const,
-          name: `资产管理机构${key === 'long' ? '多' : '空'}头（含套利）`,
+          name: `管理基金${key === 'long' ? '多' : '空'}头（含套利）`,
           xAxisIndex: 1,
           yAxisIndex: 1,
           showSymbol: false,
           connectNulls: false,
           data: rows.map((r) => [
             `${r.date}T00:00:00Z`,
-            r.categories.managed.spreading == null
-              ? null
-              : ((r.categories.managed[key] + r.categories.managed.spreading) / r.openInterest) *
-                100,
+            managedShare(r, key),
           ]) as LineSeriesOption['data'],
+          markLine: showReference
+            ? {
+                symbol: 'none',
+                label: { show: false },
+                data: referenceBand(
+                  history.filter((row) => row.date <= end),
+                  key,
+                ),
+              }
+            : undefined,
         }),
       ),
     ],

@@ -40,6 +40,14 @@ export interface ThemeMember {
   code: string;
   name: string;
   segment: string;
+  role?: string;
+  defense?: {
+    cashYield12m: EquityValue;
+    cashYieldDate: string | null;
+    downsideExcessAvg: EquityValue;
+    drawdown60: EquityValue;
+    downsideSamples: number;
+  };
   returnPct: EquityValue;
   return5?: EquityValue;
   return20?: EquityValue;
@@ -65,6 +73,7 @@ export interface EquityTheme extends ThemeMetrics {
   members: ThemeMember[];
   overlaps?: Array<{ name: string; count: number }>;
   related?: string[];
+  relatedStocks?: Array<{ code: string; name: string; role: string }>;
   references?: Array<{
     code: string;
     name: string;
@@ -81,6 +90,12 @@ export interface EquityThemes {
   styles?: {
     items: EquityStyle[];
     pairs: EquityStylePair[];
+    defense?: Array<{
+      code: string;
+      drawdown60: EquityValue;
+      downsideExcessAvg: EquityValue;
+      downsideSamples: number;
+    }>;
   };
   date: string;
   version?: string;
@@ -184,7 +199,7 @@ export interface IndexValuationChart {
     sourceUrl?: string;
     status: string;
     description?: string;
-    rankFrequency?: 'month';
+    rankFrequency?: 'week' | 'month';
     prices?: Array<{ date: string; value: EquityValue }>;
     history: Array<{ date: string; value: EquityValue }>;
   }>;
@@ -253,6 +268,17 @@ export interface EquityObservatory {
   generatedAt: string | null;
   sourceFetchedAt?: string;
   themes?: EquityThemes | null;
+  industryStrength?: {
+    date: string | null;
+    expected: number | null;
+    rows: Array<{
+      code: string;
+      name: string;
+      return1: EquityValue;
+      return5?: EquityValue;
+      return20: EquityValue;
+    }> | null;
+  };
   structure?: {
     date: string;
     closed: boolean;

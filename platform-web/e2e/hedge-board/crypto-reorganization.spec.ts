@@ -54,8 +54,9 @@ test('crypto keeps requested navigation, moves widgets and exposes viewpoint lin
   expect(Math.abs(left!.y - right!.y)).toBeLessThan(5);
   await expect(iv.getByText('历史有 1 个日期存在缺失')).toBeVisible();
   await expect(distribution.locator('.option-distribution-chart')).toHaveCount(2);
-  await expect(page.locator('nav a').filter({ hasText: '加密市场总览' })).toBeVisible();
-  await expect(page.locator('nav a').filter({ hasText: '衍生品数据' })).toBeVisible();
+  const sidebar = page.getByRole('navigation', { name: '加密研究专题' });
+  await expect(sidebar.getByRole('link', { name: '市场总览', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('link', { name: '衍生品数据', exact: true })).toBeVisible();
   await page.goto('/#/hedge-board/crypto?view=crypto-etf');
   const premium = page.locator('.widget-card--etf-premium');
   await expect(premium).toBeVisible();
@@ -79,11 +80,12 @@ test('crypto keeps requested navigation, moves widgets and exposes viewpoint lin
   await capitalTabs.getByRole('button', { name: 'ETF', exact: true }).click();
   await expect(premium).toBeVisible();
   await page.goto('/#/hedge-board/crypto?view=crypto-onchain-toolbox');
-  await expect(page.getByRole('heading', { name: '链上与周期', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '链上数据', exact: true })).toBeVisible();
   await expect(page.getByText('BTC Seasonal Chart', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Murphy Chen', { exact: true })).toHaveCount(0);
   const keys = await page.locator('.widget-card__title-row h5').allTextContents();
-  expect(keys.indexOf('BTC 月度统计分析')).toBe(keys.indexOf('Bitcoin 减半周期表现') + 1);
+  expect(keys).not.toContain('BTC 月度统计分析');
+  expect(keys).not.toContain('Bitcoin 减半周期表现');
   const a = await page
     .getByRole('group', { name: 'Realized Price Distribution', exact: true })
     .boundingBox();

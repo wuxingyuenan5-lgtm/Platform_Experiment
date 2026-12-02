@@ -1,151 +1,177 @@
 <template>
-  <section ref="motionPlot" class="liquidity-dashboard" aria-label="美元流动性评分与透镜">
+  <section ref="motionPlot" class="liquidity-dashboard" aria-label="美元流动性研判">
+    <h2 class="dashboard-title">美元流动性研判</h2>
     <p v-if="loading" role="status">正在读取流动性评分…</p
     ><p v-if="error" role="alert">{{ error }} <button @click="load">重试</button></p>
     <p v-if="stale" class="notice">部分来源更新未成功，保留上次有效读数；各数据日期分别列示。</p>
-    <div v-if="regime" class="headline-grid">
-      <article class="card score-card"
-        ><h2>DLI 流动性评分</h2
-        ><p class="muted"
-          >{{ regime.coverage?.indicators }} / {{ regime.coverage?.totalIndicators }} 项指标 ·
-          {{ regime.dataAsOf }}</p
-        >
-        <p v-if="swap" class="swap">Fed互换额度动用 ${{ fmt(swap.value, 2) }}B · {{ swap.date }}</p>
-        <div class="score"
-          ><div
-            ><small>流动性状态</small><strong>{{ label(regime.status) }}</strong></div
-          ><b>{{ fmt(regime.percentile5y, 0) }}<small>/100</small></b></div
-        >
-        <div class="gauge"><i :style="{ left: regime.percentile5y + '%' }"></i></div
-        ><div class="scale"
-          ><span>宽松 &lt;33</span><span>中性 33–67</span><span>紧缩 &gt;67</span></div
-        >
-        <p>7日趋势：{{ label(regime.momentum) }} · 原始评分 {{ fmt(regime.compositeScore) }}</p
-        ><p
-          >结构状态：{{ label(regime.vulnerability) }} · 准备金缓冲 {{ fmt(regime.buffer, 1) }}%</p
-        >
-        <p>Fed：{{ label(regime.structuralStance) }} · 财政部：{{ label(regime.tacticalPulse) }}</p>
-        <div class="actions"
-          ><button @click="methodOpen = !methodOpen" :aria-expanded="methodOpen"
-            >计算方法是什么？</button
-          ><button @click="historyOpen = !historyOpen" :aria-expanded="historyOpen"
-            >历史走势</button
-          ></div
-        >
-      </article>
-      <article class="card"
-        ><h2>流动性评分与今日要点</h2
-        ><p class="judgment"
-          >当前美元流动性处于{{ label(regime.status) }}状态，趋势{{
-            label(regime.momentum)
-          }}，评分{{ fmt(regime.percentile5y, 0) }}/100。Fed立场{{
-            label(regime.structuralStance)
-          }}，财政脉冲{{ label(regime.tacticalPulse) }}；准备金缓冲为{{
-            fmt(regime.buffer, 1)
-          }}%。</p
-        >
-        <h3>近期关键变化</h3
-        ><div v-for="c in changes" :key="c.id" class="change"
-          ><b>{{ c.name }}</b
-          ><span>近5次有效观测 {{ c.delta }} {{ c.unit }} · {{ c.date }}</span></div
-        >
-      </article>
+    <div v-if="regime || lens || history.length" class="card overview">
+      <div class="overview-summary">
+        <template v-if="regime">
+          <header class="section-head">
+            <h3>DLI 流动性评分</h3>
+            <small
+              >{{ regime.coverage?.indicators }} / {{ regime.coverage?.totalIndicators }} 项指标 ·
+              {{ regime.dataAsOf }}</small
+            >
+          </header>
+          <div class="score">
+            <strong>{{ label(regime.status) }}</strong>
+            <b>{{ fmt(regime.percentile5y, 0) }}<small>/100</small></b>
+          </div>
+          <div class="gauge"><i :style="{ left: regime.percentile5y + '%' }"></i></div>
+          <div class="scale">
+            <span>宽松 &lt;33</span><span>中性 33–67</span><span>紧缩 &gt;67</span>
+          </div>
+          <dl class="score-details">
+            <div
+              ><dt>7日趋势</dt
+              ><dd
+                >{{ label(regime.momentum) }} · 原始评分 {{ fmt(regime.compositeScore) }}</dd
+              ></div
+            >
+            <div
+              ><dt>结构状态</dt
+              ><dd
+                >{{ label(regime.vulnerability) }} · 准备金缓冲 {{ fmt(regime.buffer, 1) }}%</dd
+              ></div
+            >
+            <div
+              ><dt>Fed / 财政部</dt
+              ><dd
+                >{{ label(regime.structuralStance) }} / {{ label(regime.tacticalPulse) }}</dd
+              ></div
+            >
+          </dl>
+          <p v-if="swap" class="swap"
+            >Fed互换额度动用 ${{ fmt(swap.value, 2) }}B · {{ swap.date }}</p
+          >
+        </template>
+        <p v-else-if="!loading">暂无已发布的流动性评分</p>
+        <h3 class="changes-title">近期关键变化 <small>近5次有效观测</small></h3>
+        <div v-for="c in changes" :key="c.id" class="change">
+          <b>{{ c.name }}</b
+          ><span>{{ c.delta }} {{ c.unit }}</span
+          ><small>{{ c.date }}</small>
+        </div>
+      </div>
+      <div class="overview-detail">
+        <div class="actions" role="group" aria-label="美元流动性研判视图">
+          <button
+            v-for="view in views"
+            :key="view.id"
+            type="button"
+            :aria-pressed="activeView === view.id"
+            @click="activeView = view.id"
+            >{{ view.label }}</button
+          >
+        </div>
+        <div v-if="activeView === 'matrix'" class="matrix">
+          <template v-if="lens">
+            <div class="matrix-grid">
+              <span>结构立场 / 战术脉冲</span
+              ><span v-for="p in pulses" :key="p">{{ label(p) }}</span>
+              <template v-for="s in postures" :key="s">
+                <span>{{ label(s) }}</span>
+                <div
+                  v-for="p in pulses"
+                  :key="p"
+                  :class="{
+                    current:
+                      lens.synthesis?.cell?.posture === s && lens.synthesis?.cell?.pulse === p,
+                  }"
+                >
+                  {{ label(s) }} · {{ label(p) }}
+                  <b v-if="lens.synthesis?.cell?.posture === s && lens.synthesis?.cell?.pulse === p"
+                    >当前</b
+                  >
+                </div>
+              </template>
+            </div>
+            <p class="matrix-values">
+              结构流量 {{ fmt(lens.quantity.flow) }} · 财政流量
+              {{ fmt(lens.structure.tgaFlow) }} 万亿美元 / 6个月
+              <small>{{ lens.synthesis?.dataAsOf }}</small>
+            </p>
+          </template>
+          <p v-else class="muted">暂无矩阵数据</p>
+        </div>
+        <template v-else-if="activeView === 'history'">
+          <ReferencePlot
+            v-if="history.length"
+            class="overview-history"
+            title="DLI 流动性评分历史"
+            :rows="history"
+            :lines="historyLines"
+            unit="分"
+          />
+          <p v-else class="muted">暂无评分历史</p>
+        </template>
+        <article v-else id="dli-method" class="education" aria-label="流动性计算方法">
+          <div class="education-grid">
+            <div>
+              <h3>净流动性</h3>
+              <p
+                >净流动性＝Fed总资产−TGA−ON RRP。Fed扩表通常增加系统资金，TGA积累现金、ON
+                RRP吸收资金通常反向作用。余额是存量，余额变化是流量。</p
+              >
+            </div>
+            <div>
+              <h3>评分口径</h3>
+              <p
+                >DLI以平滑后的净流动性六个月等效流量为主，考虑准备金稀缺及SOFR−IORB、SOFR尾部、SRF和互换额度等融资压力。信用利差和VIX用于观察背景。0–100是绝对松紧读数，低于33偏宽松，高于67偏紧缩。</p
+              >
+            </div>
+            <div>
+              <h3>量 · 价 · 构</h3>
+              <p
+                >量看Fed资产流量、准备金缓冲和SRF使用。价看2年期收益率减EFFR、实际利率和期限溢价。构看TGA脉冲、RRP缓冲及信用分层。三项各自解读。</p
+              >
+            </div>
+            <div>
+              <h3>矩阵与局限</h3>
+              <p
+                >结构立场变化较慢，财政脉冲变化较快，两者可以同向或反向。评分用于描述当期环境。官方数据有发布滞后，历史读数也可能随模型调整而修订。</p
+              >
+            </div>
+          </div>
+          <a
+            href="https://dollarliquidity.com/zh/methodology"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Dollar Liquidity · 完整方法与模型变更 ↗</a
+          >
+          <small> · CC BY 4.0</small>
+        </article>
+      </div>
     </div>
     <p v-else-if="!loading">暂无已发布的流动性评分</p>
-    <ReferencePlot
-      v-if="historyOpen && history.length"
-      title="DLI 流动性评分历史"
-      :rows="history"
-      :lines="[{ key: 'tightnessScore', name: '流动性紧张度', color: '#a77916' }]"
-      unit="分"
-    />
-    <article v-if="methodOpen" class="card education" aria-label="流动性方法科普"
-      ><h2>如何理解流动性评分与量·价·构</h2> <h3>钱的数量、价格和流向是三回事</h3
-      ><p
-        >净流动性＝Fed总资产−TGA−ON RRP。Fed扩表通常增加系统资金；TGA积累现金、ON
-        RRP吸收资金通常反向作用。余额是存量，变化才是流量，两者不能混为一谈。</p
-      >
-      <h3>评分如何形成</h3
-      ><p
-        >DLI以平滑后的净流动性六个月等效流量为主干，考虑准备金稀缺，并叠加SOFR−IORB、SOFR尾部、SRF和互换额度等融资压力。信用利差、VIX等作为背景观察，不直接进入头条评分。0–100是模型的绝对松紧读数，不是历史百分位；低于33偏宽松，高于67偏紧缩。</p
-      >
-      <h3>三个透镜如何读</h3
-      ><p
-        >量：Fed资产流量、准备金缓冲与SRF是否常态使用。价：2年期收益率减EFFR反映政策路径定价，实际利率与期限溢价补充长端成本。构：TGA财政脉冲、RRP缓冲与信用层级分化。三个轴分别读，不相加成一个新分数。</p
-      >
-      <h3>矩阵与局限</h3
-      ><p
-        >结构立场是慢变量，财政脉冲是快变量。两者可以同向，也可能一边收紧、一边注入。评分描述当期环境，不能直接推导未来收益；官方数据有发布滞后，历史模型还可能修订。本页保留公开模型读数与其观测日期。</p
-      >
-      <a href="https://dollarliquidity.com/zh/methodology" target="_blank" rel="noopener noreferrer"
-        >完整方法与模型变更 ↗</a
-      >
-    </article>
-    <template v-if="lens"
-      ><header class="section-head"
-        ><h2>流动性透镜：量·价·构</h2
-        ><button @click="methodOpen = !methodOpen" :aria-expanded="methodOpen"
-          >如何理解这三个读数？</button
-        ></header
-      >
-      <div class="lens-grid"
-        ><article v-for="axis in axes" :key="axis.id" class="card"
-          ><h3>{{ axis.icon }} {{ axis.name }}</h3
-          ><p class="muted">{{ axis.description }}</p
-          ><strong class="stance">{{ label(axis.state) }}</strong>
-          <div class="gauge"><i :style="{ left: axis.dial + '%' }"></i></div
-          ><div class="scale"
-            ><span v-for="s in axis.scale" :key="s">{{ s }}</span></div
-          >
-          <div class="metrics"
-            ><div v-for="m in axis.metrics" :key="m[0]"
-              ><span>{{ m[0] }}</span
-              ><b>{{ m[1] }}</b></div
-            ></div
-          >
-          <p class="muted">{{ axis.sparkName }}</p>
-          <svg class="spark" viewBox="0 0 300 65" role="img" :aria-label="axis.name + '近期走势'">
-            <polyline
-              data-chart-kind="line"
-              :points="spark(axis.rows)"
-              fill="none"
-              stroke="#6b7d90"
-              stroke-width="1.5"
-            />
-          </svg>
-          <p class="muted">数据截至 {{ axis.date }}</p>
-        </article></div
-      >
-      <article class="card matrix"
-        ><h2>结构立场 × 战术脉冲</h2><p>慢变量与快变量并列观察，标记当前组合。</p
-        ><div class="matrix-grid"
-          ><span>结构立场 / 战术脉冲</span><span v-for="p in pulses" :key="p">{{ label(p) }}</span>
-          <template v-for="s in postures" :key="s"
-            ><span>{{ label(s) }}</span
-            ><div
-              v-for="p in pulses"
-              :key="p"
-              :class="{
-                current: lens.synthesis?.cell?.posture === s && lens.synthesis?.cell?.pulse === p,
-              }"
-              >{{ label(s) }} · {{ label(p)
-              }}<b v-if="lens.synthesis?.cell?.posture === s && lens.synthesis?.cell?.pulse === p"
-                >当前</b
-              ></div
-            ></template
+    <div v-if="lens" class="lens-grid"
+      ><article v-for="axis in axes" :key="axis.id" class="card"
+        ><h3>{{ axis.icon }} {{ axis.name }}</h3
+        ><p class="muted">{{ axis.description }}</p
+        ><strong class="stance">{{ label(axis.state) }}</strong>
+        <div class="gauge"><i :style="{ left: axis.dial + '%' }"></i></div
+        ><div class="scale"
+          ><span v-for="s in axis.scale" :key="s">{{ s }}</span></div
+        >
+        <div class="metrics"
+          ><div v-for="m in axis.metrics" :key="m[0]"
+            ><span>{{ m[0] }}</span
+            ><b>{{ m[1] }}</b></div
           ></div
         >
-        <p
-          >结构流量 {{ fmt(lens.quantity.flow) }}，财政流量
-          {{ fmt(lens.structure.tgaFlow) }} 万亿美元 / 6个月 · {{ lens.synthesis.dataAsOf }}</p
-        ></article
-      >
-    </template>
-    <footer
-      ><a href="https://dollarliquidity.com/zh" target="_blank" rel="noopener noreferrer"
-        >数据：Dollar Liquidity ↗</a
-      ><small>CC BY 4.0 · {{ regime?.dataAsOf || '—' }}</small
-      ><button @click="load">刷新</button></footer
+        <p class="muted">{{ axis.sparkName }}</p>
+        <svg class="spark" viewBox="0 0 300 65" role="img" :aria-label="axis.name + '近期走势'">
+          <polyline
+            data-chart-kind="line"
+            :points="spark(axis.rows)"
+            fill="none"
+            stroke="#6b7d90"
+            stroke-width="1.5"
+          />
+        </svg>
+        <p class="muted">数据截至 {{ axis.date }}</p>
+      </article></div
     >
   </section>
 </template>
@@ -156,8 +182,13 @@
   import ReferencePlot from '../components/ReferencePlot.vue';
 
   const { data, error, loading, load } = useReferenceBoard('liquidity');
-  const methodOpen = ref(false),
-    historyOpen = ref(false);
+  const views = [
+    { id: 'matrix', label: '结构立场 × 战术脉冲' },
+    { id: 'history', label: '历史走势' },
+    { id: 'method', label: '计算方法' },
+  ] as const;
+  const activeView = ref<(typeof views)[number]['id']>('matrix');
+  const historyLines = [{ key: 'tightnessScore', name: '流动性紧张度', color: '#a77916' }];
   const regime = computed(() => data.value?.dli_regime),
     lens = computed(() => data.value?.dli_lens);
   const history = computed(() => data.value?.dli_history?.dli || []);
@@ -333,27 +364,82 @@
 <style scoped>
   .liquidity-dashboard {
     min-width: 0;
-    margin-bottom: 24px;
+    margin-bottom: 14px;
     color: #17324d;
   }
 
-  .headline-grid {
-    display: grid;
-    grid-template-columns: 1.05fr 1fr;
-    gap: 20px;
-  }
-
   .card {
-    margin-bottom: 16px;
-    padding: 22px;
+    min-width: 0;
+    margin-bottom: 10px;
+    padding: 14px 16px;
     border: 1px solid #dfe8f1;
     border-radius: 13px;
     background: #fff;
   }
 
   h2 {
-    margin: 0 0 14px;
-    font-size: 20px;
+    margin: 0 0 8px;
+    font-size: 15px;
+  }
+
+  .dashboard-title {
+    margin-bottom: 10px;
+    font-size: 16px;
+  }
+
+  .overview {
+    display: grid;
+    grid-template-columns: minmax(300px, 36%) minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .overview-summary,
+  .overview-detail {
+    min-width: 0;
+  }
+
+  .overview-summary > .section-head {
+    margin: 0;
+  }
+
+  .overview-summary h3,
+  .overview-detail h3 {
+    margin: 0;
+    font-size: 13px;
+  }
+
+  .overview-detail {
+    padding-inline-start: 16px;
+    border-inline-start: 1px solid #e6edf4;
+  }
+
+  .score-details {
+    display: grid;
+    gap: 4px;
+    margin: 8px 0;
+    font-size: 12px;
+  }
+
+  .score-details > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+
+  .score-details dt {
+    min-width: 72px;
+    color: #60758a;
+  }
+
+  .score-details dd {
+    margin: 0;
+  }
+
+  .overview-summary .changes-title {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 12px 0 4px;
   }
 
   h3 {
@@ -376,21 +462,22 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin: 20px 0;
-    padding: 20px;
+    margin: 10px 0;
+    padding: 8px 12px;
     border: 1px solid #e6edf4;
     border-radius: 12px;
+    background: #f5f8fc;
   }
 
   .score strong {
     display: block;
-    color: #a77916;
-    font-size: 34px;
+    color: #173b60;
+    font-size: 26px;
   }
 
   .score b {
-    color: #a77916;
-    font-size: 34px;
+    color: #173b60;
+    font-size: 26px;
   }
 
   .score small {
@@ -400,7 +487,7 @@
   .gauge {
     position: relative;
     height: 8px;
-    margin-top: 24px;
+    margin-top: 12px;
     border-radius: 5px;
     background: linear-gradient(90deg, #4e98bd, #b48d3c, #c84e49);
   }
@@ -413,21 +500,20 @@
     transform: translateX(-50%);
     border: 2px solid white;
     border-radius: 50%;
-    background: #a77916;
+    background: #244b70;
     box-shadow: 0 0 0 1px #bdc9d3;
   }
 
   .scale {
     display: flex;
     justify-content: space-between;
-    margin: 10px 0 22px;
+    margin: 5px 0 10px;
     color: #7d90a1;
     font-size: 11px;
   }
 
   .actions,
-  .section-head,
-  footer {
+  .section-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -436,50 +522,51 @@
 
   .section-head {
     justify-content: space-between;
-    margin: 24px 0 14px;
+    margin: 12px 0 8px;
   }
 
-  .judgment {
-    padding-left: 16px;
-    border-left: 2px solid #158267;
-    font-size: 17px;
+  .actions {
+    gap: 6px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #e6edf4;
   }
 
   .change {
-    margin: 10px 0;
-    padding: 12px 15px;
-    border: 1px solid #e7edf5;
-    border-radius: 9px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: baseline;
+    gap: 8px;
+    padding: 4px 0;
+    border-bottom: 1px solid #edf1f6;
+    font-size: 12px;
   }
 
-  .change span {
-    display: block;
-    margin-top: 7px;
-    color: #72869c;
-    font-size: 12px;
+  .change span,
+  .change small {
+    font-variant-numeric: tabular-nums;
   }
 
   .lens-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px;
+    gap: 12px;
   }
 
   .stance {
     display: block;
-    margin-top: 22px;
-    color: #ad7715;
-    font-size: 26px;
+    margin-top: 8px;
+    color: #173b60;
+    font-size: 19px;
   }
 
   .metrics {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 6px;
   }
 
   .metrics > div {
-    padding: 10px;
+    padding: 6px 8px;
     border: 1px solid #e0e9f3;
     border-radius: 6px;
     background: #f6f9fc;
@@ -492,25 +579,26 @@
   }
 
   .metrics span {
-    margin-bottom: 7px;
+    margin-bottom: 2px;
     color: #7086a0;
   }
 
   .spark {
     width: 100%;
     height: 70px;
-    margin-top: 20px;
+    margin-top: 5px;
   }
 
   .matrix-grid {
     display: grid;
-    grid-template-columns: 130px repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(74px, max-content) repeat(3, minmax(0, 1fr));
     gap: 6px;
+    margin-top: 10px;
     font-size: 12px;
   }
 
   .matrix-grid > * {
-    padding: 17px 8px;
+    padding: 8px 5px;
     text-align: center;
   }
 
@@ -530,12 +618,44 @@
     color: #167c66;
   }
 
-  .education {
-    background: #f8fbfe;
-    line-height: 1.8;
+  .matrix-values {
+    margin: 8px 0 0;
+  }
+
+  .matrix-values small {
+    margin-inline-start: 8px;
+  }
+
+  .education-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 10px 0 6px;
+  }
+
+  .education-grid > div {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: #f6f9fc;
+  }
+
+  .education p {
+    margin: 4px 0 0;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .overview-history :deep(.chart-expand__surface:not([aria-modal='true']) .reference-plot) {
+    padding: 7px 0 0;
+    border: 0;
+  }
+
+  .overview-history :deep(.chart-expand__surface:not([aria-modal='true']) .plot) {
+    height: 290px;
   }
 
   .swap {
+    margin: 6px 0;
     color: #b74c4c;
     font-size: 12px;
   }
@@ -553,23 +673,36 @@
     cursor: pointer;
   }
 
+  button[aria-pressed='true'] {
+    border-color: #c9dcf6;
+    background: #edf4ff;
+    color: #165dff;
+  }
+
   a {
     color: #376f9d;
   }
 
-  footer {
-    padding: 10px 0;
-    font-size: 12px;
-  }
-
   @media (max-width: 1000px) {
-    .headline-grid,
+    .overview,
     .lens-grid {
       grid-template-columns: 1fr;
     }
 
+    .overview-detail {
+      padding: 10px 0 0;
+      border-top: 1px solid #e6edf4;
+      border-inline-start: 0;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .education-grid {
+      grid-template-columns: 1fr;
+    }
+
     .matrix-grid {
-      grid-template-columns: 80px repeat(3, minmax(0, 1fr));
+      grid-template-columns: 70px repeat(3, minmax(0, 1fr));
     }
   }
 </style>

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test('overview omits the funding Demo and keeps other capital categories accessible', async ({
+test('capital categories keep real research and consolidate related indicators', async ({
   page,
 }, testInfo) => {
   await page.route('**/*', (route) =>
@@ -20,14 +20,14 @@ test('overview omits the funding Demo and keeps other capital categories accessi
         },
         macro: {},
         moneyCreditGap: [],
-        unlockWeeks: [],
+        unlockWeeks: [{ date: '2026-11-09', value: '80' }],
         etf: { rows: [] },
         handbook: {
           source: '隔离验收数据',
           fetchedAt: '2026-11-09T00:00:00Z',
           institutions: [
             { date: '2026-03-31', fund: '1000', insurance: '500', broker: '200' },
-            { date: '2026-06-30', fund: '1234', insurance: '567' },
+            { date: '2026-06-30', fund: '1234', insurance: '567', qfii: '120' },
             { date: '2026-09-30', fund: '1500', insurance: '450', broker: '270' },
           ],
           issues: [{ date: '2026-09-01', stock: '100', mixed: '200' }],
@@ -99,71 +99,12 @@ test('overview omits the funding Demo and keeps other capital categories accessi
   await expect(mode).toHaveCount(0);
   await expect(panel.locator('.handbook-demo')).toHaveCount(0);
   await panel.getByRole('button', { name: '公募', exact: true }).click();
-  await expect(mode).toHaveCount(0);
-  await expect(panel.locator('.handbook-demo')).toHaveCount(2);
-  await expect(panel.locator('.demo-directory')).toHaveCount(0);
-  const allocation = panel.getByRole('region', {
-    name: '行业配置、环比与历史分位 · Demo',
-    exact: true,
-  });
-  const holdings = panel.getByRole('region', {
-    name: 'A股前二十大重仓股与季度变化 · Demo',
-    exact: true,
-  });
-  await expect(allocation.locator('tbody tr')).toHaveCount(13);
-  await expect(holdings.locator('tbody tr')).toHaveCount(20);
-  expect(
-    await panel.evaluate((el) =>
-      Array.from(el.children)
-        .slice(-3)
-        .map((c) => c.getAttribute('aria-label')),
-    ),
-  ).toEqual([
-    '扩展研究 · 行业持股偏好',
-    '行业配置、环比与历史分位 · Demo',
-    'A股前二十大重仓股与季度变化 · Demo',
-  ]);
-  await allocation.getByRole('button', { name: '按环比排序', exact: true }).click();
-  const changes = await allocation
-    .locator('tbody tr')
-    .evaluateAll((rows) => rows.map((r) => Number(r.children[3].textContent?.replaceAll(',', ''))));
-  expect(changes).toEqual([...changes].sort((a, b) => b - a));
-  await allocation.getByRole('combobox').selectOption('2025-12-31');
-  await expect(allocation.locator('caption')).toContainText('2025-12-31 · Demo · 模拟数据');
-  await allocation.getByPlaceholder('证券、行业或机构').fill('电子');
-  await expect(allocation.locator('tbody tr')).toHaveCount(1);
-  await allocation.getByPlaceholder('证券、行业或机构').clear();
-  await holdings.getByPlaceholder('证券、行业或机构').fill('示例证券01');
-  await expect(holdings.locator('tbody tr')).toHaveCount(1);
-  await holdings.getByPlaceholder('证券、行业或机构').clear();
-  await holdings
-    .getByRole('button', { name: '放大图表：A股前二十大重仓股与季度变化 · Demo', exact: true })
-    .click();
-  const expanded = holdings.getByRole('dialog');
-  await expect(expanded.locator('caption')).toContainText('Demo · 模拟数据');
-  await expanded
-    .getByRole('button', { name: '关闭放大：A股前二十大重仓股与季度变化 · Demo', exact: true })
-    .click();
-  await page.setViewportSize({ width: 1920, height: 1100 });
-  await allocation.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: testInfo.outputPath('funds-allocation-demo-desktop.png') });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await holdings.scrollIntoViewIfNeeded();
-  const mobileMask = page.locator('.ant-drawer-mask');
-  if (await mobileMask.isVisible()) {
-    await mobileMask.click({ position: { x: 380, y: 800 } });
-    await expect(mobileMask).toBeHidden();
-  }
-  await holdings.scrollIntoViewIfNeeded();
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-  ).toBeTruthy();
-  await page.screenshot({ path: testInfo.outputPath('funds-holdings-demo-mobile.png') });
-  await page.setViewportSize({ width: 1920, height: 1100 });
+  await expect(panel.getByRole('navigation', { name: '公募研究分类' })).toHaveCount(0);
+  await expect(panel.getByRole('region', { name: '公募规模与发行' })).toBeVisible();
+  await expect(panel.locator('.handbook-demo, .metric-strip')).toHaveCount(0);
   await panel.getByRole('button', { name: '其他资金', exact: true }).click();
-  await expect(mode).toHaveCount(0);
   const categoryNav = panel.getByRole('navigation', { name: '其他资金分类' });
-  await expect(categoryNav.locator('button > span')).toHaveText([
+  await expect(categoryNav.getByRole('button')).toHaveText([
     '外资',
     '险资',
     '养老资金',
@@ -173,85 +114,71 @@ test('overview omits the funding Demo and keeps other capital categories accessi
     '融资需求',
     '银行理财',
   ]);
-  const expectedDemos: Record<string, string[]> = {
-    外资: ['外资前十大行业持仓变迁', '外资股票市值及A股市值占比'],
-    险资: ['险资行业配置与估值剔除', '新增保费与潜在权益配置'],
-    养老资金: ['企业年金积累规模与收益', '职业年金投资运营规模', '社保持股市值与估值剔除变化'],
-    居民资金: ['新开户与市场表现'],
-    私募: [],
-    产业资本: ['产业资本增持、减持与净额'],
-    融资需求: ['IPO、再融资、回购与分红'],
-    银行理财: [],
+  const expectedHeadings = {
+    外资: '境外持有境内人民币股票市值',
+    险资: '人身险公司资金配置比例',
+    养老资金: '全国社保基金资产规模',
+    居民资金: '上交所个人A股新开户',
+    私募: '私募证券基金存续规模',
+    产业资本: '回购与股东增减持',
+    融资需求: '股票发行规模 · 月度',
+    银行理财: '理财权益配置比例',
   };
-  for (const [name, titles] of Object.entries(expectedDemos)) {
-    await categoryNav.getByRole('button', { name: new RegExp('^' + name) }).click();
-    await expect(mode).toHaveCount(0);
-    const demos = panel.locator('.capital-handbook > .handbook-demo');
-    await expect(demos).toHaveCount(titles.length + Number(name === '外资'));
-    await expect(demos.locator('.analysis-heading h3')).toHaveText(titles);
-    if (titles.length) {
-      await expect(demos.locator('.demo-badge')).toHaveText(titles.map(() => '模拟数据'));
-      expect(
-        await panel.locator('.capital-handbook').evaluate(
-          (el, count) =>
-            Array.from(el.children)
-              .slice(-count)
-              .every((child) => child.classList.contains('handbook-demo')),
-          titles.length,
-        ),
-      ).toBeTruthy();
+  for (const [category, title] of Object.entries(expectedHeadings)) {
+    await categoryNav.getByRole('button', { name: category, exact: true }).click();
+    await expect(panel.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    await expect(panel.locator('.handbook-demo, .metric-strip')).toHaveCount(0);
+    if (category === '外资') {
+      await panel.getByRole('button', { name: 'QFII披露持股', exact: true }).click();
+      const qfii = panel.getByRole('group', { name: '外资 · QFII披露持股市值', exact: true });
+      await expect(qfii.getByRole('heading')).toBeVisible();
+      await qfii.getByRole('button', { name: '查看数据', exact: true }).click();
+      await expect(qfii.getByRole('cell', { name: '120', exact: true })).toBeVisible();
+      await expect(panel.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
     }
-    if (name === '外资') {
-      const comparison = panel.getByRole('region', {
-        name: '外资流量与宏观变量 · Demo',
-        exact: true,
-      });
-      let flow: string | null = null;
-      for (const id of ['foreign-pmi', 'foreign-yield', 'foreign-fx', 'foreign-relative']) {
-        await comparison
-          .locator('header')
-          .getByLabel('外资比较变量', { exact: true })
-          .selectOption(id);
-        await comparison.getByRole('button', { name: '查看数据', exact: true }).click();
-        const currentFlow = await comparison
-          .locator('tbody tr')
-          .first()
-          .locator('td')
-          .first()
-          .textContent();
-        if (flow === null) flow = currentFlow;
-        expect(currentFlow).toBe(flow);
-        await expect(comparison.locator('thead th')).toHaveCount(3);
-      }
-    }
-    if (name === '居民资金') {
+    if (category === '险资') {
+      await panel.getByLabel('险资机构类型').selectOption('property');
+      await panel.getByRole('button', { name: '配置余额', exact: true }).click();
       await expect(
-        panel.getByRole('heading', { name: '上交所个人A股新开户', exact: true }),
+        panel.getByRole('heading', { name: '财产险公司资金配置账面余额' }),
       ).toBeVisible();
-      const annual = panel.locator('.capital-bars').filter({ hasText: '个人A股新开户年度累计' });
-      await expect(annual).toHaveCount(0);
-      await expect(
-        panel.getByRole('heading', { name: '个人A股开户季节性', exact: true }),
-      ).toHaveCount(0);
+      await panel.getByRole('button', { name: '保费收入', exact: true }).click();
+      await expect(panel.getByLabel('险资机构类型')).toHaveCount(0);
     }
-    if (name === '银行理财') {
-      await expect(panel.getByLabel('银行理财规模摘要', { exact: true })).toContainText('30.5');
+    if (category === '养老资金') {
+      await panel.getByRole('button', { name: '企业年金', exact: true }).click();
+      await panel.getByRole('button', { name: '收益率', exact: true }).click();
+      await expect(panel.getByRole('heading', { name: '企业年金投资收益率' })).toBeVisible();
+      await panel.getByRole('button', { name: '职业年金', exact: true }).click();
+      await expect(panel.getByRole('heading', { name: '全国职业年金投资运营规模' })).toBeVisible();
+      await expect(panel.getByRole('group', { name: '养老资金指标' })).toHaveCount(0);
+    }
+    if (category === '私募') {
+      await panel.getByRole('button', { name: '基金数量', exact: true }).click();
+      await expect(panel.getByRole('heading', { name: '私募证券基金数量' })).toBeVisible();
+    }
+    if (category === '融资需求') {
+      await panel.getByRole('button', { name: '增发与分红实施', exact: true }).click();
       await expect(
-        panel.getByRole('heading', { name: '理财权益配置比例', exact: true }),
+        panel.getByRole('heading', { name: 'A股增发与现金分红实施 · 月度' }),
       ).toBeVisible();
-      const history = panel
-        .locator('.financing-chart')
-        .filter({ hasText: '银行理财存续与投资规模' });
-      await expect(history).toHaveCount(0);
-      await expect(panel.getByRole('heading', { name: '理财资产配置', exact: true })).toHaveCount(
-        0,
-      );
+      const unlock = panel.getByRole('region', { name: '解禁日历', exact: true });
+      await unlock.getByRole('button', { name: '周汇总', exact: true }).click();
+      await unlock.getByRole('button', { name: '查看数据', exact: true }).click();
+      await expect(unlock.getByRole('cell', { name: '80', exact: true })).toBeVisible();
+      await unlock.getByRole('button', { name: '日历', exact: true }).click();
+      await expect(unlock.getByLabel('解禁窗口')).toBeVisible();
+    }
+    if (category === '银行理财') {
+      const chart = panel.getByRole('group', { name: '理财权益配置比例', exact: true });
+      await expect(chart.getByLabel('银行理财规模摘要')).toContainText('30.5');
     }
   }
   await panel.getByRole('button', { name: '总览', exact: true }).click();
   await expect(mode).toHaveCount(0);
   await expect(demo).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
+  const mobileMask = page.locator('.ant-drawer-mask');
   if (await mobileMask.isVisible()) {
     await mobileMask.click({ position: { x: 380, y: 800 } });
     await expect(mobileMask).toBeHidden();
@@ -358,7 +285,7 @@ test('capital summary and ETF controls share the workspace header while intraday
   await page.screenshot({ path: testInfo.outputPath('capital-mobile.png') });
 });
 
-test('public funds combine size and share changes and reveal fund tracking only after search', async ({
+test('public funds switch independent statistics and open archive details only on demand', async ({
   page,
 }) => {
   await page.route('**/*', (route) =>
@@ -389,6 +316,14 @@ test('public funds combine size and share changes and reveal fund tracking only 
                 moneyAssets: '100000',
                 stockShares: '21000',
                 mixedShares: '32000',
+              },
+              {
+                date: '2026-08-31',
+                basis: 'open',
+                stockAssets: '29000',
+                mixedAssets: '39500',
+                stockShares: '20000',
+                mixedShares: '31500',
               },
               {
                 date: '2026-09-30',
@@ -457,36 +392,46 @@ test('public funds combine size and share changes and reveal fund tracking only 
   await page.getByPlaceholder('请输入密码').fill(process.env.E2E_CEO_PASSWORD!);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   const panel = page.getByRole('region', { name: 'A股资金面', exact: true });
-  await expect(panel.getByRole('heading', { name: '规模与份额变化', exact: true })).toBeVisible();
-  for (const title of ['公募基金资产净值', '股票与混合基金份额月变化', '新成立股票、混合基金份额'])
-    await expect(panel.getByRole('heading', { name: title, exact: true })).toBeVisible();
-  for (const title of [
-    '股票基金',
-    '混合基金',
-    '债券基金',
-    '货币市场基金',
-    '新成立基金数量',
-    '权益类基金发行季节性',
-    '股票与混合基金份额',
-  ])
-    await expect(panel.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
-  await expect(panel.getByRole('navigation', { name: '资金面数据模式' })).toHaveCount(0);
-  const holdingPreference = panel
-    .locator('.capital-bars')
-    .filter({ hasText: '基金 · 行业持股比例' });
-  await expect(holdingPreference).toBeVisible();
-  await holdingPreference.scrollIntoViewIfNeeded();
-  await expect(holdingPreference.locator('canvas, svg').last()).toBeVisible();
+  const scale = panel.getByRole('region', { name: '公募规模与发行' });
+  const metrics = scale.getByRole('group', { name: '公募规模与发行指标' });
+  await expect(scale.getByRole('heading', { name: '公募基金资产净值', exact: true })).toBeVisible();
+  await expect(panel.locator('.handbook-demo')).toHaveCount(0);
+  await expect(panel.getByRole('region', { name: '公募持仓跟踪' })).toBeVisible();
+  await expect(scale.locator('.financing-chart')).toHaveCount(1);
+  await metrics.getByRole('button', { name: '份额月变化', exact: true }).click();
+  await scale.getByRole('button', { name: '查看数据', exact: true }).click();
+  await expect(scale.locator('tbody tr').first()).toContainText('1,000');
+  await scale.getByLabel('统计口径').selectOption('open');
+  await expect(scale.locator('tbody tr')).toHaveCount(1);
+  await expect(scale.locator('tbody tr').first().locator('td')).toHaveText(['—', '—']);
+  await metrics.getByRole('button', { name: '新发份额', exact: true }).click();
+  await expect(scale.getByLabel('统计口径')).toHaveCount(0);
+  await expect(scale.locator('tbody tr').first()).toContainText('200');
+  await metrics.getByRole('button', { name: '资产净值', exact: true }).click();
+  await expect(scale.getByLabel('统计口径')).toHaveValue('open');
+  await expect(scale.locator('tbody tr')).toHaveCount(1);
+  await expect(scale.locator('tbody tr').first()).toContainText('29,000');
+
+  const holding = panel.getByRole('region', { name: '公募规模与持股' });
   await expect(
-    panel.getByRole('heading', { name: '扩展研究 · 行业持股偏好', exact: true }),
+    holding.getByRole('heading', { name: '基金 · 行业持股比例', exact: true }),
   ).toBeVisible();
-  await expect(panel.getByRole('heading', { name: '行业配置', exact: true })).toBeVisible();
+  await holding.getByRole('button', { name: '行业历史', exact: true }).click();
+  await expect(
+    holding.getByRole('heading', { name: '电子 · 基金持股比例历史', exact: true }),
+  ).toBeVisible();
+
+  const archive = panel.getByRole('navigation', { name: '公募档案视图' });
+  await archive.getByRole('button', { name: '行业配置', exact: true }).click();
+  await expect(panel.getByRole('heading', { name: '基金组合行业配置', exact: true })).toBeVisible();
+  await archive.getByRole('button', { name: '重仓股', exact: true }).click();
   const stocks = panel.getByRole('region', { name: '公募重仓股排行', exact: true });
   await expect(stocks.locator('tbody tr')).toHaveCount(20);
   await panel.getByPlaceholder('名称 / 代码', { exact: true }).fill('股票01');
   await expect(stocks.locator('tbody tr')).toHaveCount(1);
   await panel.getByPlaceholder('名称 / 代码', { exact: true }).clear();
   await expect(stocks.locator('tbody tr')).toHaveCount(20);
+  await archive.getByRole('button', { name: '基金查询', exact: true }).click();
   const list = panel.getByRole('region', { name: '基金列表', exact: true });
   await expect(list).toHaveCount(0);
   const search = panel.getByPlaceholder('基金、代码、现任经理');

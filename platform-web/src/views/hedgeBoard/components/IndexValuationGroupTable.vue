@@ -1,7 +1,10 @@
 <template>
   <section
     class="valuation-group"
-    :class="{ 'valuation-group--industry': industryComparison }"
+    :class="{
+      'valuation-group--industry': industryComparison,
+      'valuation-group--custom-metrics': metricColumns,
+    }"
     :aria-label="group.name"
   >
     <header class="group-heading" :class="{ 'group-heading--custom': $slots.heading }">
@@ -13,7 +16,7 @@
     <p :id="tierNoteId" class="tier-note">
       估值判断按主指标近10年分位分档。≤{{ lowRank }}% 低估，{{ lowRank }}% &lt; 分位 &lt;
       {{ midRank }}% 合理偏低，{{ midRank }}% ≤ 分位 &lt; {{ highRank }}% 合理偏高，≥{{ highRank }}%
-      高估。主指标为股息率时，使用 100% 减原分位。
+      高估。主指标为股息率时，使用 100% 减原分位。<slot name="note"></slot>
     </p>
     <div class="group-scroll" tabindex="0" :aria-label="`${group.name}数据表`">
       <table>
@@ -65,15 +68,18 @@
                 >
               </div>
             </th>
-            <template v-if="industryComparison">
-              <th
-                v-for="label in industryColumns"
-                :key="label"
-                scope="col"
-                class="industry-column"
-                >{{ label }}</th
+            <th
+              v-for="column in industryComparison?.columns"
+              :key="column.key"
+              scope="col"
+              class="industry-column"
+            >
+              <button
+                v-bind="sortAttributes(column.key, column.label)"
+                @click="sortBy(column.key)"
+                >{{ column.label }}</button
               >
-            </template>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -83,16 +89,20 @@
             :class="{ selected: row.chartId === selectedId && row.chartId }"
           >
             <th scope="row">
-              <button
-                v-if="row.chartId"
-                type="button"
-                class="chart-link"
-                @click="$emit('select', row.chartId)"
-              >
-                {{ row.name }}
-              </button>
-              <template v-else>{{ row.name }}</template>
-              <small class="index-code">{{ row.code }}</small>
+              <slot name="row-name" :label="row.name" :code="row.code">
+                <button
+                  v-if="row.chartId"
+                  type="button"
+                  class="chart-link"
+                  @click="$emit('select', row.chartId)"
+                >
+                  {{ row.name }}
+                </button>
+                <template v-else>{{ row.name }}</template>
+              </slot>
+              <small class="index-code">
+                <slot name="row-code" :code="row.code">{{ row.code }}</slot>
+              </small>
             </th>
             <td
               ><span class="metric-badge" :data-metric="row.primaryId">{{
@@ -145,7 +155,17 @@
                 <strong v-else>{{ showValue(cell.value, cell.unit) }}</strong>
                 <small v-if="cell.date && cell.date !== seriesDate">{{ cell.date }}</small>
               </div>
-              <div class="rank-grid">
+              <div
+                v-if="
+                  industryComparison &&
+                  cell.value != null &&
+                  (cell.id === 'dividend' ? cell.value < 0 : cell.value <= 0)
+                "
+                class="valuation-not-applicable"
+                title="当前估值不符合历史分位计算口径"
+                >分位不适用</div
+              >
+              <div v-else class="rank-grid">
                 <span
                   v-for="rank in cell.ranks"
                   :key="rank.window"
@@ -154,13 +174,25 @@
                     'rank-low': cell.id !== 'dividend' && rank.value != null && rank.value < 20,
                     'rank-high': cell.id !== 'dividend' && rank.value != null && rank.value > 80,
                   }"
-                  >{{ showValue(rank.value, '%') }}<sup v-if="rank.short">*</sup></span
+                  >{{
+                    industryComparison && rank.insufficient
+                      ? '样本不足'
+                      : showValue(rank.value, '%')
+                  }}<sup v-if="rank.short">*</sup></span
                 >
               </div>
             </td>
-            <template v-if="industryComparison">
-              <td v-for="label in industryColumns" :key="label" class="industry-column">-</td>
-            </template>
+            <td v-for="cell in row.comparisonCells" :key="cell.key" class="industry-column">
+              {{ showValue(cell.value, cell.unit) }}
+            </td>
+          </tr>
+          <tr v-if="!rows.length && $slots.empty">
+            <td
+              :colspan="4 + metrics.length + (industryComparison?.columns.length ?? 0)"
+              class="unavailable group-empty"
+            >
+              <slot name="empty"></slot>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -170,41 +202,35 @@
 
 <script setup lang="ts">
   import { computed, ref } from 'vue';
-  import type { IndexValuationChart } from '@/api/equityObservatory';
+  import type { EquityValue, IndexValuationChart } from '@/api/equityObservatory';
   import type { ObservationGroup } from './indexValuationSnapshot';
-  import { hasShortValuationHistory, valuationStats } from './indexValuationStats';
+  import { finiteValue, hasShortValuationHistory, valuationStats } from './indexValuationStats';
+
+  type MetricColumn = { id: string; label: string; unit: string };
 
   const props = defineProps<{
     group: ObservationGroup;
     charts?: Map<string, IndexValuationChart>;
     asOf: string;
     selectedId?: string;
-    industryComparison?: boolean;
+    metricColumns?: readonly MetricColumn[];
+    industryComparison?: {
+      columns: ReadonlyArray<{ key: string; label: string; unit: string }>;
+      values: Map<string, Record<string, EquityValue | undefined>>;
+    };
   }>();
   defineEmits<{ select: [index: string, metric?: string] }>();
   const tierNoteId = computed(() => `valuation-tier-note-${props.group.name}`);
 
-  const metrics = [
+  const defaultMetrics = [
     { id: 'pe', label: 'PE TTM', unit: '倍' },
     { id: 'pb', label: 'PB MRQ', unit: '倍' },
     { id: 'ps', label: '市销率（PS TTM）', unit: '倍' },
     { id: 'dividend', label: '股息率 TTM', unit: '%' },
     { id: 'peLyr', label: 'PE LYR', unit: '倍' },
   ] as const;
+  const metrics = computed(() => props.metricColumns ?? defaultMetrics);
   const windows = [3, 5, 10, 15] as const;
-  const industryColumns = [
-    '样本数',
-    '当日涨跌中位数',
-    '上涨占比',
-    'PE中位数',
-    'PB中位数',
-    '破净占比',
-    '成交额占比',
-    '占比分位',
-    '换手中位数',
-    '换手分位',
-    '历史样本',
-  ];
   const missingValue = computed(() => (props.industryComparison ? '-' : '—'));
   const tenYearIndex = windows.indexOf(10);
   const primaryIds = { PE: 'pe', PB: 'pb', PS: 'ps', DY: 'dividend' } as const;
@@ -219,7 +245,7 @@
       : value.toLocaleString('en-US', { maximumFractionDigits: 2 }) + unit;
   }
 
-  function metricCell(metric: (typeof metrics)[number], chart: IndexValuationChart | undefined) {
+  function metricCell(metric: MetricColumn, chart: IndexValuationChart | undefined) {
     const series = chart?.metrics.find((item) => item.id === metric.id);
     const frequency = series?.rankFrequency;
     const stats = series?.history.length
@@ -237,16 +263,20 @@
       ranks: windows.map((window, i) => {
         const stat = stats[i];
         const value = stat?.rank ?? null;
+        const insufficient = stat?.value != null && stat.count < stat.minimum;
+        const coverageNote = insufficient
+          ? ` · 至少需要 ${stat.minimum} 个有效样本`
+          : value == null
+          ? ' · 最新值无有效分位'
+          : '';
         const short =
           value != null && hasShortValuationHistory(window, props.asOf, stat?.start, frequency);
         const detail = stat?.count
           ? `${window}年窗口 · ${stat.count}个${frequency === 'month' ? '月度' : '有效'}样本 · ${
               stat.start
-            } 至 ${stat.end}${
-              short ? ' · 历史不足该年限' : value == null ? ' · 有效样本不足或最新值无有效分位' : ''
-            }`
+            } 至 ${stat.end}${short ? ' · 历史不足该年限' : coverageNote}`
           : `${window}年分位暂无数据`;
-        return { window, value, short, detail };
+        return { window, value, short, detail, insufficient };
       }),
     };
   }
@@ -261,7 +291,7 @@
       const chart = props.charts?.get(code.split('.')[0]);
       const chartId = chart?.id;
       const primaryId = primaryIds[metric];
-      const cells = metrics.map((definition) => metricCell(definition, chart));
+      const cells = metrics.value.map((definition) => metricCell(definition, chart));
       const primary = cells.find((cell) => cell.id === primaryId)!;
       const { value: mainRank, short: primaryRankShort } = primary.ranks[tenYearIndex];
       const primaryRank = mainRank != null && metric === 'DY' ? 100 - mainRank : mainRank;
@@ -286,6 +316,13 @@
         sortValues[cell.id] = cell.value;
         for (const rank of cell.ranks) sortValues[`${cell.id}:${rank.window}`] = rank.value;
       }
+      const comparison = props.industryComparison;
+      const values = comparison?.values.get(code);
+      const comparisonCells = (comparison?.columns || []).map(({ key, unit }) => {
+        const value = finiteValue(values?.[key]);
+        sortValues[key] = value;
+        return { key, unit, value };
+      });
       return {
         name,
         code,
@@ -296,6 +333,7 @@
         primaryRankShort,
         tier,
         cells,
+        comparisonCells,
         sortValues,
       };
     }),
@@ -410,12 +448,24 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .valuation-group--custom-metrics table {
+    min-width: max(2210px, 120%);
+  }
+
   .valuation-group--industry table {
     min-width: max(3260px, 120%);
   }
 
   .industry-column {
     width: 112px;
+  }
+
+  .industry-column button {
+    white-space: normal;
+  }
+
+  .group-empty {
+    text-align: left;
   }
 
   .valuation-metric + .industry-column {
@@ -545,6 +595,11 @@
     align-items: baseline;
     justify-content: center;
     gap: 5px;
+  }
+
+  .valuation-not-applicable {
+    color: #596f87;
+    font-size: 12px;
   }
 
   .metric-value button {

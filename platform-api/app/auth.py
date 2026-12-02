@@ -301,7 +301,10 @@ def permission_for_request(method: str, path: str) -> str:
     if path.startswith("/api/v1/me/workspace/"):
         return "profile.read_self" if method.upper() in {"GET", "HEAD"} else "profile.update_self"
     normalized_method = method.upper()
-    if normalized_method == "POST" and path == "/api/v1/research/strategies/scenario":
+    if normalized_method == "POST" and path in {
+        "/api/v1/research/strategies/scenario",
+        "/api/v1/research/strategies/cross-spread/scenario",
+    }:
         return "research.read"
     if normalized_method == "POST" and (
         path in {"/api/v1/research/strategies/experiments", "/api/v1/research/strategies/drafts"}

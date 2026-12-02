@@ -1,160 +1,157 @@
 <template>
   <section class="research-workspace">
-    <header class="research-toolbar research-card">
-      <label
-        >交易所<select v-model="venue"
-          ><option>Bybit</option
-          ><option disabled>Binance · 未接入</option
-          ><option disabled>OKX · 未接入</option></select
-        ></label
-      >
-      <strong>{{ pairId === 'cross-gold' ? 'XAUTUSDT − XAUUSD' : 'BTCUSDT 永续 − 现货' }}</strong>
-      <label
-        >方向<select v-model="direction"
-          ><option value="buy_spread">买价差</option
-          ><option value="sell_spread">卖价差</option></select
-        ></label
-      >
-      <label
-        >数量（{{ pairId === 'cross-gold' ? '盎司' : 'BTC' }}）<input
-          v-model="quantity"
-          inputmode="decimal"
-      /></label>
-      <label
-        >开始<input v-model="start" type="datetime-local" @change="followRecent = false"
-      /></label>
-      <label
-        >结束<input v-model="end" type="datetime-local" @change="followRecent = false"
-      /></label>
-      <label
-        >样本<select v-model="view"
-          ><option value="valid">研究有效</option
-          ><option value="all">全部观测</option></select
-        ></label
-      >
-      <button type="button" :disabled="historyLoading" @click="loadHistory">查询已采集历史</button>
-      <button type="button" @click="recentWindow">最近 5 分钟</button>
-      <label><input v-model="followRecent" type="checkbox" />跟随最新窗口</label>
-      <button type="button" @click="showStatus = !showStatus">采集状态</button>
-    </header>
-    <p
-      >新增买卖报价与价差按分钟采样，价格历史保留一分钟K线；分钟内触价与50档深度回放不在采样数据覆盖范围内。</p
-    >
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="latest?.data?.quality?.length" role="status">
-      当前样本限制：{{ latest.data.quality.map(qualityLabel).join('、') }}
-    </p>
-    <aside v-if="showStatus" class="research-card status-grid" aria-label="采集状态">
-      <span>采集：{{ status?.data?.consumer?.status || '未启用' }}</span>
-      <span>归档至：{{ status?.publishedThrough || '暂无' }}</span>
-      <span>保存容量：{{ status?.data?.bytes ?? '未知' }} 字节</span>
-      <span>磁盘剩余：{{ status?.data?.diskFreeBytes ?? '未知' }} 字节</span>
-      <span>按当前窗口估算每日：{{ status?.data?.projectedBytesPerDay ?? '覆盖不足' }} 字节</span>
-      <span>分片：{{ status?.data?.parts ?? '未知' }}</span>
-      <span
-        >图表索引：{{ status?.data?.projection?.processedParts ?? 0 }} /
-        {{ status?.data?.projection?.publishedParts ?? 0 }} 分片</span
-      >
-      <span>落盘：{{ captureState?.lastDurableAt || '暂无' }}</span>
-      <span
-        >源缺口：{{
-          captureState?.error || status?.data?.consumer?.error || '未报告；不代表完整'
-        }}</span
-      >
-      <span>备份：{{ status?.data?.backup || '未验证' }}</span>
-      <span>历史闭市日历：{{ status?.data?.calendarCoverage || '未验证' }}</span>
-      <span v-for="(source, name) in captureState?.sources || {}" :key="name">
-        {{ name }}：{{ sourceLabel(source.status) }}
-        {{ source.reason ? ` · ${source.reason}` : '' }}
-        {{ source.clock === 'unverified' ? ' · 源时钟未验证' : '' }}
-      </span>
-      <p>关闭页面后由服务持续采集。查询与刷新只读取已发布数据，不回补历史。</p>
-    </aside>
-    <FundingMarketBoard
-      v-if="pairId === 'funding-btc'"
-      :data="boardData"
-      exchange="Bybit"
-      selected-range="current"
-      selected-symbol="BTC"
-      selected-resolution="原生记录"
-      :range-options="[{ value: 'current', label: '当前指示资费' }]"
-      v-model:symbols="fundingSymbols"
-      v-model:search="fundingSearch"
-      v-model:sort="fundingSort"
-    />
-    <ResearchHistoryPanel
-      :pair-id="pairId"
-      :symbols="fundingSymbolOptions"
-      v-model:symbol="selectedFundingSymbol"
-      v-model:resolution="fundingResolution"
-    />
-    <FundingDetailPanel
-      v-if="pairId === 'funding-btc'"
-      :rows="history?.data?.rows || []"
-      :borrow-rows="borrowObservations"
-      :symbol="selectedFundingSymbol"
-      :symbol-options="fundingSymbolOptions"
-      :range-days="basisRangeDays"
-      :resolution="basisResolution"
-      @update:symbol="selectedFundingSymbol = $event"
-      @update:range-days="onBasisRangeChange"
-      @update:resolution="onBasisResolutionChange"
-    />
-    <CrossVenueResearchAnalysis v-else :history="history" :latest="latest" />
-    <p v-if="historyLoading" role="status">正在读取所选窗口的已采集历史…</p>
-    <p v-if="historyError" role="alert">{{ historyError }}</p>
-    <div class="research-main">
-      <article class="research-card">
-        <h3>单次收益情景</h3>
-        <label>入场价差<input v-model="entry" inputmode="decimal" /></label>
-        <label>退出价差<input v-model="target" inputmode="decimal" /></label>
-        <label>持有秒数<input v-model="holding" inputmode="numeric" /></label>
-        <label>开平仓总手续费<input v-model="fees" placeholder="未知" inputmode="decimal" /></label>
+    <template v-if="!embeddedExperiment">
+      <header class="research-toolbar research-card">
         <label
-          >额外执行成本<input v-model="executionCost" placeholder="未知" inputmode="decimal"
+          >交易所<select v-model="venue"
+            ><option>Bybit</option
+            ><option disabled>Binance · 未接入</option
+            ><option disabled>OKX · 未接入</option></select
+          ></label
+        >
+        <strong>{{ pairId === 'cross-gold' ? 'XAUTUSDT − XAUUSD' : 'BTCUSDT 现货 − 永续' }}</strong>
+        <label
+          >方向<select v-model="direction"
+            ><option value="buy_spread">{{ isFunding ? '卖基差' : '买价差' }}</option
+            ><option value="sell_spread">{{ isFunding ? '买基差' : '卖价差' }}</option></select
+          ></label
+        >
+        <label
+          >数量（{{ pairId === 'cross-gold' ? '盎司' : 'BTC' }}）<input
+            v-model="quantity"
+            inputmode="decimal"
         /></label>
-        <label><input v-model="zeroFundingScenario" type="checkbox" />明确假设本次资金费为 0</label>
-        <label v-if="pairId === 'cross-gold'"
-          ><input v-model="zeroSwapScenario" type="checkbox" />明确假设本次 Swap 为 0</label
+        <label
+          >开始<input v-model="start" type="datetime-local" @change="followRecent = false"
+        /></label>
+        <label
+          >结束<input v-model="end" type="datetime-local" @change="followRecent = false"
+        /></label>
+        <label
+          >样本<select v-model="view"
+            ><option value="valid">研究有效</option
+            ><option value="all">全部观测</option></select
+          ></label
         >
-        <label v-if="pairId === 'cross-gold'"
-          ><input v-model="fxScenario" type="checkbox" />USD/USDT 按 1:1 情景估值</label
+        <button type="button" :disabled="historyLoading" @click="loadHistory"
+          >查询已采集历史</button
         >
-        <details
-          ><summary>资金费与借贷情景</summary>
-          <label>假设结算费率（小数）<input v-model="fundingRate" placeholder="未知" /></label>
-          <label>假设结算标记价格<input v-model="markPrice" placeholder="未知" /></label>
-          <label>结算时间<input v-model="settlementTime" type="datetime-local" /></label>
-          <label>借款金额<input v-model="borrowAmount" placeholder="留空为自有资金" /></label>
-          <label>每小时借款利率（小数）<input v-model="hourlyRate" placeholder="未知" /></label>
+        <button type="button" @click="recentWindow">最近 5 分钟</button>
+        <label><input v-model="followRecent" type="checkbox" />跟随最新窗口</label>
+        <button type="button" @click="showStatus = !showStatus">采集状态</button>
+      </header>
+      <p
+        >新增买卖报价与{{
+          pairValueLabel
+        }}按分钟采样，价格历史保留一分钟K线；分钟内触价与50档深度回放不在采样数据覆盖范围内。</p
+      >
+      <p v-if="error" role="alert">{{ error }}</p>
+      <p v-if="latest?.data?.quality?.length" role="status">
+        当前样本限制：{{ latest.data.quality.map(qualityLabel).join('、') }}
+      </p>
+      <aside v-if="showStatus" class="research-card status-grid" aria-label="采集状态">
+        <span>采集：{{ status?.data?.consumer?.status || '未启用' }}</span>
+        <span>归档至：{{ status?.publishedThrough || '暂无' }}</span>
+        <span>保存容量：{{ status?.data?.bytes ?? '未知' }} 字节</span>
+        <span>磁盘剩余：{{ status?.data?.diskFreeBytes ?? '未知' }} 字节</span>
+        <span>按当前窗口估算每日：{{ status?.data?.projectedBytesPerDay ?? '覆盖不足' }} 字节</span>
+        <span>分片：{{ status?.data?.parts ?? '未知' }}</span>
+        <span
+          >图表索引：{{ status?.data?.projection?.processedParts ?? 0 }} /
+          {{ status?.data?.projection?.publishedParts ?? 0 }} 分片</span
+        >
+        <span>落盘：{{ captureState?.lastDurableAt || '暂无' }}</span>
+        <span
+          >源缺口：{{
+            captureState?.error || status?.data?.consumer?.error || '未报告；不代表完整'
+          }}</span
+        >
+        <span>备份：{{ status?.data?.backup || '未验证' }}</span>
+        <span>历史闭市日历：{{ status?.data?.calendarCoverage || '未验证' }}</span>
+        <span v-for="(source, name) in captureState?.sources || {}" :key="name">
+          {{ name }}：{{ sourceLabel(source.status) }}
+          {{ source.reason ? ` · ${source.reason}` : '' }}
+          {{ source.clock === 'unverified' ? ' · 源时钟未验证' : '' }}
+        </span>
+        <p>关闭页面后由服务持续采集。查询与刷新只读取已发布数据，不回补历史。</p>
+      </aside>
+      <ResearchHistoryPanel :pair-id="pairId" />
+      <p v-if="historyLoading" role="status">正在读取所选窗口的已采集历史…</p>
+      <p v-if="historyError" role="alert">{{ historyError }}</p>
+      <div class="research-main">
+        <article class="research-card">
+          <h3>单次收益情景</h3>
+          <label>入场{{ pairValueLabel }}<input v-model="entry" inputmode="decimal" /></label>
+          <label>退出{{ pairValueLabel }}<input v-model="target" inputmode="decimal" /></label>
+          <label>持有秒数<input v-model="holding" inputmode="numeric" /></label>
           <label
-            >负债类型<select v-model="liability"
-              ><option value="spot">现货负债</option
-              ><option value="derivatives">衍生品负债</option></select
-            ></label
+            >开平仓总手续费<input v-model="fees" placeholder="未知" inputmode="decimal"
+          /></label>
+          <label
+            >额外执行成本<input v-model="executionCost" placeholder="未知" inputmode="decimal"
+          /></label>
+          <label
+            ><input v-model="zeroFundingScenario" type="checkbox" />明确假设本次资金费为 0</label
           >
-          <p>借贷采用明确的恒定利率情景；未付利息继续计息。Swap 资料不足时保持未知。</p>
-        </details>
-        <button type="button" @click="calculate">计算</button>
-        <dl v-if="calculation?.data">
-          <dt>净损益</dt><dd>{{ calculation.data.netPnl ?? '成本覆盖不足' }}</dd>
-          <dt>保本退出价差</dt><dd>{{ calculation.data.breakEvenExitSpread ?? '未知' }}</dd>
-          <dt>价差价格损益</dt><dd>{{ calculation.data.pricePnl }}</dd> <dt>资金费</dt
-          ><dd>{{ calculation.data.fundingCash ?? '未知' }}</dd> <dt>借贷 / Swap</dt
-          ><dd
-            >{{ calculation.data.borrowCash ?? '未知' }} /
-            {{ calculation.data.swapCash ?? '未知' }}</dd
+          <label v-if="pairId === 'cross-gold'"
+            ><input v-model="zeroSwapScenario" type="checkbox" />明确假设本次 Swap 为 0</label
           >
-        </dl>
-        <p v-if="calculation">结果是费用假设下的情景，不是已成交业绩。</p>
-      </article>
-    </div>
+          <label v-if="pairId === 'cross-gold'"
+            ><input v-model="fxScenario" type="checkbox" />USD/USDT 按 1:1 情景估值</label
+          >
+          <details
+            ><summary>资金费与借贷情景</summary>
+            <label>假设结算费率（小数）<input v-model="fundingRate" placeholder="未知" /></label>
+            <label>假设结算标记价格<input v-model="markPrice" placeholder="未知" /></label>
+            <label>结算时间<input v-model="settlementTime" type="datetime-local" /></label>
+            <label>借款金额<input v-model="borrowAmount" placeholder="留空为自有资金" /></label>
+            <label>每小时借款利率（小数）<input v-model="hourlyRate" placeholder="未知" /></label>
+            <label
+              >负债类型<select v-model="liability"
+                ><option value="spot">现货负债</option
+                ><option value="derivatives">衍生品负债</option></select
+              ></label
+            >
+            <p>借贷采用明确的恒定利率情景；未付利息继续计息。Swap 资料不足时保持未知。</p>
+          </details>
+          <button type="button" @click="calculate">计算</button>
+          <dl v-if="calculation?.data">
+            <dt>净损益</dt><dd>{{ calculation.data.netPnl ?? '成本覆盖不足' }}</dd>
+            <dt>保本退出{{ pairValueLabel }}</dt
+            ><dd>{{ calculation.data.breakEvenExitSpread ?? '未知' }}</dd>
+            <dt>{{ pairValueLabel }}损益</dt><dd>{{ calculation.data.pricePnl }}</dd> <dt>资金费</dt
+            ><dd>{{ calculation.data.fundingCash ?? '未知' }}</dd> <dt>借贷 / Swap</dt
+            ><dd
+              >{{ calculation.data.borrowCash ?? '未知' }} /
+              {{ calculation.data.swapCash ?? '未知' }}</dd
+            >
+          </dl>
+          <p v-if="calculation">结果是费用假设下的情景，不是已成交业绩。</p>
+        </article>
+      </div>
+    </template>
     <article class="research-card">
-      <h3>条件实验 · 独立事件与逐次回放</h3>
+      <h3 v-if="!embeddedExperiment">条件实验 · 独立事件与逐次回放</h3>
+      <div v-else class="research-toolbar">
+        <label>开始<input v-model="start" type="datetime-local" /></label>
+        <label>结束<input v-model="end" type="datetime-local" /></label>
+        <label>数量（BTC）<input v-model="quantity" inputmode="decimal" /></label>
+        <label>入场基差<input v-model="entry" inputmode="decimal" /></label>
+        <label>退出基差<input v-model="target" inputmode="decimal" /></label>
+        <label>最长持有（秒）<input v-model="holding" inputmode="numeric" /></label>
+        <label>开平仓总费用（USDT）<input v-model="fees" inputmode="decimal" /></label>
+        <label>额外执行成本（USDT）<input v-model="executionCost" inputmode="decimal" /></label>
+        <label
+          ><input v-model="zeroFundingScenario" type="checkbox" />本次情景不计资金费现金流</label
+        >
+        <p v-if="error" role="alert">{{ error }}</p>
+      </div>
       <div class="research-toolbar">
         <label>价格风险阈值<input v-model="risk" placeholder="可留空" /></label>
         <label>样本外开始<input v-model="validation" type="datetime-local" /></label>
-        <label>MT5 每盎司滑点假设<input v-model="slippage" placeholder="未知" /></label>
+        <label v-if="!isFunding"
+          >MT5 每盎司滑点假设<input v-model="slippage" placeholder="未知"
+        /></label>
         <label
           >入场矩阵（逗号分隔）<input v-model="entryGrid" placeholder="默认当前入场线"
         /></label>
@@ -293,11 +290,9 @@
 <script setup lang="ts">
   import { computed, onUnmounted, ref, watch } from 'vue';
   import { useKeepAliveActive } from '@/hooks/web/useKeepAliveActive';
-  import CrossVenueResearchAnalysis from '../spread-carry/components/CrossVenueResearchAnalysis.vue';
   import {
     researchDraft,
     researchCancel,
-    researchFunding,
     researchLatest,
     researchReplay,
     researchResult,
@@ -310,12 +305,14 @@
     type ResearchExperiment,
   } from '@/api/platform/strategyResearch';
   import ResearchHistoryPanel from './ResearchHistoryPanel.vue';
-  import FundingMarketBoard from '../funding-carry/components/FundingMarketBoard.vue';
-  import FundingDetailPanel from '../funding-carry/components/FundingDetailPanel.vue';
-  import type { FundingMarketBoardData } from '../funding-carry/types';
 
-  const props = defineProps<{ pairId: 'cross-gold' | 'funding-btc' }>();
+  const props = defineProps<{
+    pairId: 'cross-gold' | 'funding-btc';
+    embeddedExperiment?: boolean;
+  }>();
   const venue = ref('Bybit');
+  const isFunding = computed(() => props.pairId === 'funding-btc');
+  const pairValueLabel = computed(() => (isFunding.value ? '基差' : '价差'));
   const direction = ref<'buy_spread' | 'sell_spread'>('sell_spread');
   const quantity = ref('1');
   function localTime(t: number) {
@@ -388,7 +385,6 @@
   }
   const history = ref<ResearchResponse>();
   const calculation = ref<ResearchResponse>();
-  const funding = ref<ResearchResponse>();
   const experiment = ref<ResearchResponse>();
   const replay = ref<ResearchResponse>();
   const running = ref(false);
@@ -408,7 +404,7 @@
     { key: 'latencyScenarios', label: '延迟情景' },
     { key: 'quantityScenarios', label: '数量情景' },
     { key: 'sampleOutOfTraining', label: '样本外' },
-    { key: 'jointFundingSpread', label: '资费价差联合' },
+    { key: 'jointFundingSpread', label: isFunding.value ? '资费与基差' : '资费与价差' },
     { key: 'settlementEvents', label: '结算事件' },
     { key: 'exitRuleComparison', label: '配对退出规则' },
     { key: 'opportunityDurations', label: '机会持续时间' },
@@ -421,59 +417,6 @@
   let stopped = false;
   let polling = false;
   const pageActive = useKeepAliveActive();
-  let lastFundingRead = 0;
-  const fundingSymbols = ref('BTC,ETH,SOL,XAUT,CRCL,MSTR');
-  const fundingSymbolOptions = computed(() =>
-    fundingSymbols.value
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean),
-  );
-  const selectedFundingSymbol = ref('BTC');
-  const fundingResolution = ref<'1h' | '8h' | '1d'>('1h');
-  const basisRangeDays = ref<1 | 7 | 30>(1);
-  const basisResolution = ref<'15m' | '1h' | '8h' | '1d'>('15m');
-  const fundingSearch = ref('');
-  const fundingSort = ref<'default' | 'name' | 'rate_desc' | 'rate_asc'>('default');
-  const boardData = computed<FundingMarketBoardData>(
-    () =>
-      (funding.value?.data?.board as unknown as FundingMarketBoardData) || {
-        updatedAt: '',
-        symbolOptions: [],
-        resolutionOptions: [],
-        summaryCards: [],
-        highest: [],
-        lowest: [],
-        usdtExchanges: ['Bybit'],
-        inverseExchanges: [],
-        rows: [],
-      },
-  );
-  const borrowObservations = computed(
-    () =>
-      (history.value?.data?.borrowObservations ||
-        funding.value?.data?.borrowObservations ||
-        []) as Array<{ at: string; rate: string }>,
-  );
-  let fundingRequest = 0;
-  async function loadFunding() {
-    if (!pageActive.value) return;
-    const request = ++fundingRequest;
-    const result = await researchFunding({
-      symbols: fundingSymbols.value,
-      search: fundingSearch.value,
-      sort: fundingSort.value,
-      from: new Date(start.value).toISOString(),
-      to: new Date(end.value).toISOString(),
-    });
-    if (request === fundingRequest && !stopped) funding.value = result;
-  }
-  watch([fundingSymbols, fundingSearch, fundingSort], () => {
-    if (!pageActive.value) return;
-    void loadFunding().catch(() => {
-      error.value = '资费列表读取失败，请重试';
-    });
-  });
   async function recentWindow() {
     followRecent.value = true;
     end.value = localTime(Date.now());
@@ -485,29 +428,27 @@
     polling = true;
     try {
       if (!document.hidden) {
-        const reads: Promise<void>[] = [
-          researchLatest(props.pairId).then((value) => {
-            latest.value = value;
-          }),
-          researchStatus().then((value) => {
-            status.value = value;
-          }),
-        ];
-        if (props.pairId === 'funding-btc' && Date.now() - lastFundingRead >= 30000) {
-          reads.push(
-            loadFunding().then(() => {
-              lastFundingRead = Date.now();
+        if (!props.embeddedExperiment) {
+          const results = await Promise.allSettled([
+            researchLatest(props.pairId).then((value) => {
+              latest.value = value;
             }),
-          );
-        }
-        const results = await Promise.allSettled(reads);
-        error.value = results.some((r) => r.status === 'rejected')
-          ? '部分数据读取失败；保留最近成功结果，请重试或缩短历史窗口。'
-          : '';
-        if (followRecent.value && !historyLoading.value && Date.now() - lastHistoryRead >= 30000) {
-          end.value = localTime(Date.now());
-          start.value = localTime(Date.now() - basisRangeDays.value * 86400000);
-          await loadHistory();
+            researchStatus().then((value) => {
+              status.value = value;
+            }),
+          ]);
+          error.value = results.some((result) => result.status === 'rejected')
+            ? '部分数据读取失败；保留最近成功结果，请重试或缩短历史窗口。'
+            : '';
+          if (
+            followRecent.value &&
+            !historyLoading.value &&
+            Date.now() - lastHistoryRead >= 30000
+          ) {
+            end.value = localTime(Date.now());
+            start.value = localTime(Date.now() - 86400000);
+            await loadHistory();
+          }
         }
         if (running.value && experiment.value?.data?.run_id) {
           experiment.value = await researchResult(experiment.value.data.run_id);
@@ -540,33 +481,17 @@
     historyLoading.value = true;
     lastHistoryRead = Date.now();
     historyError.value = '';
-    const requested = [
-      start.value,
-      end.value,
-      view.value,
-      props.pairId,
-      selectedFundingSymbol.value,
-      basisResolution.value,
-    ];
+    const requested = [start.value, end.value, view.value, props.pairId, '15m'];
     try {
       const result = await researchSeries(
         props.pairId,
         new Date(start.value).toISOString(),
         new Date(end.value).toISOString(),
         view.value,
-        basisResolution.value,
-        selectedFundingSymbol.value,
+        '15m',
       );
       if (
-        requested.join('|') ===
-        [
-          start.value,
-          end.value,
-          view.value,
-          props.pairId,
-          selectedFundingSymbol.value,
-          basisResolution.value,
-        ].join('|')
+        requested.join('|') === [start.value, end.value, view.value, props.pairId, '15m'].join('|')
       )
         history.value = result;
     } catch {
@@ -574,17 +499,6 @@
     } finally {
       historyLoading.value = false;
     }
-  }
-  function onBasisRangeChange(days: 1 | 7 | 30) {
-    basisRangeDays.value = days;
-    followRecent.value = false;
-    end.value = localTime(Date.now());
-    start.value = localTime(Date.now() - days * 86400000);
-    void loadHistory();
-  }
-  function onBasisResolutionChange(value: '15m' | '1h' | '8h' | '1d') {
-    basisResolution.value = value;
-    void loadHistory();
   }
   function scenarioBody(): ResearchScenario {
     const openedAt = new Date(start.value).toISOString();
@@ -657,7 +571,7 @@
       error.value = '';
     } catch {
       calculation.value = undefined;
-      error.value = '请检查数量、价差、时间及明确的费用/汇率情景。';
+      error.value = `请检查数量、${pairValueLabel.value}、时间及明确的费用/汇率情景。`;
     }
   }
   async function run() {
@@ -734,18 +648,6 @@
       calculation.value = undefined;
     },
   );
-  watch(selectedFundingSymbol, () => {
-    if (props.pairId === 'funding-btc') void loadHistory();
-  });
-  watch(fundingSymbols, (value) => {
-    const options = value
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
-    if (options.length && !options.includes(selectedFundingSymbol.value)) {
-      selectedFundingSymbol.value = options[0];
-    }
-  });
   onUnmounted(() => {
     stopped = true;
     if (timer) clearTimeout(timer);

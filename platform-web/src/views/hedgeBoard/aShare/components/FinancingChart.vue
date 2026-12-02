@@ -18,7 +18,7 @@
               :class="{ active: showAlternate }"
               :aria-pressed="showAlternate"
               @click="showAlternate = true"
-              >一年分位与波动区间</button
+              >{{ alternate.label }}</button
             > </div
           ><slot v-if="!showAlternate" name="range-controls"></slot
           ><template v-if="!hideRanges && !categoryAxis">
@@ -42,7 +42,7 @@
       <div v-if="$slots.summary && !showAlternate" class="chart-summary"
         ><slot name="summary"></slot
       ></div>
-      <p v-if="note" class="definition">{{ note }}</p>
+      <p v-if="activeNote" class="definition">{{ activeNote }}</p>
       <p v-if="!activeRows.length" class="empty">暂无有效历史</p>
       <div
         v-show="activeRows.length && !tableView"
@@ -63,7 +63,8 @@
           <table>
             <thead
               ><tr
-                ><th scope="col">日期</th><th v-if="hasContract" scope="col">合约</th
+                ><th scope="col">{{ categoryAxis ? '分类' : '日期' }}</th
+                ><th v-if="hasContract" scope="col">合约</th
                 ><th v-for="series in activeLines" :key="series.key" scope="col"
                   >{{ series.name }}（{{ series.unit }}）</th
                 ></tr
@@ -125,11 +126,22 @@
     date: string;
     [key: string]: string | number | null | boolean | undefined;
   }
+
+  function usesSignedBars(line: FinanceLine) {
+    return line.bar && !line.stack && line.barColor !== 'series';
+  }
+  export interface FinanceChartView {
+    rows: FinanceRow[];
+    lines: FinanceLine[];
+    label: string;
+    title?: string;
+    note?: string;
+  }
   const props = defineProps<{
     title: string;
     rows: FinanceRow[];
     lines: FinanceLine[];
-    alternate?: { rows: FinanceRow[]; lines: FinanceLine[]; title?: string };
+    alternate?: FinanceChartView;
     primaryLabel?: string;
     note?: string;
     embedded?: boolean;
@@ -168,6 +180,9 @@
   const showAlternate = ref(false);
   const activeTitle = computed(() =>
     showAlternate.value ? props.alternate?.title ?? props.title : props.title,
+  );
+  const activeNote = computed(() =>
+    showAlternate.value ? props.alternate?.note ?? props.note : props.note,
   );
   const activeRows = computed(
     () => (showAlternate.value ? props.alternate?.rows : props.rows) ?? [],
@@ -231,12 +246,10 @@
       : value;
   const format = (v: unknown) =>
     numeric(v) == null ? '—' : Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 4 });
-  const tableRows = computed(() =>
-    filtered.value
-      .slice()
-      .reverse()
-      .slice((tablePage.value - 1) * 20, tablePage.value * 20),
-  );
+  const tableRows = computed(() => {
+    const rows = props.categoryAxis ? filtered.value : filtered.value.slice().reverse();
+    return rows.slice((tablePage.value - 1) * 20, tablePage.value * 20);
+  });
   const tablePageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / 20)));
   const hasContract = computed(() => filtered.value.some((row) => row.contract));
   watch(filtered, () => {
@@ -277,6 +290,11 @@
         animation: false,
         color: lines.map((l) => l.color),
         legend: {
+          data: lines.map((line) =>
+            usesSignedBars(line)
+              ? { name: line.name, itemStyle: { color: line.color } }
+              : line.name,
+          ),
           selected,
           top: 0,
           type: 'scroll',
@@ -415,10 +433,9 @@
             width: l.width ?? (l.color === '#171717' ? 2.2 : 1.5),
             type: l.lineType || 'solid',
           },
-          itemStyle:
-            l.bar && !l.stack && l.barColor !== 'series'
-              ? { color: (p: { value: number }) => (p.value >= 0 ? '#e87478' : '#35a47b') }
-              : { color: l.color },
+          itemStyle: usesSignedBars(l)
+            ? { color: (p: { value: number }) => (p.value >= 0 ? '#e87478' : '#35a47b') }
+            : { color: l.color },
         })),
       } as EChartsOption;
       if (currentZoom && Array.isArray(option.dataZoom))

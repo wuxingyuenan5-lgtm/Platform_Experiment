@@ -97,6 +97,9 @@ export interface AShareIndexSnapshot {
   signal3d?: string | null;
   signalWeekly?: string | null;
   spark: Array<string | number>;
+  spark90d?: Array<string | number>;
+  signals?: Record<string, string | null>;
+  observationDate?: string | null;
   history?: Array<{
     observedAt: string;
     close: string | number;
@@ -346,6 +349,9 @@ export interface MarketDetailRow {
   methodologyVersion: string;
   qualityFlags: string[];
   close?: string | number | null;
+  closedVolume?: string | number | null;
+  closedVolumeDate?: string | null;
+  volumeAverage20?: string | number | null;
   change1d?: string | number | null;
   change1w?: string | number | null;
   change1m?: string | number | null;
@@ -445,15 +451,18 @@ export interface MacroDashboardResponse {
   optionExposure?: Record<string, OptionExposureSnapshot>;
 }
 
-const loadDashboard = (key: string, url: string, groups?: string[]) =>
+const loadDashboard = (key: string, url: string, groups?: string[], seriesId?: string) =>
   loadDashboardSnapshot(
-    key + ':' + [...(groups || [])].sort().join(','),
+    key + ':' + [...(groups || [])].sort().join(',') + (seriesId ? `:${seriesId}` : ''),
     getUserSystemCsrfToken(),
     () =>
       researchRequest<MacroDashboardResponse>({
         method: 'GET',
         url,
-        params: groups?.length ? { groups: [...new Set(groups)].sort().join(',') } : undefined,
+        params: {
+          groups: groups?.length ? [...new Set(groups)].sort().join(',') : undefined,
+          series_ids: seriesId,
+        },
         headers: { 'Cache-Control': 'no-cache' },
       }),
   );
@@ -590,12 +599,13 @@ export const getMacroExpectations = (signal?: AbortSignal) =>
 export const getMarketDetail = (
   marketId: 'macro' | 'gold' | 'crypto' | 'us' | 'global',
   signal?: AbortSignal,
+  includeHistory = false,
 ) => {
   const load = () =>
     researchRequest<MarketDetailResponse>({
       method: 'GET',
       url: `/research/market-detail/${marketId}`,
-      params: { include_history: false },
+      params: { include_history: includeHistory },
       headers: { 'Cache-Control': 'no-cache' },
       signal,
     });
@@ -603,7 +613,11 @@ export const getMarketDetail = (
   // share the same short-lived, session-scoped read without cancelling peers.
   return signal
     ? load()
-    : loadDashboardSnapshot(`market-detail:${marketId}:table`, getUserSystemCsrfToken(), load);
+    : loadDashboardSnapshot(
+        `market-detail:${marketId}:${includeHistory ? 'history' : 'table'}`,
+        getUserSystemCsrfToken(),
+        load,
+      );
 };
 
 export interface CrossAssetComparison {
@@ -637,11 +651,11 @@ export const getCrossAssetComparison = (days: number) =>
 export const getMacroDashboardV1 = (groups?: string[]) =>
   loadDashboard('macro', '/research/macro/dashboard-v1', groups);
 
-export const getCommodityDashboardV1 = (groups?: string[]) =>
-  loadDashboard('commodity', '/research/commodity/dashboard-v1', groups);
+export const getCommodityDashboardV1 = (groups?: string[], seriesId?: string) =>
+  loadDashboard('commodity', '/research/commodity/dashboard-v1', groups, seriesId);
 
-export const getCryptoDashboardV1 = (groups?: string[]) =>
-  loadDashboard('crypto', '/research/crypto/dashboard-v1', groups);
+export const getCryptoDashboardV1 = (groups?: string[], seriesId?: string) =>
+  loadDashboard('crypto', '/research/crypto/dashboard-v1', groups, seriesId);
 
 export interface FedWatchMeeting {
   date: string;
@@ -781,6 +795,37 @@ export const getMacroFedwatch = () =>
   researchRequest<{ data: FedWatchData }>({
     method: 'GET',
     url: '/research/macro/fedwatch',
+  });
+
+export interface MacroCalendarRow {
+  date: string;
+  time?: string | number | null;
+  country?: string | null;
+  region?: string | null;
+  event?: string | null;
+  period?: string | null;
+  importance?: string | number | null;
+  actual?: string | number | null;
+  forecast?: string | number | null;
+  previous?: string | number | null;
+}
+
+export interface MacroCalendarResponse {
+  status: ResearchDataStatus;
+  source: string;
+  startDate: string;
+  endDate: string;
+  fetchedAt: string;
+  rows: MacroCalendarRow[];
+  errors?: Array<{ date?: string; message: string }>;
+}
+
+export const getMacroCalendar = (params?: { start?: string; end?: string }, signal?: AbortSignal) =>
+  researchRequest<MacroCalendarResponse>({
+    method: 'GET',
+    url: '/research/macro/calendar',
+    params,
+    signal,
   });
 
 export type CryptoEtfAsset = 'btc' | 'eth';

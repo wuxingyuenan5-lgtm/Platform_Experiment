@@ -1,7 +1,8 @@
 <template>
   <section class="event-calendar">
     <header
-      ><div><h2>事件日历 · 验证节点</h2><p>记录关注事件、事前判定条件与事后结果</p></div
+      ><div
+        ><h2>事件日历 <small class="pending-label">待开发</small></h2></div
       ><button @click="edit()">添加事件</button></header
     >
     <p v-if="error" role="alert">{{ error }} <button @click="load">重新载入</button></p>
@@ -192,6 +193,12 @@
   );
 </script>
 <style scoped>
+  .pending-label {
+    color: var(--strategy-text-3, #60758f);
+    font-size: 11px;
+    font-weight: 400;
+  }
+
   .event-calendar {
     margin-bottom: 18px;
     padding: 20px;

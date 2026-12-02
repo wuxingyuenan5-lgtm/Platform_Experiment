@@ -36,8 +36,14 @@ test('historical map never uses future observations or values older than14 days'
 test('map scales axes around visible points and preserves labels', () => {
   const map = narrativeMap(drivers, '2026-10-20');
   assert.ok(map.domain.x > 99 && map.domain.y > 9);
-  assert.equal(map.points[0].driver.label, '强美元');
-  assert.ok(map.points[0].labelX >= 70 && map.points[0].labelX < 1035);
+  assert.deepEqual(map.points[0], {
+    id: 'a',
+    name: '强美元',
+    x: 99,
+    y: 9,
+    color: '#176f55',
+    observationDate: '2026-10-20',
+  });
 });
 test('trajectory shares as-of cutoff and inserts breaks across missing ranges', () => {
   const result = narrativeLines(drivers, '2026-10-03', 5, 'a');

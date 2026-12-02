@@ -42,9 +42,16 @@
           :embedded="embedded"
           :theme="crowdingTheme"
           :segment="crowdingSegment"
+          :integrated="crowdingScope === 'theme' && embedded"
+          :refresh-key="refreshKey"
           @select="selectBasket"
-        />
-        <p v-else role="status">主题成交与价格数据待生成</p>
+        >
+          <template #members><slot name="theme-members"></slot></template>
+        </ThemeCrowdingPanel>
+        <template v-else>
+          <p role="status">主题成交与价格数据待生成</p>
+          <slot name="theme-members"></slot>
+        </template>
       </WidgetErrorBoundary>
       <CrowdingResearchPanel
         v-if="crowdingScope === 'market'"
@@ -156,7 +163,7 @@
           <slot name="valuation" :charts="data.valuationCharts || []">
             <IndexValuationPanel
               :charts="data.valuationCharts || []"
-              :initial-comparison-open="market === 'cn'"
+              :initial-comparison-open="market === 'cn' || market === 'us'"
               :refresh-key="refreshKey"
             />
           </slot>
@@ -378,6 +385,7 @@
         ></details
       >
     </template>
+    <slot v-if="!data" name="theme-members"></slot>
   </div>
 </template>
 <script setup lang="ts">
@@ -421,6 +429,7 @@
     view?: string;
     embedded?: boolean;
     selectedTheme?: string;
+    selectedSegment?: string;
     crowdingScope?: 'theme' | 'market' | 'indices';
   }>();
   const emit = defineEmits<{ ready: [] }>();
@@ -438,7 +447,11 @@
   const route = useRoute();
   const router = useRouter();
   watch(
-    () => [route.query.view, props.selectedTheme || route.query.theme, route.query.segment],
+    () => [
+      route.query.view,
+      props.selectedTheme || route.query.theme,
+      props.selectedSegment ?? route.query.segment,
+    ],
     ([view, theme, segment]) => {
       if (
         props.view === 'crowding' &&
@@ -457,7 +470,7 @@
         ...route.query,
         view: 'themes',
         section: 'themes',
-        themeView: 'activity',
+        themeView: props.crowdingScope === 'theme' ? route.query.themeView : 'activity',
         theme,
         segment: segment || undefined,
         themeDate: theme === crowdingTheme.value ? route.query.themeDate : undefined,

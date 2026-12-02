@@ -52,16 +52,24 @@ export default defineComponent({
   name: 'MacroSeriesChart',
   props: {
     groupId: { type: String, required: true },
+    loadSeries: Function as PropType<() => Promise<MacroDashboardSeries[]>>,
     initiallyHiddenSeriesIds: { type: Array as PropType<string[]>, default: () => [] },
     barSeriesIds: { type: Array as PropType<string[]>, default: () => [] },
+    rightAxisSeriesIds: { type: Array as PropType<string[]>, default: () => [] },
     presentation: {
       type: String as PropType<
-        'time' | 'distribution' | 'curve' | 'regional-stack' | 'gold-drivers'
+        | 'time'
+        | 'distribution'
+        | 'curve'
+        | 'regional-stack'
+        | 'gold-drivers'
+        | 'treasury-comparison'
       >,
       default: 'time',
     },
     defaultTableView: { type: Boolean, default: false },
     years: { type: Number, default: 5 },
+    rangeOptions: Array as PropType<number[]>,
     unitLabel: { type: String, default: '' },
     independentAxes: { type: Boolean, default: false },
     curveValueLabel: { type: String, default: '结算价' },
@@ -96,14 +104,14 @@ export default defineComponent({
             : props.dataDomain === 'crypto'
             ? getCryptoDashboardV1
             : getMacroDashboardV1;
-        const dashboard = await loader(
-          props.groupId === 'shfeGoldCurve'
-            ? [props.groupId, 'shfeGoldCurveHistory']
-            : [props.groupId],
-        );
-        const group = dashboard.groups[props.groupId] ?? [];
-        curveHistory.value =
-          props.groupId === 'shfeGoldCurve' ? dashboard.groups.shfeGoldCurveHistory ?? group : [];
+        const isShfeCurve = props.groupId === 'shfeGoldCurve';
+        const dashboard = props.loadSeries
+          ? undefined
+          : await loader(isShfeCurve ? [props.groupId, 'shfeGoldCurveHistory'] : [props.groupId]);
+        const group = props.loadSeries
+          ? await props.loadSeries()
+          : dashboard?.groups[props.groupId] ?? [];
+        curveHistory.value = isShfeCurve ? dashboard?.groups.shfeGoldCurveHistory ?? group : [];
         series.value = props.preferredSeriesIds.length
           ? props.preferredSeriesIds
               .map((id) => group.find((item) => item.seriesId === id))
@@ -410,7 +418,10 @@ export default defineComponent({
 
       const controls = h('div', { class: 'chart-legend source-chart-controls' }, [
         slots.controls?.(),
-        ...(props.dataDomain === 'macro' ? [0.25, 1, 3, 5, 10, 0] : [0.25, 1, 3, 0])
+        ...(
+          props.rangeOptions ??
+          (props.dataDomain === 'macro' ? [0.25, 1, 3, 5, 10, 0] : [0.25, 1, 3, 0])
+        )
           .filter((years) => props.dataDomain === 'macro' || years === 3 || years <= props.years)
           .map((years) =>
             h(
@@ -435,6 +446,7 @@ export default defineComponent({
           'button',
           {
             type: 'button',
+            'aria-pressed': tableView.value,
             onClick: () => {
               tableView.value = !tableView.value;
             },
@@ -443,26 +455,124 @@ export default defineComponent({
           tableView.value ? '查看图表' : '查看数据',
         ),
       ]);
+      const isAggregate = (item: MacroDashboardSeries) =>
+        props.presentation === 'regional-stack' && item.seriesId.endsWith('_global');
+      const colorFor = (item: MacroDashboardSeries, index: number) =>
+        (props.groupId === 'cnyUsdt' && item.seriesId === 'cn_usdcnh_choice') ||
+        item.seriesId === 'xauusd_daily_close' ||
+        (props.groupId === 'fearGreed' && item.seriesId === 'binance_btc_spot')
+          ? '#111111'
+          : props.presentation === 'regional-stack'
+          ? regionalFlowColor(item.seriesId)
+          : COLORS[index % COLORS.length];
+      const visible = plotted.filter(
+        ({ item }) => !isAggregate(item) && !hidden.value.has(item.seriesId),
+      );
+      const format = (value: number) =>
+        new Intl.NumberFormat('en-US', {
+          maximumFractionDigits:
+            props.groupId === 'stablecoinComposition' ? 2 : Math.abs(value) < 0.01 ? 8 : 4,
+          notation: props.groupId === 'stablecoinComposition' ? 'compact' : 'standard',
+        }).format(value);
+
+      const legend = h(
+        'div',
+        { class: 'source-series-summary' },
+        plotted.map(({ item }, index) =>
+          h(
+            isAggregate(item) ? 'div' : 'button',
+            {
+              key: item.seriesId,
+              type: 'button',
+              class: 'source-series-legend',
+              'aria-pressed': isAggregate(item) ? undefined : !hidden.value.has(item.seriesId),
+              disabled: visible.length === 1 && !hidden.value.has(item.seriesId),
+              onClick: () => {
+                if (isAggregate(item)) return;
+                const next = new Set(hidden.value);
+                next.has(item.seriesId) ? next.delete(item.seriesId) : next.add(item.seriesId);
+                hidden.value = next;
+              },
+            },
+            [
+              h('i', { style: { backgroundColor: colorFor(item, index) } }),
+              h('span', { class: 'source-series-summary__name' }, item.label),
+              h(
+                'strong',
+                {},
+                `${item.latestValue == null ? '—' : format(Number(item.latestValue))} ${unitText(
+                  item.unit,
+                )}`,
+              ),
+              h(
+                'small',
+                {},
+                `${item.observationDate ?? '—'}${
+                  props.groupId === 'cnyUsdt' &&
+                  item.seriesId.startsWith('okx_') &&
+                  item.retrievedAt
+                    ? ' · 采集 ' +
+                      new Date(item.retrievedAt).toLocaleString('zh-CN', {
+                        timeZone: 'Asia/Shanghai',
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: false,
+                      })
+                    : ''
+                }${item.isStale ? ' · 数据待更新' : ''}`,
+              ),
+            ],
+          ),
+        ),
+      );
+      const sourceFooter = h(
+        'div',
+        { class: 'source-series-footer' },
+        [
+          ...new Map(
+            series.value.map((item) => [`${item.source}|${item.sourceUrl}`, item]),
+          ).values(),
+        ].map((item) =>
+          h(
+            'a',
+            { href: item.sourceUrl || undefined, target: '_blank', rel: 'noopener noreferrer' },
+            `来源：${item.source} · ${frequencyText(item.frequency)}${
+              item.qualityFlags.includes('upstream_refresh_failed')
+                ? ' · 最近采集失败，保留旧值'
+                : ''
+            }`,
+          ),
+        ),
+      );
       if (tableView.value) {
+        const tableSeries = plotted.filter(
+          ({ item }) => isAggregate(item) || !hidden.value.has(item.seriesId),
+        );
         const allDates = [
-          ...new Set(plotted.flatMap(({ points }) => points.map((point) => point.date))),
+          ...new Set(tableSeries.flatMap(({ points }) => points.map((point) => point.date))),
         ]
           .sort()
           .reverse();
-        const dates = allDates.slice(tablePage.value * 40, (tablePage.value + 1) * 40);
-        const values = plotted.map(
+        const page = Math.min(tablePage.value, Math.max(0, Math.ceil(allDates.length / 40) - 1));
+        const dates = allDates.slice(page * 40, (page + 1) * 40);
+        const values = tableSeries.map(
           ({ item }) => new Map(item.observations.map((point) => [point.date, point.value])),
         );
         return h('div', { class: 'local-widget-stack macro-series-chart' }, [
           availability,
           controls,
+          legend,
           h('div', { style: { overflow: 'auto', maxHeight: '320px' } }, [
             h('table', { style: { width: '100%', textAlign: 'right', fontSize: '12px' } }, [
               h('caption', `${allDates.length} 个观测日 · — 表示缺失`),
               h('thead', [
                 h('tr', [
                   h('th', '日期'),
-                  ...plotted.map(({ item }) => h('th', `${item.label} (${unitText(item.unit)})`)),
+                  ...tableSeries.map(({ item }) =>
+                    h('th', `${item.label} (${unitText(item.unit)})`),
+                  ),
                 ]),
               ]),
               h(
@@ -484,107 +594,34 @@ export default defineComponent({
               {
                 type: 'button',
                 style: controlStyle,
-                disabled: tablePage.value === 0,
+                disabled: page === 0,
                 onClick: () => {
-                  tablePage.value -= 1;
+                  tablePage.value = page - 1;
                 },
               },
               '上一页',
             ),
-            h(
-              'span',
-              `${allDates.length ? tablePage.value + 1 : 0} / ${Math.ceil(allDates.length / 40)}`,
-            ),
+            h('span', `${allDates.length ? page + 1 : 0} / ${Math.ceil(allDates.length / 40)}`),
             h(
               'button',
               {
                 type: 'button',
                 style: controlStyle,
-                disabled: (tablePage.value + 1) * 40 >= allDates.length,
+                disabled: (page + 1) * 40 >= allDates.length,
                 onClick: () => {
-                  tablePage.value += 1;
+                  tablePage.value = page + 1;
                 },
               },
               '下一页',
             ),
           ]),
+          sourceFooter,
         ]);
       }
-      const isAggregate = (item: MacroDashboardSeries) =>
-        props.presentation === 'regional-stack' && item.seriesId.endsWith('_global');
-      const colorFor = (item: MacroDashboardSeries, index: number) =>
-        (props.groupId === 'cnyUsdt' && item.seriesId === 'cn_usdcnh_choice') ||
-        item.seriesId === 'xauusd_daily_close' ||
-        (props.groupId === 'fearGreed' && item.seriesId === 'binance_btc_spot')
-          ? '#111111'
-          : props.presentation === 'regional-stack'
-          ? regionalFlowColor(item.seriesId)
-          : COLORS[index % COLORS.length];
-      const visible = plotted.filter(
-        ({ item }) => !isAggregate(item) && !hidden.value.has(item.seriesId),
-      );
-      const format = (value: number) =>
-        new Intl.NumberFormat('en-US', {
-          maximumFractionDigits:
-            props.groupId === 'stablecoinComposition' ? 2 : Math.abs(value) < 0.01 ? 8 : 4,
-          notation: props.groupId === 'stablecoinComposition' ? 'compact' : 'standard',
-        }).format(value);
-
       return h('div', { class: 'local-widget-stack macro-series-chart' }, [
         availability,
         controls,
-        h(
-          'div',
-          { class: 'source-series-summary' },
-          plotted.map(({ item }, index) =>
-            h(
-              isAggregate(item) ? 'div' : 'button',
-              {
-                key: item.seriesId,
-                type: 'button',
-                class: 'source-series-legend',
-                'aria-pressed': isAggregate(item) ? undefined : !hidden.value.has(item.seriesId),
-                disabled: visible.length === 1 && !hidden.value.has(item.seriesId),
-                onClick: () => {
-                  if (isAggregate(item)) return;
-                  const next = new Set(hidden.value);
-                  next.has(item.seriesId) ? next.delete(item.seriesId) : next.add(item.seriesId);
-                  hidden.value = next;
-                },
-              },
-              [
-                h('i', { style: { backgroundColor: colorFor(item, index) } }),
-                h('span', { class: 'source-series-summary__name' }, item.label),
-                h(
-                  'strong',
-                  {},
-                  `${item.latestValue == null ? '—' : format(Number(item.latestValue))} ${unitText(
-                    item.unit,
-                  )}`,
-                ),
-                h(
-                  'small',
-                  {},
-                  `${item.observationDate ?? '—'}${
-                    props.groupId === 'cnyUsdt' &&
-                    item.seriesId.startsWith('okx_') &&
-                    item.retrievedAt
-                      ? ' · 采集 ' +
-                        new Date(item.retrievedAt).toLocaleString('zh-CN', {
-                          timeZone: 'Asia/Shanghai',
-                          month: '2-digit',
-                          day: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          hour12: false,
-                        })
-                      : ''
-                  }${item.isStale ? ' · 数据待更新' : ''}`,
-                ),
-              ],
-            ),
-          ),
-        ),
+        legend,
         allPoints.length
           ? h(SourceSeriesPlot, {
               stateKey: props.groupId,
@@ -610,30 +647,15 @@ export default defineComponent({
                   ? 'gold-drivers'
                   : props.presentation === 'regional-stack'
                   ? 'regional-stack'
+                  : props.presentation === 'treasury-comparison'
+                  ? 'treasury-comparison'
                   : 'time',
               unitLabel: props.unitLabel,
               independentAxes: props.independentAxes,
+              rightAxisSeriesIds: props.rightAxisSeriesIds,
             })
           : h('div', { class: 'local-empty' }, '当前窗口没有观测，可切换其他范围。'),
-        h(
-          'div',
-          { class: 'source-series-footer' },
-          [
-            ...new Map(
-              series.value.map((item) => [`${item.source}|${item.sourceUrl}`, item]),
-            ).values(),
-          ].map((item) =>
-            h(
-              'a',
-              { href: item.sourceUrl || undefined, target: '_blank', rel: 'noopener noreferrer' },
-              `来源：${item.source} · ${frequencyText(item.frequency)}${
-                item.qualityFlags.includes('upstream_refresh_failed')
-                  ? ' · 最近采集失败，保留旧值'
-                  : ''
-              }`,
-            ),
-          ),
-        ),
+        sourceFooter,
       ]);
     };
   },

@@ -37,19 +37,6 @@ const accountWatchlistApiPath = path.join(
   'platform',
   'researchWatchlist.ts',
 );
-const aShareWatchlistPath = path.join(
-  viewRoot,
-  'aShare',
-  'components',
-  'AShareWatchlistSection.vue',
-);
-const shenwanSectionPath = path.join(
-  viewRoot,
-  'aShare',
-  'components',
-  'ShenwanIndustrySection.vue',
-);
-const stockSnapshotPath = path.join(viewRoot, 'aShare', 'components', 'StockSnapshotSection.vue');
 const vibeStockPoolPath = path.join(viewRoot, 'aShare', 'components', 'VibeStockPoolSection.vue');
 const aShareMarketOverviewParityPath = path.join(
   viewRoot,
@@ -57,6 +44,7 @@ const aShareMarketOverviewParityPath = path.join(
   'components',
   'AShareMarketOverviewParitySection.vue',
 );
+const aSharePageContentPath = path.join(viewRoot, 'aShare', 'ASharePageContent.vue');
 const macroExpectationPath = path.join(viewRoot, 'macro', 'MacroExpectationPanel.vue');
 const hedgeBoardPageComposablePath = path.join(viewRoot, 'composables', 'useHedgeBoardPage.ts');
 const routePath = path.join(__dirname, '..', 'src', 'router', 'routes', 'modules', 'hedge.ts');
@@ -82,11 +70,9 @@ const aSharePageSource = fs.readFileSync(aSharePagePath, 'utf8');
 const aShareResearchComposableSource = fs.readFileSync(aShareResearchComposablePath, 'utf8');
 const aShareWatchlistLocalStateSource = fs.readFileSync(aShareWatchlistLocalStatePath, 'utf8');
 const accountWatchlistApiSource = fs.readFileSync(accountWatchlistApiPath, 'utf8');
-const aShareWatchlistSource = fs.readFileSync(aShareWatchlistPath, 'utf8');
-const shenwanSectionSource = fs.readFileSync(shenwanSectionPath, 'utf8');
-const stockSnapshotSource = fs.readFileSync(stockSnapshotPath, 'utf8');
 const vibeStockPoolSource = fs.readFileSync(vibeStockPoolPath, 'utf8');
 const aShareMarketOverviewParitySource = fs.readFileSync(aShareMarketOverviewParityPath, 'utf8');
+const aSharePageContentSource = fs.readFileSync(aSharePageContentPath, 'utf8');
 const macroExpectationSource = fs.readFileSync(macroExpectationPath, 'utf8');
 const hedgeBoardPageComposableSource = fs.readFileSync(hedgeBoardPageComposablePath, 'utf8');
 const routeSource = fs.readFileSync(routePath, 'utf8');
@@ -296,10 +282,10 @@ assert(
   'A-share and macro routes must use the upgraded research pages.',
 );
 assert(
-  aSharePageSource.includes('<AShareMarketOverviewSection') &&
-    aSharePageSource.includes('<AShareLegacyTerminalSection') &&
-    !aSharePageSource.includes('<StockSnapshotSection') &&
-    aSharePageSource.includes('<VibeStockPoolSection') &&
+  aSharePageContentSource.includes('<AShareMarketOverviewSection') &&
+    aSharePageContentSource.includes('<AShareLegacyTerminalSection') &&
+    !aSharePageContentSource.includes('<StockSnapshotSection') &&
+    aSharePageContentSource.includes('<VibeStockPoolSection') &&
     poolApiSource.includes("const root = '/research/a-share'") &&
     poolApiSource.includes('researchRequest') &&
     !vibeStockPoolSource.includes('/vibe-research/api/') &&
@@ -310,7 +296,7 @@ assert(
 );
 assert(
   marketTerminalPageSource.includes('detailSectionId') &&
-    aSharePageSource.includes('AShareLegacyTerminalSection'),
+    aSharePageContentSource.includes('AShareLegacyTerminalSection'),
   'A-share market detail must reuse the shared market terminal with a navigable section anchor.',
 );
 assert(
@@ -321,13 +307,10 @@ assert(
   'A-share pages must read Platform snapshots and must not force scroll or call the reference service.',
 );
 assert(
-  shenwanSectionSource.includes('申万二级成交额 Top 10') &&
-    shenwanSectionSource.includes('全部申万二级行业') &&
-    shenwanSectionSource.includes('百亿成交个股统计') &&
-    !shenwanSectionSource.includes('成分股数') &&
-    !shenwanSectionSource.includes('百亿股数') &&
-    !shenwanSectionSource.includes('百亿股占比'),
-  'Shenwan section must keep the clean Top-10 table and separate threshold statistics.',
+  aShareMarketOverviewParitySource.includes('百亿成交股') &&
+    aShareMarketOverviewParitySource.includes('百亿成交 · 历史统计') &&
+    !aShareMarketOverviewParitySource.includes('百亿股占比'),
+  'Current A-share overview must keep threshold stock detail and history statistics without obsolete ratio fields.',
 );
 assert(
   aShareResearchComposableSource.includes('getAShareDashboard') &&
@@ -369,22 +352,6 @@ assert(
   'Account focus must use versioned writes, account change guards and conflict feedback; shared edits require research.write and stock clicks open details.',
 );
 assert(
-  aShareWatchlistSource.includes('空列表会被正常保留') &&
-    aShareWatchlistSource.includes('已在自选股中') &&
-    aShareWatchlistSource.includes('账号已同步') &&
-    aShareWatchlistSource.includes('本地缓存·待同步') &&
-    aShareWatchlistSource.includes(':disabled="itemIndex === 0"') &&
-    aShareWatchlistSource.includes(':disabled="itemIndex === group.items.length - 1"'),
-  'A-share watchlist UI must expose account sync, offline fallback, empty persistence and bounded move controls.',
-);
-assert(
-  shenwanSectionSource.includes("sortDirection = ref<'asc' | 'desc'>('desc')") &&
-    shenwanSectionSource.includes('没有匹配的申万二级行业') &&
-    shenwanSectionSource.includes('当前序号') &&
-    shenwanSectionSource.includes('重置筛选'),
-  'Shenwan complete-industry view must expose sort direction, current result order and empty-filter recovery.',
-);
-assert(
   aSharePageSource.includes('refreshAShareResearch()') &&
     aSharePageSource.includes('if (producing.value || !canProduce.value) return;') &&
     aSharePageSource.includes('await refreshAll()') &&
@@ -393,11 +360,9 @@ assert(
   'A-share refresh must call the real producer once, reload every section and use the shared API boundary for pool operations.',
 );
 assert(
-  stockSnapshotSource.includes('expanded[item.key] = false') &&
-    stockSnapshotSource.includes("{ key: 'quoteValuation'") &&
-    stockSnapshotSource.includes("{ key: 'investorQa'") &&
-    !/\bAI\b|人工智能|智能分析|AI建议|买卖建议/i.test(stockSnapshotSource),
-  'Stock snapshot modules must reset collapsed and remain fixed objective-data flows without AI.',
+  aSharePageSource.includes('<StockResearchDrawer') &&
+    !/\bAI\b|人工智能|智能分析|AI建议|买卖建议/i.test(aSharePageSource),
+  'Current A-share stock detail remains an objective, non-recommendation drawer flow.',
 );
 assert(
   macroExpectationSource.includes('市场隐含概率') &&

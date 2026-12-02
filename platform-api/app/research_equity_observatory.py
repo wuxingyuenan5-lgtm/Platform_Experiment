@@ -11,7 +11,9 @@ from zoneinfo import ZoneInfo
 from app.data_audit_calendar import calendar_snapshot
 from app.database_connection import read_only_connection
 from app.research_a_share_repository import read_dataset, read_dataset_metadata
-from app.research_equity_catalog import CN_INDICES, CN_REFERENCE_CODES, CN_THEME_CODES, US_THEMES
+from app.research_equity_catalog import (
+    CN_DEFENSE_CODES, CN_INDICES, CN_REFERENCE_CODES, CN_THEME_CODES, US_THEMES,
+)
 from app.research_equity_metrics import (
     cn_structure,
     credit_impulse,
@@ -192,11 +194,13 @@ def build_cn(today, sources):
         read_stored_stock_histories,
         read_theme_amount_history,
     )
-    from app.research_theme_crowding import build_theme_crowding, close_amount_points
+    from app.research_theme_crowding import THEME_HISTORY_LIMIT, build_theme_crowding, close_amount_points
 
-    histories = read_stored_stock_histories(list(CN_THEME_CODES + CN_REFERENCE_CODES))
+    histories = read_stored_stock_histories(
+        list(CN_THEME_CODES + CN_REFERENCE_CODES), limit_per_code=THEME_HISTORY_LIMIT,
+    )
     history_points = {
-        code: [{"date": str(p.observed_at), "value": p.close} for p in points]
+        code: [{"date": str(p.observed_at), "value": p.close} for p in points[-300:]]
         for code, points in histories.items()
     }
     industries = {
@@ -207,6 +211,9 @@ def build_cn(today, sources):
     benchmark_points = [
         {"date": p["observedAt"], "value": p.get("close")} for p in read_index_history("000300")
     ]
+    from app.research_equity_defense import read_defense_cash_yields
+
+    cash_yields = read_defense_cash_yields(CN_DEFENSE_CODES, structure["date"])
     observations = {
         r["securityCode"]: {
             "name": r["securityName"],
@@ -216,6 +223,7 @@ def build_cn(today, sources):
             "industry": industries.get(r["securityCode"]),
             "region": "A股上市",
             "history": history_points.get(r["securityCode"], []),
+            "cashYield": cash_yields.get(r["securityCode"]),
             "source": "腾讯复权日线 / 全市场收盘快照",
             "sourceUrl": "https://gu.qq.com/"
             + ("sh" if r["securityCode"].startswith("6") else "sz")
@@ -483,7 +491,7 @@ def build_us(today, sources):
                 "name": name,
                 "symbols": f"{numerator} / {denominator}",
                 **trend(points),
-                "history": points[-260:],
+                "history": points,
             }
         )
     sectors = ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
@@ -517,7 +525,7 @@ def build_us(today, sources):
                 "source": doc.get("name"),
                 "sourceUrl": doc.get("url"),
                 "status": source_state(doc, today),
-                "history": ps[-260:],
+                "history": ps[-1500:],
             }
         )
     return {
@@ -624,7 +632,12 @@ def produce_local(sources):
             from app.research_equity_valuation import build_valuation_charts
 
             try:
-                payload["valuationCharts"] = build_valuation_charts(sources, market)
+                valuation_sources = (
+                    {**sources, "us_earnings": read_artifact("sources/us_earnings")}
+                    if market == "us"
+                    else sources
+                )
+                payload["valuationCharts"] = build_valuation_charts(valuation_sources, market)
                 section_status["valuation"] = "ready"
             except Exception:
                 _LOG.exception(
@@ -706,6 +719,12 @@ from app.research_local_data import local_json_revision
 def _equity_source_snapshot(market, revision, reader):
     return reader(market)
 
+
+def read_equity_archive(market):
+    revision = local_json_revision(f"public/v1/equity/{market}.json")
+    return _equity_source_snapshot(market, revision, read_artifact) if revision else read_artifact(market)
+
+
 def _themes_with_industry_memberships(themes):
     """Join existing classifications at the theme observation date without mutating the artifact."""
     as_of = themes.get("date")
@@ -742,11 +761,23 @@ def _themes_with_industry_memberships(themes):
 
 
 def read_equity_observatory(market, view=None, theme=None):
-    revision = local_json_revision(f"public/v1/equity/{market}.json")
-    source = _equity_source_snapshot(market, revision, read_artifact) if revision is not None else read_artifact(market)
+    from app.research_shenwan_valuation import read_shenwan_valuation
+
+    if view == "industry-valuation" and market == "cn":
+        return read_shenwan_valuation()
+    source = read_equity_archive(market)
     # Only the projection is mutable. Freshness and field pruning must never
     # change the cached source or another view of the same artifact.
     result = dict(source)
+    if market == "cn" and view in (None, "crowding", "structure") and source.get("date"):
+        from app.research_core_index_participation import SOURCE, core_index_projection
+
+        core = read_artifact(SOURCE)
+        if core:
+            result["indices"], result["indexCrowding"] = core_index_projection(
+                core, source.get("indices", []), source.get("indexCrowding", []),
+                source.get("indexCrowdingHistory", []), source["date"],
+            )
     if result.get("reference"):
         result["reference"] = dict(result["reference"])
 
@@ -776,8 +807,16 @@ def read_equity_observatory(market, view=None, theme=None):
         result["status"] = "stale"
     if market == "cn" and view in (None, "themes") and result.get("themes"):
         result["themes"] = _themes_with_industry_memberships(result["themes"])
+    if market == "cn" and view in (None, "themes"):
+        from app.research_industry_strength import read_industry_strength
+
+        result["industryStrength"] = read_industry_strength()
+    if market == "cn" and view == "valuation":
+        charts = read_shenwan_valuation()["valuationCharts"]
+        if charts:
+            result["valuationCharts"] = [*(result.get("valuationCharts") or []), *charts]
     fields = {
-        "themes": {"themes", "structure"},
+        "themes": {"themes", "structure", "industryStrength"},
         "valuation": {"valuationCharts"},
         "crowding": {"themeCrowding", "breadth", "structure", "crowding", "indexCrowding", "indices"},
         "structure": {"breadth", "structure", "crowding", "indexCrowding", "indices", "ratios", "participation", "risk"},

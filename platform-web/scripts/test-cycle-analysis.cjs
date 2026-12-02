@@ -1,8 +1,40 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const a = require('./load-strategy-module.cjs')()('src/views/hedgeBoard/charts/cycleAnalysis.ts');
+const {
+  alignCrossAssetReturns, relationshipPairs, rollingRelationship, shiftedCorrelation,
+} = require('./load-strategy-module.cjs')()('src/views/hedgeBoard/charts/crossAssetRelationships.ts');
 const p = (date, value) => ({ date, value });
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} != ${expected}`);
+
+test('cross-asset returns use equity sessions and never bridge a missing leg', () => {
+ const sessions = ['2026-10-02','2026-10-05','2026-10-06','2026-10-07','2026-10-08','2026-10-26'];
+ const equities = sessions.map((date, index) => p(date,100+index));
+ const gold = equities.filter(({ date }) => date!=='2026-10-06');
+ const btc = [...equities,p('2026-10-03',90)];
+ const rows = alignCrossAssetReturns([gold,equities,btc]);
+ assert.deepEqual(rows.map(r=>r.date),sessions.slice(1));
+ close(rows[0].values[2],.01);
+ assert.equal(rows[1].values,null);
+ assert.equal(rows[2].values,null);
+ assert.equal(rows[4].values,null);
+});
+
+test('cross-asset lag has the correct direction and rolling windows require full coverage', () => {
+ const pair = relationshipPairs[0];
+ const values = Array.from({length:50},(_,i)=>Math.sin(i*i+3));
+ const rows = values.map((x,i)=>({date:String(i),values:[x,values[i-2]??0,0]}));
+ const delayed = shiftedCorrelation(rows,pair,2);
+ assert.equal(delayed.n,48);
+ close(delayed.value,1);
+ assert.ok(Math.abs(shiftedCorrelation(rows,pair,-2).value)<.8);
+ assert.equal(shiftedCorrelation(rows.slice(0,29),pair).value,null);
+ assert.equal(shiftedCorrelation(rows.map(r=>({...r,values:[.1,r.values[1],0]})),pair).value,null);
+ rows[2].values=null;
+ const rolling = rollingRelationship(rows,pair,20);
+ assert.equal(rolling[19].value,null);
+ assert.ok(rolling[22].value!==null);
+});
 
 test('seasonal distribution excludes unfinished months, absent baselines and stale month endpoints', () => {
  const input = [p('2023-12-29',100),p('2024-01-31',110),p('2024-02-29',110),p('2024-03-05',130),p('2024-04-30',140),p('2024-05-03',150)];

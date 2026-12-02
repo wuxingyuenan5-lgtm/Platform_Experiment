@@ -1,12 +1,27 @@
 <template>
-  <IndexValuationGroupTable
-    v-if="alwaysExpanded"
-    :group="coreGroup"
-    :charts="chartsById"
-    :as-of="asOf || lastObservation"
-    :selected-id="selected?.id"
-    @select="chooseMetric"
-  />
+  <template v-if="alwaysExpanded">
+    <IndexValuationGroupTable
+      v-for="group in mainGroups"
+      :key="group.name"
+      :group="group"
+      :charts="chartsById"
+      :as-of="asOf || lastObservation"
+      :selected-id="selected?.id"
+      :metric-columns="market === 'us' ? usMetricColumns : undefined"
+      @select="chooseMetric"
+    >
+      <template v-if="showStrategyIndices && market !== 'us'" #heading>
+        <nav class="object-tabs context-tabs valuation-scope" aria-label="指数估值分类">
+          <button type="button" :aria-pressed="!strategyIndices" @click="strategyIndices = false"
+            >A股核心宽基</button
+          >
+          <button type="button" :aria-pressed="strategyIndices" @click="strategyIndices = true"
+            >策略指数</button
+          >
+        </nav>
+      </template>
+    </IndexValuationGroupTable>
+  </template>
   <component
     :is="alwaysExpanded ? ChartExpand : 'div'"
     :title="alwaysExpanded ? '指数估值走势' : undefined"
@@ -276,27 +291,34 @@
       </details>
     </section>
   </component>
-  <VisibleChart v-if="alwaysExpanded">
-    <section class="valuation-below-book" aria-label="破净比例">
+  <VisibleChart v-if="alwaysExpanded && market !== 'us'">
+    <section class="valuation-context" aria-label="大盘估值指标">
+      <nav class="object-tabs context-tabs" aria-label="大盘估值指标切换">
+        <button
+          v-for="item in contextViews"
+          :key="item.key"
+          type="button"
+          :aria-pressed="contextView === item.key"
+          @click="contextView = item.key"
+          >{{ item.label }}</button
+        >
+      </nav>
       <MarketContextPanel
-        section="breadth"
+        :section="contextView"
         breadth-part="belowBook"
         :below-book-ranges="rangeOptions"
         :refresh-key="refreshKey"
       />
     </section>
   </VisibleChart>
-  <VisibleChart v-if="alwaysExpanded">
-    <MarketContextPanel section="macroValue" :refresh-key="refreshKey" />
-  </VisibleChart>
-  <VisibleChart v-if="alwaysExpanded" class="valuation-context">
-    <MarketContextPanel section="risk" :refresh-key="refreshKey" />
-  </VisibleChart>
   <ValuationResearchPanel
     :charts="allCharts"
     :windows="historyWindows"
+    :linked-research="isUsCharts"
+    :hide-historical-comparison="alwaysExpanded && isUsCharts"
+    @select-index="chooseMetric($event, metric?.id)"
     :scenario-context="
-      alwaysExpanded
+      alwaysExpanded || isUsCharts
         ? {
             indexId: selected?.id,
             asOf: asOf || lastObservation,
@@ -306,7 +328,7 @@
         : undefined
     "
   />
-  <template v-if="alwaysExpanded && !hideStyleGroups">
+  <template v-if="alwaysExpanded && market !== 'us' && !hideStyleGroups && !showStrategyIndices">
     <IndexValuationGroupTable
       v-for="group in otherGroups"
       :key="group.name"
@@ -339,7 +361,7 @@
   import IndexValuationGroupTable from './IndexValuationGroupTable.vue';
   import ChartExpand from './ChartExpand.vue';
   import VisibleChart from './VisibleChart';
-  import { observationGroups } from './indexValuationSnapshot';
+  import { observationGroups, type ObservationGroup } from './indexValuationSnapshot';
   import WidgetErrorBoundary from './WidgetErrorBoundary';
   import type { IndexValuationChart } from '@/api/equityObservatory';
   import type { MacroDashboardSeries } from '@/api/hedgeResearch';
@@ -352,20 +374,67 @@
     type ValuationCadence,
   } from './indexValuationStats';
 
-  const alwaysExpanded = inject('themeResearchAlwaysExpanded', false);
+  const useResearchLayout = inject('themeResearchAlwaysExpanded', false);
   const [coreGroup, ...otherGroups] = observationGroups;
+  const usIndexCodes = { sp500: 'SPX', ndx: 'NDX', dow: 'DJI', rut: 'RUT' } as const;
+  const usCoreGroup: ObservationGroup = {
+    name: '美股核心宽基',
+    rows: [
+      ['标普500', usIndexCodes.sp500, 'PE'],
+      ['纳斯达克100', usIndexCodes.ndx, 'PE'],
+      ['道琼斯工业指数', usIndexCodes.dow, 'PE'],
+      ['罗素2000', usIndexCodes.rut, 'PE'],
+    ],
+  };
+  const usMetricColumns = [
+    { id: 'pe', label: '历史 PE TTM', unit: '倍' },
+    { id: 'peForwardNtm', label: '前瞻 PE NTM', unit: '倍' },
+    { id: 'peForwardFy1', label: '前瞻 PE FY1', unit: '倍' },
+    { id: 'pb', label: 'PB', unit: '倍' },
+    { id: 'ps', label: 'PS', unit: '倍' },
+    { id: 'cape', label: 'CAPE', unit: '倍' },
+    { id: 'dividend', label: '股息率', unit: '%' },
+  ] as const;
   const props = defineProps<{
     charts: IndexValuationChart[];
+    market?: 'us';
     hideStyleGroups?: boolean;
+    showStrategyIndices?: boolean;
     selection?: { index: string; metric?: string };
     initialComparisonOpen?: boolean;
     refreshKey?: number;
   }>();
+  const alwaysExpanded = props.market === 'us' || useResearchLayout;
+  const strategyIndices = ref(false);
+  const strategyGroup: ObservationGroup = {
+    name: '策略指数',
+    rows: otherGroups.flatMap((group) => group.rows),
+  };
+  const mainGroups = computed(() => [
+    props.market === 'us'
+      ? usCoreGroup
+      : props.showStrategyIndices && strategyIndices.value
+      ? strategyGroup
+      : coreGroup,
+  ]);
   const MarketContextPanel = defineAsyncComponent(
     () => import('../aShare/components/MarketContextPanel.vue'),
   );
+  const contextViews = [
+    { key: 'breadth', label: '破净比例' },
+    { key: 'macroValue', label: '巴菲特指标' },
+    { key: 'risk', label: '股债性价比' },
+  ] as const;
+  const contextView = ref<(typeof contextViews)[number]['key']>('breadth');
+  const isUsCharts = computed(
+    () =>
+      props.market === 'us' ||
+      props.charts.some((chart) => ['sp500', 'ndx', 'dow', 'rut'].includes(chart.id)),
+  );
   const historyWindows = computed(() =>
-    alwaysExpanded || props.charts.some((chart) => chart.id === '000300')
+    isUsCharts.value
+      ? [3, 5, 10, 15]
+      : alwaysExpanded || props.charts.some((chart) => chart.id === '000300')
       ? RESEARCH_HISTORY_YEARS.filter((years) => years !== 0)
       : [3, 5, 10],
   );
@@ -412,6 +481,18 @@
     pcf: 'PCF TTM',
     dividend: '股息率 TTM',
   };
+  const canonicalMetricId = (id: string) => {
+    if (id === 'pe-trailing' || id === 'pe') return 'pe';
+    if (id === 'pe-forward' || id === 'forward') return 'peForwardNtm';
+    if (id === 'forwardFy1') return 'peForwardFy1';
+    return id;
+  };
+  const canonicalMetricLabel = (id: string, label: string) => {
+    if (id === 'pe-trailing') return '历史 PE TTM';
+    if (id === 'pe-forward' || id === 'forward') return '前瞻 PE NTM';
+    if (id === 'forwardFy1') return '前瞻 PE FY1';
+    return label;
+  };
   const allCharts = computed<IndexValuationChart[]>(() =>
     props.charts.map((chart) => {
       const baseMetrics = alwaysExpanded
@@ -421,7 +502,17 @@
           }))
         : chart.metrics;
       const source = distribution.value?.sources['pe_' + chart.id];
-      if (!source) return { ...chart, metrics: baseMetrics };
+      if (!source)
+        return {
+          ...chart,
+          metrics: isUsCharts.value
+            ? baseMetrics.map((item) => ({
+                ...item,
+                id: canonicalMetricId(item.id),
+                label: canonicalMetricLabel(item.id, item.label),
+              }))
+            : baseMetrics,
+        };
       const rows = (source.data || []) as MonitorRow[];
       const prices = rows.map((r) => ({ date: r.date, value: r.close ?? null }));
       const metrics = peFields.map(([field, label]) => ({
@@ -436,7 +527,17 @@
         description:
           '总市值法为总市值除以利润合计；等权平均和中位数按来源剔除亏损、暂停上市及PE大于300的公司。公开历史以月频观察为主，不插值；分位按所选窗口的有效观察本地计算，与来源日频全历史分位不同。',
       }));
-      return { ...chart, metrics: [...baseMetrics, ...metrics] };
+      const mergedMetrics = [...baseMetrics, ...metrics];
+      return {
+        ...chart,
+        metrics: isUsCharts.value
+          ? mergedMetrics.map((item) => ({
+              ...item,
+              id: canonicalMetricId(item.id),
+              label: canonicalMetricLabel(item.id, item.label),
+            }))
+          : mergedMetrics,
+      };
     }),
   );
   const indexId = ref(''),
@@ -533,15 +634,36 @@
       .filter((p) => p.date <= (asOf.value || lastObservation.value))
       .at(-1),
   );
-  const chartsById = computed(() => new Map(allCharts.value.map((chart) => [chart.id, chart])));
-  const comparisonColumns = computed(() => [
-    { id: 'pe', label: 'PE TTM' },
-    ...(props.charts.some((c) => c.metrics.some((m) => m.id === 'peLyr'))
-      ? [{ id: 'peLyr', label: 'PE LYR' }]
-      : []),
-    { id: 'pb', label: 'PB' },
-    { id: 'dividend', label: '股息率' },
-  ]);
+  const chartsById = computed(
+    () =>
+      new Map(
+        allCharts.value.map((chart) => [
+          props.market === 'us'
+            ? usIndexCodes[chart.id as keyof typeof usIndexCodes] ?? chart.id
+            : chart.id,
+          chart,
+        ]),
+      ),
+  );
+  const comparisonColumns = computed(() =>
+    isUsCharts.value
+      ? [
+          { id: 'pe', label: 'PE TTM' },
+          { id: 'peForwardNtm', label: 'PE NTM' },
+          { id: 'peForwardFy1', label: 'PE FY1' },
+          { id: 'pb', label: 'PB' },
+          { id: 'cape', label: 'CAPE' },
+          { id: 'dividend', label: '股息率' },
+        ]
+      : [
+          { id: 'pe', label: 'PE TTM' },
+          ...(props.charts.some((c) => c.metrics.some((m) => m.id === 'peLyr'))
+            ? [{ id: 'peLyr', label: 'PE LYR' }]
+            : []),
+          { id: 'pb', label: 'PB' },
+          { id: 'dividend', label: '股息率' },
+        ],
+  );
   const comparisonRows = computed(() => {
     if (alwaysExpanded) return [];
     return allCharts.value
@@ -583,7 +705,7 @@
     indexId.value = index;
     if (id) {
       await nextTick();
-      metricId.value = id;
+      if (selected.value?.metrics.some((item) => item.id === id)) metricId.value = id;
     }
   }
   watch(
@@ -647,8 +769,9 @@
     return [...rows.values()].sort((a, b) => a.date.localeCompare(b.date));
   });
 </script>
+<style scoped src="../aShare/components/objectResearch.css"></style>
 <style scoped>
-  .valuation-below-book {
+  .valuation-context {
     min-width: 0;
     padding: 14px;
     border: 1px solid var(--strategy-border, #d9e3ee);
@@ -656,8 +779,18 @@
     background: var(--strategy-surface, #fff);
   }
 
-  .valuation-context + .valuation-research {
-    margin-top: 8px;
+  .context-tabs {
+    margin-bottom: 10px;
+    padding: 0;
+    border: 0;
+  }
+
+  .valuation-scope {
+    margin-bottom: 0;
+  }
+
+  .valuation-context :deep(.financing-chart) {
+    border: 0;
   }
 
   .index-valuation {

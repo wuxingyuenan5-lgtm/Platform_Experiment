@@ -554,6 +554,7 @@
               { key: 'spotQuantity', label: '现货持有（扣费后剩余）' },
               { key: 'spotFill', label: '现货累计成交' },
               { key: 'spotFee', label: '现货扣币手续费' },
+              { key: 'exitBasis', label: '平仓基差止盈 / 止损' },
               { key: 'status', label: '状态' },
             ],
             rows: fundingGroups.value
@@ -565,6 +566,11 @@
                 spotQuantity: row.remainingSpotHolding ?? '--',
                 spotFill: row.cumulativeSpotFill,
                 spotFee: row.spotFeeResidualQuantity ?? '--',
+                exitBasis: row.exitPlan?.enabled
+                  ? `${row.exitPlan.takeProfitSpread ?? '—'} / ${
+                      row.exitPlan.stopLossSpread ?? '—'
+                    }`
+                  : '未启用',
                 status: row.status === 'completed' ? '双腿已成交' : row.status,
               })),
           },

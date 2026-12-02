@@ -124,9 +124,52 @@ def test_funding_basis_is_persisted_from_paired_candles(archive):
 
     assert project_funding_basis_next() is True
     basis = read_projection("funding_basis", "ETH")
-    assert basis[0]["ohlc"]["midSpread"]["close"] == "1.234567890122"
+    assert basis[0]["ohlc"]["midSpread"]["close"] == "-1.234567890122"
     assert basis[0]["basisSource"] == "same_bucket_historical_closes"
     assert project_funding_basis_next() is False
+
+
+def test_legacy_funding_projection_migrates_ohlc_and_cursor_once(archive):
+    from app.strategy_research_database import upgrade_funding_basis
+
+    ohlc = {
+        "midSpread": {
+            "open": "1",
+            "high": "3.00000000000000000000000000001",
+            "low": "-4",
+            "close": "2",
+        },
+        "buySpread": {"close": "5"},
+        "sellSpread": {"close": "-3"},
+    }
+    event = {"kind": "spread", "pairId": "funding-btc", "buySpread": "5", "sellSpread": "-3"}
+    with connection() as db:
+        db.executemany(
+            "INSERT INTO research_strategy_projection VALUES('spread_valid',?,1,?)",
+            [(pair, json.dumps({"ohlc": ohlc})) for pair in ("funding-btc", "cross-gold")],
+        )
+        db.execute(
+            "INSERT INTO research_strategy_projection_cursor VALUES(1,9,?, 'fixture')",
+            (json.dumps({"funding-btc": {"events": [event], "rewriteFrom": 1}}),),
+        )
+    assert upgrade_funding_basis()["spread_valid"] == 1
+    assert upgrade_funding_basis() == {}
+    migrated = read_projection("spread_valid", "funding-btc")[0]["ohlc"]
+    assert migrated["midSpread"] == {
+        "open": "-1",
+        "high": "4",
+        "low": "-3.00000000000000000000000000001",
+        "close": "-2",
+    }
+    assert migrated["buySpread"] == {"close": "3"}
+    assert migrated["sellSpread"] == {"close": "-5"}
+    assert read_projection("spread_valid", "cross-gold")[0]["ohlc"] == ohlc
+    with connection() as db:
+        row = db.execute(
+            "SELECT part_rowid,state_json FROM research_strategy_projection_cursor"
+        ).fetchone()
+    assert row["part_rowid"] == 9
+    assert json.loads(row["state_json"])["funding-btc"]["events"][0]["sellSpread"] == "-5"
 
 
 def test_window_get_never_reads_archive_or_triggers_projection(archive, monkeypatch):

@@ -695,7 +695,7 @@ def test_cn_new_snapshot_retains_last_closed_theme_until_benchmark_catches_up(mo
     monkeypatch.setattr(
         repository, "read_index_history", lambda _: [{"observedAt": "2026-10-28", "close": "4000"}]
     )
-    monkeypatch.setattr(repository, "read_stored_stock_histories", lambda _: {})
+    monkeypatch.setattr(repository, "read_stored_stock_histories", lambda _, *, limit_per_code: {})
     monkeypatch.setattr(repository, "read_theme_amount_history", lambda: [])
     monkeypatch.setattr(repository, "read_theme_market_amounts", lambda: [])
     result = module.build_cn("2026-10-29", {})

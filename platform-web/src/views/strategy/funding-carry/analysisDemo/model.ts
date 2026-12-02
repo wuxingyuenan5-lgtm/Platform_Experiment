@@ -35,9 +35,9 @@ export const pairs: Pair[] = [
     price: 80000,
     hours: 8,
     nextBp: 1.4,
-    basisBp: -2,
+    basisBp: 2,
     spotIndexBp: 1,
-    exitMoveBp: 3,
+    exitMoveBp: -3,
     feeBp: 12,
     depth: [1800000, 2400000],
     oi: 2.4,
@@ -57,9 +57,9 @@ export const pairs: Pair[] = [
     price: 2800,
     hours: 8,
     nextBp: 1.8,
-    basisBp: 1.5,
+    basisBp: -1.5,
     spotIndexBp: -0.5,
-    exitMoveBp: 5,
+    exitMoveBp: -5,
     feeBp: 14,
     depth: [900000, 1300000],
     oi: 4.8,
@@ -79,9 +79,9 @@ export const pairs: Pair[] = [
     price: 80010,
     hours: 8,
     nextBp: 0.55,
-    basisBp: -3,
+    basisBp: 3,
     spotIndexBp: 2,
-    exitMoveBp: 2,
+    exitMoveBp: -2,
     feeBp: 12,
     depth: [1100000, 1600000],
     oi: -3.6,
@@ -101,9 +101,9 @@ export const pairs: Pair[] = [
     price: 150,
     hours: 4,
     nextBp: 2.1,
-    basisBp: 12,
+    basisBp: -12,
     spotIndexBp: 3,
-    exitMoveBp: 18,
+    exitMoveBp: -18,
     feeBp: 18,
     depth: [280000, 420000],
     oi: 19.2,
@@ -123,9 +123,9 @@ export const pairs: Pair[] = [
     price: 0.18,
     hours: 4,
     nextBp: -0.6,
-    basisBp: -8,
+    basisBp: 8,
     spotIndexBp: 4,
-    exitMoveBp: 15,
+    exitMoveBp: -15,
     feeBp: 18,
     depth: [160000, 250000],
     oi: -16.8,
@@ -145,9 +145,9 @@ export const pairs: Pair[] = [
     price: 3000,
     hours: 8,
     nextBp: 1.2,
-    basisBp: 6,
+    basisBp: -6,
     spotIndexBp: 9,
-    exitMoveBp: 8,
+    exitMoveBp: -8,
     feeBp: 20,
     depth: [120000, 180000],
     oi: 1.2,
@@ -167,9 +167,9 @@ export const pairs: Pair[] = [
     price: 100,
     hours: 8,
     nextBp: 5.2,
-    basisBp: 28,
+    basisBp: -28,
     spotIndexBp: 15,
-    exitMoveBp: 35,
+    exitMoveBp: -35,
     feeBp: 24,
     depth: [45000, 90000],
     oi: 12.6,
@@ -189,9 +189,9 @@ export const pairs: Pair[] = [
     price: 3000,
     hours: 4,
     nextBp: 3.6,
-    basisBp: 45,
+    basisBp: -45,
     spotIndexBp: 30,
-    exitMoveBp: 40,
+    exitMoveBp: -40,
     feeBp: 22,
     depth: [70000, 140000],
     oi: 8.4,
@@ -249,7 +249,7 @@ export function evaluate(pair: Pair, a: Assumptions) {
   // Simplified depth-cost curve, in bp of the entry spot notional, not a venue VWAP.
   const impactBp = 2 + (8 * a.notional) / Math.max(capacity, 1);
   const funding = (((a.notional * pair.nextBp * a.fundingScale) / 100) * settlements) / 10000;
-  const basis = (-a.notional * a.basisMove) / 10000;
+  const basis = (a.notional * a.basisMove) / 10000;
   const fees = (a.notional * pair.feeBp) / 10000;
   const impact = (a.notional * impactBp) / 10000;
   const net = funding + basis - fees - impact;
@@ -257,7 +257,7 @@ export function evaluate(pair: Pair, a: Assumptions) {
   const capital = a.notional + reserve;
   const cashNeed =
     (a.notional * Math.max(0, a.priceShock)) / 100 +
-    (a.notional * Math.max(0, a.basisMove)) / 10000 +
+    (a.notional * Math.max(0, -a.basisMove)) / 10000 +
     a.notional * (1 + Math.max(0, a.priceShock) / 100) * 0.005 +
     fees / 2 +
     impact / 2;

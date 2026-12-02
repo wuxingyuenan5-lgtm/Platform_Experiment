@@ -21,7 +21,7 @@
       :refresh-key="refreshKey"
       @ready="ready"
     />
-    <TimingRadarPanel
+    <TimingRadarWorkspace
       v-else-if="activePage === 'timing-radar'"
       :refresh-key="refreshKey"
       @ready="ready"
@@ -46,17 +46,11 @@
       :refresh-key="refreshKey"
       @ready="ready"
     />
-    <template v-if="!pageLoading">
-      <VisibleChart v-if="activePage === 'overview'" :height="600"
-        ><MarketSeasonalityPanel market="cn"
-      /></VisibleChart>
-    </template>
   </div>
 </template>
 <script setup lang="ts">
   import { computed, defineAsyncComponent, onActivated, onDeactivated, ref, watch } from 'vue';
   import type { AShareDashboardResponse } from '@/api/hedgeResearch';
-  import VisibleChart from '../components/VisibleChart';
 
   const AShareLegacyTerminalSection = defineAsyncComponent(
     () => import('./components/AShareLegacyTerminalSection.vue'),
@@ -64,7 +58,9 @@
   const ThemeValuationCrowdingPanel = defineAsyncComponent(
     () => import('./components/ThemeValuationCrowdingPanel.vue'),
   );
-  const TimingRadarPanel = defineAsyncComponent(() => import('./components/TimingRadarPanel.vue'));
+  const TimingRadarWorkspace = defineAsyncComponent(
+    () => import('./components/TimingRadarWorkspace.vue'),
+  );
   const AShareMarketOverviewSection = defineAsyncComponent(
     () => import('./components/AShareMarketOverviewParitySection.vue'),
   );
@@ -77,9 +73,6 @@
   const CapitalPanel = defineAsyncComponent(() => import('./components/CapitalPanel.vue'));
   const DomesticFinancingPanel = defineAsyncComponent(
     () => import('./components/DomesticFinancingPanel.vue'),
-  );
-  const MarketSeasonalityPanel = defineAsyncComponent(
-    () => import('../components/MarketSeasonalityPanel.vue'),
   );
   const props = defineProps<{
     page: string;

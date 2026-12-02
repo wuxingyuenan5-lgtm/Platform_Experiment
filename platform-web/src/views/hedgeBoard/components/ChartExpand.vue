@@ -4,6 +4,7 @@
       ref="dialog"
       open
       class="chart-expand__surface"
+      :class="{ 'chart-expand__surface--table': kind === 'table' }"
       :role="expanded ? 'dialog' : 'group'"
       :aria-modal="expanded ? true : undefined"
       :aria-label="title"
@@ -15,8 +16,8 @@
         ref="toggle"
         type="button"
         class="chart-expand__toggle"
-        :aria-label="`${expanded ? '关闭放大' : '放大图表'}：${title}`"
-        :title="expanded ? '关闭放大（Esc）' : '放大图表'"
+        :aria-label="`${expanded ? '关闭放大' : expandLabel}：${title}`"
+        :title="expanded ? '关闭放大（Esc）' : expandLabel"
         :aria-expanded="expanded"
         @click.stop="expanded ? close() : expand()"
       >
@@ -31,9 +32,16 @@
 </template>
 
 <script setup lang="ts">
-  import { nextTick, onBeforeUnmount, onDeactivated, ref } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, onDeactivated, ref } from 'vue';
 
-  withDefaults(defineProps<{ title: string; enabled?: boolean }>(), { enabled: true });
+  const props = withDefaults(
+    defineProps<{ title: string; enabled?: boolean; kind?: 'chart' | 'table' }>(),
+    {
+      enabled: true,
+      kind: 'chart',
+    },
+  );
+  const expandLabel = computed(() => (props.kind === 'table' ? '全屏表格' : '放大图表'));
   const emit = defineEmits<{ (event: 'expandedChange', expanded: boolean): void }>();
   const dialog = ref<HTMLDialogElement>();
   const toggle = ref<HTMLButtonElement>();
@@ -72,6 +80,7 @@
     void resize();
   }
 
+  defineExpose({ close });
   onDeactivated(close);
   onBeforeUnmount(close);
 </script>
@@ -151,6 +160,15 @@
     top: 0;
     margin: 0 0 8px 8px;
     float: right;
+  }
+
+  .chart-expand__surface--table:not(:modal) > .chart-expand__toggle {
+    top: 7px;
+    right: 8px;
+  }
+
+  .chart-expand__surface--table:modal :deep(.object-table) {
+    max-height: calc(100dvh - 120px);
   }
 
   .chart-expand__surface:modal :deep(.source-series-plot) {

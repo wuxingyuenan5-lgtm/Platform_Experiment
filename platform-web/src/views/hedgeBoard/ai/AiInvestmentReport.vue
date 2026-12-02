@@ -1,28 +1,22 @@
 <template>
   <section class="investment-report" aria-label="兴证AI投资专题">
     <header class="report-head">
-      <div
-        ><p class="kicker">策略研究笔记 / AI投资篇</p><h2>从资本开支，追踪景气兑现</h2
-        ><p class="subtitle">兴证策略张启尧团队 · 22个研究主题</p></div
-      >
-      <div class="edition"
-        ><span>本次新增</span><strong>{{ charts.length }}<small> 图表</small></strong
-        ><p>2张产业图谱 · 21段回撤</p></div
-      >
+      <div>
+        <h2>策略研究笔记 · AI投资篇</h2>
+        <p class="subtitle">兴证策略张启尧团队 · {{ reportSource.published }} · 22 个研究主题</p>
+      </div>
+      <div class="source-strip" aria-label="图表来源">
+        <span>报告快照 {{ snapshots }} 张</span>
+        <span class="demo-key">模拟图表 {{ charts.length - snapshots }} 张</span>
+      </div>
     </header>
-    <div class="source-strip"
-      ><span>报告发布：{{ reportSource.published }}</span
-      ><span>数据时点：各图分别列示</span><span class="snapshot-key">报告快照 {{ snapshots }}</span
-      ><span class="demo-key">Demo {{ charts.length - snapshots }} · 模拟数据</span></div
-    >
-    <nav class="report-nav" aria-label="新增专题分类"
-      ><button
+    <nav class="object-tabs report-nav" aria-label="研报专题分类">
+      <button
         v-for="g in reportGroups"
         :key="g.key"
         :aria-pressed="group === g.key"
         :class="{ active: group === g.key }"
         @click="group = g.key"
-        ><small>{{ g.ids }}</small
         >{{ g.name }}</button
       ></nav
     >
@@ -97,19 +91,20 @@
         >
       </div>
     </article>
-    <footer class="report-foot"
-      ><strong>{{ reportSource.title }}</strong
-      ><p
-        >报告快照按原图标签和表格转录，保留原观察时点。Demo曲线与散点为固定模拟样本，用于展示研究方法，不是报告逐点数据或最新市场读数。</p
-      ><details
-        ><summary>研究口径与覆盖</summary
-        ><p
-          >图中一致预期、租赁价格和行业组合未接入原始历史。分类地图为报告整理；第2题材料图中不可辨认的单元未补造。第5题行业排名与第20题行业覆盖仅复刻精选对象。图表支持图例开关、悬浮数值、长序列缩放、放大、数据表和CSV。</p
-        ><p
-          >旧版产业总览、财报、ARR、CDS及其数据来源仍在各自分区。专题中的研究假说不构成实时交易信号。</p
-        ></details
-      ></footer
-    >
+    <footer class="report-foot">
+      <details>
+        <summary>来源与覆盖</summary>
+        <p
+          >{{
+            reportSource.title
+          }}。报告快照取自原图标签和表格，各图保留观察日期与页码。其余曲线与散点为模拟样本。</p
+        >
+        <p
+          >产业图谱按原报告转录，第 2 题仅列可辨认单元。第 5 题的行业排名和第 20
+          题的行业覆盖均为精选样本。</p
+        >
+      </details>
+    </footer>
   </section>
 </template>
 <script setup lang="ts">
@@ -147,6 +142,7 @@
       ),
   );
 </script>
+<style scoped src="../aShare/components/objectResearch.css"></style>
 <style scoped>
   .investment-report {
     min-width: 0;
@@ -156,114 +152,34 @@
 
   .report-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    padding: 26px 24px;
-    border-left: 4px solid #b33d49;
-    border-radius: 0 10px 10px 0;
-    background: #f4f7fa;
-    gap: 24px;
-  }
-
-  .kicker {
-    margin: 0 0 8px;
-    color: #9e4953;
-    font-size: 12px;
-    letter-spacing: 1px;
+    margin: 12px 0;
+    gap: 8px 16px;
   }
 
   .report-head h2 {
     margin: 0;
-    font-family: 'Noto Serif SC', 'Source Han Serif SC', SimSun, serif;
-    font-size: 26px;
-    font-weight: 700;
-    letter-spacing: 1px;
-    line-height: 1.45;
+    color: #183553;
+    font-size: 17px;
   }
 
-  .subtitle {
-    margin: 10px 0 0;
-    color: #698095;
+  .subtitle,
+  .source-strip {
+    margin: 4px 0 0;
+    color: #61758b;
     font-size: 12px;
-  }
-
-  .edition {
-    flex-shrink: 0;
-    text-align: right;
-  }
-
-  .edition > span {
-    color: #9e4953;
-    font-size: 11px;
-  }
-
-  .edition strong {
-    display: block;
-    font-size: 28px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .edition small {
-    font-size: 12px;
-    font-weight: 400;
-  }
-
-  .edition p {
-    margin: 0;
-    color: #698095;
-    font-size: 11px;
   }
 
   .source-strip {
     display: flex;
     flex-wrap: wrap;
-    padding: 13px 0;
-    border-bottom: 1px solid #e2e9ef;
-    color: #728296;
-    font-size: 11px;
-    gap: 8px 24px;
-  }
-
-  .snapshot-key {
-    color: #347260;
+    gap: 6px 14px;
   }
 
   .demo-key {
-    color: #986329;
-  }
-
-  .report-nav {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-    margin: 18px 0;
-  }
-
-  .report-nav button {
-    padding: 12px;
-    border: 1px solid #dce5ed;
-    border-radius: 7px;
-    background: #fff;
-    color: #547086;
-    font-size: 13px;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .report-nav small {
-    margin-right: 10px;
-    color: #97a4b0;
-    font-size: 11px;
-  }
-
-  .report-nav button.active {
-    border-color: #b33d49;
-    background: #fbf1f2;
-    color: #9c3541;
-  }
-
-  .report-nav button.active small {
-    color: #b3616a;
+    color: #805a29;
   }
 
   .report-tools {
@@ -484,38 +400,9 @@
     .chart-grid {
       grid-template-columns: 1fr;
     }
-
-    .report-head h2 {
-      font-size: 22px;
-    }
   }
 
   @media (max-width: 600px) {
-    .report-head {
-      padding: 18px 14px;
-    }
-
-    .report-head h2 {
-      font-size: 19px;
-    }
-
-    .edition {
-      display: none;
-    }
-
-    .report-nav {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .report-nav small {
-      display: block;
-      margin-bottom: 4px;
-    }
-
-    .topic-head > small {
-      display: none;
-    }
-
     .topic-head h3 {
       font-size: 16px;
     }

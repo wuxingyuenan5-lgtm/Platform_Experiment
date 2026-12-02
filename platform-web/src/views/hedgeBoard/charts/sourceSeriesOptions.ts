@@ -120,15 +120,25 @@ export function buildSourceSeriesOptions(
   colors: string[],
   overrideUnit?: string,
   barSeriesIds: string[] = [],
+  rightAxisSeriesIds: string[] = [],
 ) {
-  const units = [...new Set(series.map((s) => s.unit))];
+  const axes = new Map<string, MacroDashboardSeries[]>();
+  const axisKey = (item: MacroDashboardSeries) =>
+    rightAxisSeriesIds.includes(item.seriesId) ? `right:${item.unit}` : item.unit;
+  for (const item of series) {
+    const key = axisKey(item);
+    axes.set(key, [...(axes.get(key) ?? []), item]);
+  }
+  const axisKeys = [...axes.keys()].sort(
+    (a, b) => Number(a.startsWith('right:')) - Number(b.startsWith('right:')),
+  );
   return {
     animation: false,
     useUTC: true,
     color: colors,
     grid: {
       left: 12,
-      right: units.length > 1 ? 18 + Math.max(0, units.length - 2) * 65 : 18,
+      right: 18 + Math.max(0, axisKeys.length - 2) * 65,
       top: 36,
       bottom: 78,
       containLabel: true,
@@ -171,14 +181,14 @@ export function buildSourceSeriesOptions(
       axisLabel: { color: '#627488', fontSize: 12, hideOverlap: true },
       splitLine: { show: false },
     },
-    yAxis: units.map((unit, index) => ({
+    yAxis: axisKeys.map((key, index) => ({
       type: 'value',
-      name: units.length === 1 && overrideUnit ? unitText(overrideUnit) : unitText(unit),
-      position: index === 0 ? 'left' : 'right',
+      name: unitText(axisKeys.length === 1 && overrideUnit ? overrideUnit : axes.get(key)![0].unit),
+      position: index === 0 && !key.startsWith('right:') ? 'left' : 'right',
       offset: Math.max(0, index - 1) * 65,
       nameGap: 16,
       nameTextStyle: { color: '#627488', fontSize: 12 },
-      scale: !series.some((s) => s.unit === unit && barSeriesIds.includes(s.seriesId)),
+      scale: !axes.get(key)!.some((item) => barSeriesIds.includes(item.seriesId)),
       splitNumber: 4,
       axisLabel: {
         color: '#627488',
@@ -217,7 +227,7 @@ export function buildSourceSeriesOptions(
       step: item.frequency === 'event' ? 'end' : false,
       barMaxWidth: 24,
       barMinWidth: item.frequency === 'monthly' ? 5 : 1,
-      yAxisIndex: units.indexOf(item.unit),
+      yAxisIndex: axisKeys.indexOf(axisKey(item)),
       data: item.observations.map((r) => [
         Date.parse(r.date),
         r.value == null ? null : Number(r.value),
@@ -238,19 +248,52 @@ export function buildSourceSeriesOptions(
             ? (point: { value: [number, number | null] }) =>
                 item.seriesId === 'wgc_central_bank_quarterly_purchases'
                   ? '#32aed4'
-                  : Number(point.value[1]) >= 0
-                  ? item.seriesId.includes('funding')
-                    ? '#089981'
-                    : '#f97980'
-                  : item.seriesId.includes('funding')
-                  ? '#f23645'
-                  : '#53b987'
+                  : Number(point.value[1]) > 0
+                  ? '#df4b47'
+                  : Number(point.value[1]) < 0
+                  ? '#0e9f78'
+                  : '#778da3'
             : item.seriesId === 'xauusd_daily_close'
             ? '#111111'
             : colors[index],
       },
       emphasis: { focus: 'series' },
     })),
+  };
+}
+
+export function buildTreasuryComparisonOptions(series: MacroDashboardSeries[], colors: string[]) {
+  const base = buildSourceSeriesOptions(series, colors);
+  const times = series.flatMap(({ observations }) =>
+    observations.map(({ date }) => Date.parse(date)).filter(Number.isFinite),
+  );
+  const min = times.length ? Math.min(...times) : undefined;
+  const max = times.length ? Math.max(...times) : undefined;
+  return {
+    ...base,
+    grid: [
+      { left: 54, right: 24, top: 35, height: '44%' },
+      { left: 54, right: 24, top: '59%', bottom: 70 },
+    ],
+    xAxis: [0, 1].map((gridIndex) => ({
+      ...base.xAxis,
+      gridIndex,
+      min,
+      max,
+      axisLabel: { ...base.xAxis.axisLabel, show: gridIndex === 1 },
+    })),
+    yAxis: ['收益率（%）', '期限利差（bp）'].map((name, gridIndex) => ({
+      ...base.yAxis[0],
+      gridIndex,
+      name,
+      position: 'left',
+    })),
+    axisPointer: { link: [{ xAxisIndex: 'all' }] },
+    dataZoom: base.dataZoom.map((zoom) => ({ ...zoom, xAxisIndex: [0, 1] })),
+    series: base.series.map((line, index) => {
+      const axisIndex = series[index].unit === 'basis_points' ? 1 : 0;
+      return { ...line, xAxisIndex: axisIndex, yAxisIndex: axisIndex };
+    }),
   };
 }
 

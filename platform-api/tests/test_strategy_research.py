@@ -18,8 +18,8 @@ def request(**overrides):
         pairId="funding-btc",
         direction="buy_spread",
         quantity="2",
-        entrySpread="3",
-        exitSpread="1",
+        entrySpread="-3",
+        exitSpread="-1",
         openedAt=T,
         closedAt=T + timedelta(hours=1),
         tradingFees="1",
@@ -125,7 +125,7 @@ def test_minute_quotes_never_pair_previous_minute_or_fabricate_duration():
     stats = second_statistics(points, points)
     assert stats["sampleCount"] == 2 and stats["sampling"] == "observed_1m_points"
     assert stats["validDurationMs"] == "0"
-    assert any(p["value"][1] is None for p in spread_chart(points)[0]["data"])
+    assert any(p["value"][1] is None for p in spread_chart(points, "funding-btc")[0]["data"])
     with pytest.raises(ValueError, match="分钟采样"):
         run_experiment(rows, params())
 
@@ -135,8 +135,8 @@ def params(**overrides):
         "pairId": "funding-btc",
         "direction": "buy_spread",
         "quantity": "1",
-        "entryThreshold": "2",
-        "exitTarget": "5",
+        "entryThreshold": "-2",
+        "exitTarget": "-5",
         "riskPnl": "-10",
         "maxHoldingSeconds": 3,
         "maxQuoteAgeMs": 2000,
@@ -155,7 +155,7 @@ def params(**overrides):
 
 @pytest.mark.parametrize(
     "direction,entry,exit,expected",
-    [("buy_spread", "3", "1", "-5"), ("sell_spread", "1", "3", "-5")],
+    [("buy_spread", "-3", "-1", "-5"), ("sell_spread", "-1", "-3", "-5")],
 )
 def test_immediate_close_pays_spreads_once(direction, entry, exit, expected):
     result = scenario(request(direction=direction, entrySpread=entry, exitSpread=exit))
@@ -251,7 +251,8 @@ def test_no_future_join_and_backfill_invalid():
     out = d.consume(event(2, category="spot", bid="99", ask="100"))
     spread = next(r for r in out if r["kind"] == "spread")
     assert spread["inputEventIds"] == ["session:1", "session:2"]
-    assert spread["buySpread"] == "3" and spread["sellSpread"] == "1"
+    assert spread["midSpread"] == "-2"
+    assert spread["buySpread"] == "-1" and spread["sellSpread"] == "-3"
     e = event(3, bid="105", ask="106")
     e["ingestionMode"] = "backfill"
     assert "backfill_only" in d.consume(e)[-1]["quality"]
@@ -296,7 +297,7 @@ def test_mt5_same_millisecond_records_and_overlap_multiset():
 def test_event_extrema_not_leg_extrema_and_no_fabricated_tail():
     rows = spread_rows([(101, 100), (106, 102)])
     seconds = seconds_series(rows)
-    assert Decimal(seconds[0]["ohlc"]["buySpread"]["high"]) == Decimal("7")
+    assert Decimal(seconds[0]["ohlc"]["sellSpread"]["low"]) == Decimal("-7")
     assert seconds[-1]["validDurationMs"] < 1000
 
 
@@ -365,6 +366,62 @@ def test_archive_replay_atomic_cursor_decimal_and_backup(db_ready):
     assert raw[0]["payload"]["data"]["b"][0][0] == "100.123456789012345678"
     result = backup(db_ready / "backup")
     assert result["integrity"] == "ok"
+
+
+def test_capture_status_reports_only_published_shard_bytes(db_ready):
+    from app import strategy_research_repository as repo
+
+    repo.publish(
+        {
+            "schemaVersion": "market-events.v1",
+            "after": None,
+            "nextCursor": "one:1",
+            "events": [event(1), event(2, category="spot")],
+            "capture": {},
+        }
+    )
+    first = repo.capture_status()
+    archive = repo.root_path()
+    orphan = archive / "orphan.parquet"
+    orphan.write_bytes(b"unpublished")
+    repo.invalidate_capture_status_cache()
+    assert repo.capture_status()["bytes"] == first["bytes"]
+
+    repo.publish(
+        {
+            "schemaVersion": "market-events.v1",
+            "after": "one:1",
+            "nextCursor": "one:2",
+            "events": [event(3)],
+            "capture": {},
+        }
+    )
+    second = repo.capture_status()
+    assert second["cursor"] == "one:2"
+    assert second["dataVersion"] != first["dataVersion"]
+    assert int(second["bytes"]) == sum(
+        (archive / entry["path"]).stat().st_size for entry in repo.parts()
+    )
+
+
+def test_capture_status_does_not_hide_missing_cached_shard(db_ready):
+    from app import strategy_research_repository as repo
+
+    repo.publish(
+        {
+            "schemaVersion": "market-events.v1",
+            "after": None,
+            "nextCursor": "one:1",
+            "events": [event(1)],
+            "capture": {},
+        }
+    )
+    repo.capture_status()
+    shard = next(repo.root_path().glob("*.parquet"))
+    shard.unlink()
+    repo.invalidate_capture_status_cache()
+    with pytest.raises(FileNotFoundError):
+        repo.capture_status()
 
 
 def test_manifest_failure_leaves_recoverable_orphan(db_ready, monkeypatch):
@@ -551,6 +608,75 @@ def test_restore_verifier_rejects_missing_experiment_artifact(db_ready):
     (destination / "manifest.json").write_text("[]")
     with pytest.raises(ValueError, match="catalog differs"):
         repo.verify_backup(destination)
+
+
+def test_research_backup_deduplicates_and_restores_both_package_generations(db_ready, monkeypatch):
+    import json
+    import os
+    import shutil
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app import strategy_research_repository as repo
+    from app.config import get_settings
+
+    repo.publish(
+        {
+            "schemaVersion": "market-events.v1",
+            "after": None,
+            "nextCursor": "a:1",
+            "events": [event(1), event(2, category="spot")],
+            "capture": {},
+        }
+    )
+    job = repo.enqueue_experiment("owner", params())
+    repo.next_experiment()
+    repo.finish_experiment(job["run_id"], {"summary": {}, "replay": ["fixture"]})
+    expected_rows = repo.read_rows(layer="raw")
+    expected_experiment = repo.get_experiment(job["run_id"], "owner")
+    assert expected_rows and expected_experiment
+
+    backups = [db_ready / "new-one", db_ready / "new-two"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert [result["parts"] for result in pool.map(repo.backup, backups)] == [2, 2]
+
+    manifest = json.loads((backups[0] / "manifest.json").read_text(encoding="utf-8"))
+    objects = db_ready / ".research-backup-objects"
+    assert {obj.name for obj in objects.iterdir()} == {part["checksum"] for part in manifest}
+    for part in manifest:
+        name, checksum = part["path"], part["checksum"]
+        assert os.path.samefile(backups[0] / name, objects / checksum)
+        assert os.path.samefile(backups[1] / name, objects / checksum)
+        assert not os.path.samefile(repo.root_path() / name, objects / checksum)
+
+    # A pre-deduplication package has the same format and independent files.
+    legacy = db_ready / "legacy"
+    shutil.copytree(backups[0], legacy, copy_function=shutil.copyfile)
+    assert not os.path.samefile(legacy / manifest[0]["path"], objects / manifest[0]["checksum"])
+
+    for package in (legacy, backups[1]):
+        assert repo.verify_backup(package)["parts"] == 2
+        restored = db_ready / f"restored-{package.name}"
+        shutil.copytree(package, restored, copy_function=shutil.copyfile)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                get_settings(), "strategy_research_database_path", str(restored / "platform.db")
+            )
+            patch.setattr(get_settings(), "strategy_research_path", str(restored))
+            assert repo.verify_backup(restored)["parts"] == 2
+            assert repo.read_rows(layer="raw") == expected_rows
+            assert repo.get_experiment(job["run_id"], "owner") == expected_experiment
+        assert not os.path.samefile(
+            restored / manifest[0]["path"], objects / manifest[0]["checksum"]
+        )
+
+    corrupted = objects / manifest[0]["checksum"]
+    corrupted.chmod(0o644)
+    corrupted.write_bytes(b"corrupted")
+    rejected = db_ready / "rejected"
+    with pytest.raises(ValueError, match="shared backup object checksum mismatch"):
+        repo.backup(rejected)
+    assert not (rejected / "manifest.json").exists()
+    assert repo.verify_backup(legacy)["parts"] == 2
 
 
 def test_clock_interval_is_causal_bounded_and_retains_native_source():

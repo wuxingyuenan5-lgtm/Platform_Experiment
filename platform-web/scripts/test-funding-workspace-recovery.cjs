@@ -38,8 +38,10 @@ function setup({
   let contextBarrier, positionsBarrier;
   const executionVisible = vue.ref(true);
   let contextReads = 0,
-    positionsReads = 0;
+    positionsReads = 0,
+    marketReads = 0;
   let contextError = false;
+  let marketError = false;
   const user = vue.reactive({ authentication: { user: { userId: 'ceo-one', role: 'ceo' } } });
   const context = {
     accountId: 'bybit-test',
@@ -91,10 +93,19 @@ function setup({
     'ant-design-vue': { Modal: { confirm: (options) => options.onOk() } },
     '@/store/modules/user': { useUserStore: () => user },
     '@/api/platform/fundingWorkspace': {
+      getFundingMarketQuotes: async () => {
+        marketReads += 1;
+        if (marketError) throw new Error('quote timeout');
+        return {
+          ...context,
+          basis: String(marketReads),
+          asOf: new Date().toISOString(),
+        };
+      },
       getFundingExecutionContext: async () => {
         contextReads += 1;
         if (contextBarrier) await contextBarrier;
-        if (contextError) throw new Error('quote timeout');
+        if (contextError) throw new Error('execution preview timeout');
         return context;
       },
       getFundingPositionGroups: async () => {
@@ -153,7 +164,7 @@ function setup({
     reads,
     context,
     executionVisible,
-    readCounts: () => ({ context: contextReads, positions: positionsReads }),
+    readCounts: () => ({ context: contextReads, positions: positionsReads, market: marketReads }),
     blockContext: () => {
       let release;
       contextBarrier = new Promise((resolve) => {
@@ -179,6 +190,9 @@ function setup({
     },
     failContext: () => {
       contextError = true;
+    },
+    failMarket: () => {
+      marketError = true;
     },
     stop: () => {
       unmounted.forEach((fn) => fn());
@@ -282,6 +296,31 @@ test('failed market refresh blocks trading and a new user cannot inherit the dra
   assert.equal(fixture.workspace.canSubmit.value, false);
 });
 
+test('quotes keep updating independently of failed private checks', async () => {
+  const fixture = setup();
+  await settle();
+  fixture.workspace.selectCloseInstruction('open-one');
+  assert.equal(fixture.workspace.canClose.value, true);
+  fixture.failContext();
+  await fixture.workspace.refreshContext();
+  await settle();
+  assert.equal(fixture.workspace.contextError.value, true);
+  assert.equal(fixture.workspace.canSubmit.value, false);
+  assert.equal(fixture.workspace.canClose.value, false);
+  const checks = fixture.readCounts().context;
+  const previousBasis = fixture.workspace.marketQuotes.value.basis;
+  await fixture.workspace.refreshMarket();
+  await settle();
+  assert.notEqual(fixture.workspace.marketQuotes.value.basis, previousBasis);
+  assert.equal(fixture.workspace.marketSynced.value, true);
+  assert.equal(fixture.readCounts().context, checks);
+  fixture.failMarket();
+  await fixture.workspace.refreshMarket();
+  await settle();
+  assert.equal(fixture.workspace.marketSynced.value, false);
+  assert.ok(fixture.workspace.marketQuotes.value);
+});
+
 test('background polling stops while hidden and unmount releases its observers', async () => {
   const fixture = setup({ draft: pendingDraft() });
   await settle();
@@ -321,18 +360,26 @@ test('an explicit rejection only releases the draft after a read proves no instr
   assert.equal(fixture.workspace.pendingDraft.value, null);
 });
 
-test('FOK carries the user price while malformed prices and quantities cannot submit', async () => {
+test('the chase selection submits without a user limit price', async () => {
   const fixture = setup();
   await settle();
-  fixture.workspace.executionPolicy.value = 'fok';
-  assert.equal(fixture.workspace.canSubmit.value, false);
-  fixture.workspace.perpetualLimitPriceInput.value = '80000.001';
-  assert.equal(fixture.workspace.canSubmit.value, false);
-  fixture.workspace.perpetualLimitPriceInput.value = '80000.01';
+  fixture.workspace.executionPolicy.value = 'post_only_chase';
   assert.equal(fixture.workspace.canSubmit.value, true);
   await fixture.workspace.submit('open');
-  assert.equal(fixture.submissions[0].executionPolicy, 'fok');
-  assert.equal(fixture.submissions[0].perpetualLimitPrice, '80000.01');
+  assert.equal(fixture.submissions[0].executionPolicy, 'post_only_chase');
+  assert.equal('perpetualLimitPrice' in fixture.submissions[0], false);
+});
+
+test('a previously submitted FOK draft is recovered by its original identity', async () => {
+  const draft = { ...pendingDraft(), executionPolicy: 'fok', perpetualLimitPrice: '80000.01' };
+  const fixture = setup({ draft });
+  await settle();
+  await fixture.workspace.refreshInstruction();
+  assert.equal(fixture.workspace.pendingDraft.value.idempotencyKey, draft.idempotencyKey);
+  assert.equal(fixture.workspace.pendingDraft.value.executionPolicy, 'fok');
+  assert.equal(fixture.workspace.executionPolicy.value, 'market');
+  assert.ok(fixture.reads.length > 0);
+  assert.equal(fixture.submissions.length, 0);
 });
 
 test('partial close shortcuts round down to the venue step and retain the selected group', async () => {
@@ -422,4 +469,5 @@ test('analysis section pauses execution market and position polling', async () =
   await settle();
   assert.ok(fixture.readCounts().context > before.context);
   assert.ok(fixture.readCounts().positions > before.positions);
+  assert.ok(fixture.readCounts().market > before.market);
 });

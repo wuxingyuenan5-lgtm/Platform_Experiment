@@ -1,4 +1,4 @@
-import type { WidgetConfig } from '../nativeData/dashboardClean';
+import type { ChartSection, WidgetConfig } from '../nativeData/dashboardClean';
 
 export interface MacroDetailGroup {
   key: string;
@@ -16,12 +16,14 @@ const regional: MacroDetailGroup[] = [
     includes: (widget) => !['美国', '中国'].includes(widget.region || ''),
   },
 ];
-const volatility = (widget: WidgetConfig) =>
-  ['macro-vix', 'macro-move', 'macro-vxeem'].includes(widget.localKey || '');
-const overseasRates = (widget: WidgetConfig) =>
-  ['macro-jp10y', 'macro-europe-yields', 'macro-europe-spreads'].includes(widget.localKey || '');
-const fxFunding = (widget: WidgetConfig) =>
-  ['macro-cross-currency-basis', 'macro-fx-swap-points'].includes(widget.localKey || '');
+const removedUsGrowthWidgets = new Set([
+  'macro-us-orders',
+  'macro-us-housing-sales',
+  'macro-us-housing-construction',
+  'macro-lending-standards',
+  'macro-upstream-inflation',
+]);
+const creditSpreadWidgets = new Set(['macro-risk-ig-oas', 'macro-risk-hy-oas']);
 
 export const macroDetailGroups: Record<string, readonly MacroDetailGroup[]> = {
   'macro-liquidity': [
@@ -29,67 +31,62 @@ export const macroDetailGroups: Record<string, readonly MacroDetailGroup[]> = {
     { key: 'cn', label: '中国', includes: china },
   ],
   'macro-rates': regional.slice(0, 2),
-  'macro-growth': regional,
-  'macro-inflation': regional,
+  'macro-growth': regional.map((group) =>
+    group.key === 'us'
+      ? {
+          ...group,
+          includes: (widget) =>
+            group.includes(widget) && !removedUsGrowthWidgets.has(widget.localKey || ''),
+        }
+      : group,
+  ),
   'macro-risk-appetite': [
-    { key: 'volatility', label: '波动率', includes: volatility },
     {
-      key: 'credit',
-      label: '信用与金融状况',
-      includes: (widget) => !china(widget) && !volatility(widget),
+      key: 'volatility',
+      label: '波动率、信用与金融状况',
+      includes: (widget) => !china(widget),
     },
     { key: 'cn', label: '中国', includes: china },
   ],
-  'macro-fx': [
-    {
-      key: 'fx',
-      label: '汇率',
-      includes: (widget) => !overseasRates(widget) && !fxFunding(widget),
-    },
-    { key: 'rates', label: '海外利率', includes: overseasRates },
-    { key: 'funding', label: '跨币种融资', includes: fxFunding },
-  ],
 };
 
-// The existing weekly-report batch is mostly Chinese high-frequency data.
-// Its global/overseas exceptions are explicit so each indicator has one home.
-const overseasGrowth = new Set([
-  'bdi',
-  'global_manufacturing_pmi',
-  'global_composite_pmi',
-  'kr_gdp_quarter_yoy',
-  'jp_gdp_quarter_yoy',
-]);
-const overseasInflation = new Set(['crb', 'lme_copper_stocks', 'lme_copper_3m']);
+export function macroDetailIncludes(section: string, groupKey: string, widget: WidgetConfig) {
+  if (section === 'macro-fx') {
+    return widget.localKey !== 'macro-broad-dollar' && widget.localKey !== 'macro-other-fx';
+  }
+  const group = macroDetailGroups[section]?.find(({ key }) => key === groupKey);
+  return !group || group.includes(widget);
+}
+
+export function macroDetailWidgets(
+  section: ChartSection,
+  sections: ChartSection[],
+  groupKey: string,
+) {
+  const related =
+    section.id === 'macro-growth'
+      ? sections.find(({ id }) => id === 'macro-inflation')?.widgets
+      : section.id === 'macro-risk-appetite' && groupKey === 'volatility'
+      ? sections
+          .find(({ id }) => id === 'macro-rates')
+          ?.widgets.filter((widget) => creditSpreadWidgets.has(widget.localKey ?? ''))
+      : undefined;
+  return [...section.widgets, ...(related ?? [])].filter((widget) =>
+    macroDetailIncludes(section.id, groupKey, widget),
+  );
+}
+
 export function weeklyDetailGroup(section: string, id: string): string {
   switch (section) {
     case 'macro-liquidity':
       return ['us_m2_yoy', 'jp_m2_yoy', 'ea_m2_yoy', 'gb_m2_yoy', 'kr_m2_yoy'].includes(id)
         ? 'global'
         : 'cn';
-    case 'macro-growth':
-      return overseasGrowth.has(id) ? 'other' : 'cn';
-    case 'macro-inflation':
-      return overseasInflation.has(id) ? 'other' : 'cn';
-    case 'macro-risk-appetite':
-      return id === 'us_epu' || id === 'euronext_report' ? 'credit' : 'cn';
-    case 'macro-fx':
-      return 'fx';
     default:
       return '';
   }
 }
 
 export function hasWeeklyDetail(section: string, group: string): boolean {
-  return (
-    (
-      {
-        'macro-liquidity': ['global', 'cn'],
-        'macro-growth': ['cn', 'other'],
-        'macro-inflation': ['cn', 'other'],
-        'macro-risk-appetite': ['credit', 'cn'],
-        'macro-fx': ['fx'],
-      } as Record<string, string[]>
-    )[section]?.includes(group) || false
-  );
+  return section === 'macro-liquidity' && group === 'cn';
 }

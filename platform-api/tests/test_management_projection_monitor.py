@@ -26,11 +26,46 @@ def test_startup_prepares_unbound_strategy_snapshot_before_first_request():
     assert {row["kind"] for row in keys} == {"pnl", "summary"}
     # No request is needed to enqueue this unbound instance. Drain one startup pass.
     for _ in range(total):
-        assert projection.refresh_one()
+        if not projection.refresh_one():
+            break
     result = projection.read_projection(instance, kind="summary")
     assert result.account_id is None
     assert result.sync_status == "unbound"
     assert result.data_quality_state == "unbound"
+
+
+def test_primary_summary_is_computed_once_for_both_account_keys(monkeypatch):
+    from app import catalog
+    from app.database import connection, initialize_database
+
+    initialize_database()
+    instance = "strategy_short_term_w_instance_default"
+    with connection() as db:
+        account = db.execute("SELECT id FROM accounts ORDER BY id LIMIT 1").fetchone()[0]
+        db.execute(
+            "INSERT INTO strategy_account_bindings "
+            "(id,strategy_instance_id,account_id,role,capability,status,created_at) "
+            "VALUES ('projection-primary',?,?,'primary','read_only','active',"
+            "'2026-09-01T00:00:00+00:00')",
+            (instance, account),
+        )
+    projection.request_projection(instance, None, "summary")
+    projection.request_projection(instance, account, "summary")
+    calls = []
+    compute = catalog.get_strategy_account_snapshot
+
+    def observed(*args, **kwargs):
+        calls.append(kwargs.get("account_id"))
+        return compute(*args, **kwargs)
+
+    monkeypatch.setattr(catalog, "get_strategy_account_snapshot", observed)
+    assert projection.refresh_one()
+    assert not projection.refresh_one()
+    assert len(calls) == 1
+    default = projection.read_projection(instance, kind="summary")
+    explicit = projection.read_projection(instance, account_id=account, kind="summary")
+    assert default == explicit
+    assert default.account_id == account
 
 
 def test_startup_lock_failure_recovers_without_restarting_api(monkeypatch):

@@ -8,8 +8,10 @@
 <style>
   :root{--red:#d9544f;--green:#2fa36b;--blue:#2f6fdd;--ink:#1f2733;--sub:#6b7686;--line:#e4e9f0}
   *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);padding:16px;font-size:14px}
-  .sub{color:var(--sub);font-size:12px;margin-bottom:14px}
+  body{font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);font-size:14px}
+  .section-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;margin-bottom:8px}
+  .section-head h3{font-size:14px;font-weight:600}
+  .sub{color:var(--sub);font-size:12px;white-space:nowrap}
   .panel{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
   .panel h2{font-size:15px;margin-bottom:10px}
   .panel h2 small{font-weight:400;color:var(--sub);font-size:12px;margin-left:8px}
@@ -23,12 +25,15 @@
   .pos{color:var(--red)}.neg{color:var(--green)}
   .tbl{overflow-x:auto}
   .note{font-size:12px;color:var(--sub);line-height:1.8}
-  @media (max-width:640px){.chart{height:280px}body{padding:8px}}
+  @media (max-width:640px){.chart{height:280px}}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="sub" id="updated"></div>
+  <header class="section-head">
+    <h3>股指期货席位持仓</h3>
+    <span class="sub" id="updated"></span>
+  </header>
   <div class="panel" id="futPanel" style="display:none">
     <h2 id="futTitle">股指期货持仓走势<small>净空头 = 持卖单 − 持买单（手）；中金所前20会员排名口径</small></h2>
     <div class="chart" id="chartFut"></div>

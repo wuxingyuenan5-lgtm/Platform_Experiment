@@ -114,7 +114,8 @@ function component(relative) {
     if (name === '@/store/modules/user')
       return { useUserStore: () => ({ authentication: { user: { role: 'ceo' } } }) };
     if (name.startsWith('@/api/')) return {};
-    if (['./FundingBasisPanel.vue', './FundingExitSettings.vue'].includes(name)) return { default: { render: () => null } };
+    if (['./FundingBasisPanel.vue', './FundingExitSettings.vue'].includes(name))
+      return { default: { render: () => null } };
     return require(name);
   };
   new Function('require', 'module', 'exports', code)(dependencies, mod, mod.exports);
@@ -133,6 +134,12 @@ test('Funding abnormal card appears only for active Funding errors and shows dis
   const panel = component('src/views/strategy/funding-carry/components/FundingOrderPanel.vue');
   const props = {
     context: null,
+    marketQuotes: null,
+    marketSynced: false,
+    marketError: false,
+    contextError: false,
+    selectedPerpetualSymbol: '',
+    symbolOptions: [],
     positionGroups: [],
     pendingDraft: null,
     workspaceState: 'idle',
@@ -141,7 +148,6 @@ test('Funding abnormal card appears only for active Funding errors and shows dis
     quantityInput: '',
     closeQuantityInput: '',
     executionPolicy: 'market',
-    perpetualLimitPriceInput: '',
     canClose: false,
     notionalInput: '100',
     selectedCloseInstructionId: '',
@@ -149,7 +155,9 @@ test('Funding abnormal card appears only for active Funding errors and shows dis
     canSubmit: false,
   };
   const render = () => renderToString(vue.createSSRApp({ render: () => vue.h(panel, props) }));
-  assert.doesNotMatch(await render(), /资费异常订单/);
+  const initialHtml = await render();
+  assert.doesNotMatch(initialHtml, /资费异常订单|限价 FOK|永续限价/);
+  assert.match(initialHtml, /挂单追价/);
   props.positionGroups = [
     { instructionId: 'old-error', lifecycleState: 'history', isAbnormal: true },
   ];

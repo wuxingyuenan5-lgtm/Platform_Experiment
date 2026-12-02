@@ -17,32 +17,40 @@ test('macro details groups six topics, preserves links and aligns paired cards',
   );
   await page.route('**/research/macro/dashboard-v1*', (route) => {
     const requested = (new URL(route.request().url()).searchParams.get('groups') || '').split(',');
+    const treasurySeries: Record<string, string[]> = {
+      treasuryComparison: [
+        'us_treasury_3m',
+        'us_treasury_2y',
+        'us_treasury_10y',
+        'ust_30y_10y_pct',
+      ],
+      treasuryTermSpreads: ['ust_10y_2y_spread'],
+      realYield: ['us_10y_real_yield'],
+    };
     groups.push(...requested);
     return route.fulfill({
       json: {
         groups: Object.fromEntries(
           requested.map((group, index) => [
             group,
-            [
-              {
-                seriesId: group,
-                label: index ? '测试指标' : '隔离宏观历史',
-                unit: 'percent',
-                frequency: 'daily',
-                timezone: 'UTC',
-                methodologyVersion: 'fixture-v1',
-                qualityFlags: [],
-                source: 'isolated fixture',
-                status: 'ready',
-                isStale: false,
-                latestValue: '3.5',
-                observationDate: '2026-11-06',
-                observations: Array.from({ length: 24 }, (_, n) => ({
-                  date: `2026-10-${String(n + 1).padStart(2, '0')}`,
-                  value: String(3 + n / 100),
-                })),
-              },
-            ],
+            (treasurySeries[group] ?? [group]).map((seriesId) => ({
+              seriesId,
+              label: index ? '测试指标' : '隔离宏观历史',
+              unit: seriesId === 'ust_10y_2y_spread' ? 'basis_points' : 'percent',
+              frequency: 'daily',
+              timezone: 'UTC',
+              methodologyVersion: 'fixture-v1',
+              qualityFlags: [],
+              source: 'isolated fixture',
+              status: 'ready',
+              isStale: false,
+              latestValue: '3.5',
+              observationDate: '2026-11-06',
+              observations: Array.from({ length: 24 }, (_, n) => ({
+                date: `2026-10-${String(n + 1).padStart(2, '0')}`,
+                value: String(3 + n / 100),
+              })),
+            })),
           ]),
         ),
       },
@@ -53,30 +61,28 @@ test('macro details groups six topics, preserves links and aligns paired cards',
   await page.getByPlaceholder('请输入密码').fill(process.env.E2E_CEO_PASSWORD!);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   const sidebar = page.getByRole('navigation', { name: '宏观研究专题' });
-  await expect(sidebar.getByRole('link')).toHaveText([
-    '市场总览›',
-    '宏观主题与叙事›',
-    '跨资产筛选›',
-    '宏观详情›',
-    '周期分析›',
-    '观点跟踪›',
-    '研究工具›',
-  ]);
+  const links = sidebar.getByRole('link');
+  await expect(links).toHaveCount(7);
+  expect(
+    await links.evaluateAll((items) => items.map((item) => item.getAttribute('aria-label'))),
+  ).toEqual(['市场总览', '宏观主题', '宏观详情', '周期分析', '跨资产筛选', '观点跟踪', '全球市场']);
+  await expect(sidebar.getByRole('link', { name: '跨资产筛选', exact: true })).toContainText(
+    '待开发',
+  );
   const tabs = page.getByRole('navigation', { name: '宏观详情分类' });
   const subtabs = page.getByRole('navigation', { name: '宏观详情子分类' });
   const topics = [
     ['macro-liquidity', '流动性'],
     ['macro-rates', '利率'],
-    ['macro-growth', '经济'],
-    ['macro-inflation', '通胀'],
+    ['macro-growth', '经济与通胀'],
     ['macro-risk-appetite', '风险偏好'],
     ['macro-fx', '汇率与海外利差'],
   ];
   await expect(tabs.getByRole('link')).toHaveText([
     ...topics.map(([, label]) => label),
-    'polymarket',
+    /polymarket\s*待开发/,
   ]);
-  await expect(tabs.getByRole('link', { name: '经济', exact: true })).toHaveAttribute(
+  await expect(tabs.getByRole('link', { name: '经济与通胀', exact: true })).toHaveAttribute(
     'aria-current',
     'page',
   );
@@ -99,10 +105,65 @@ test('macro details groups six topics, preserves links and aligns paired cards',
     await expect(page.locator(`#${id}`)).toBeVisible();
     expect(await subtabs.getByRole('link').count()).toBeLessThanOrEqual(3);
     const mainRow = (await tabs.boundingBox())!;
-    const subRow = (await subtabs.boundingBox())!;
-    expect(Math.abs(mainRow.y - subRow.y)).toBeLessThan(2);
+    if (await subtabs.count()) {
+      const subRow = (await subtabs.boundingBox())!;
+      expect(Math.abs(mainRow.y - subRow.y)).toBeLessThan(2);
+    }
     if (id === 'macro-rates') {
       await expect(subtabs.getByRole('link')).toHaveText(['美国', '中国']);
+      const treasury = page.locator('#macro-rates .widget-card').first();
+      await expect(treasury.getByRole('heading')).toHaveText('美债收益率与期限利差');
+      await treasury.scrollIntoViewIfNeeded();
+      await expect(treasury.locator('.source-series-plot svg')).toBeVisible();
+      await treasury.getByRole('button', { name: '查看数据', exact: true }).click();
+      await expect(
+        treasury.getByRole('columnheader', { name: '10年−2年利差 (bp)', exact: true }),
+      ).toBeVisible();
+      await expect(
+        treasury.getByRole('columnheader', { name: '30年−10年利差 (bp)', exact: true }),
+      ).toBeVisible();
+      await expect(treasury.getByRole('columnheader', { name: /3个月/ })).toHaveCount(0);
+      await treasury.getByRole('button', { name: '查看图表', exact: true }).click();
+      await treasury.getByRole('button', { name: '美国10年实际利率', exact: true }).click();
+      await expect.poll(() => groups.includes('realYield')).toBe(true);
+      await expect(treasury.locator('.source-series-plot svg')).toBeVisible();
+      await treasury.getByRole('button', { name: '收益率与期限利差', exact: true }).click();
+      const corridor = page.locator('#macro-rates .widget-card').nth(1);
+      await expect(corridor.getByRole('heading')).toHaveText('短期利率走廊');
+      await corridor.scrollIntoViewIfNeeded();
+      await expect(corridor.getByRole('button', { name: '利率走廊', exact: true })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      await corridor.getByRole('button', { name: '资金利差', exact: true }).click();
+      await expect.poll(() => groups.includes('fundingSpreads')).toBe(true);
+      await expect(corridor.locator('.source-series-plot svg')).toBeVisible();
+      const fomc = page.locator('#macro-rates .widget-card--fomc');
+      await expect(fomc.getByRole('heading')).toHaveText([
+        'CME FedWatch · FOMC 利率概率',
+        'Polymarket · FOMC 利率路径',
+      ]);
+      expect(
+        Math.abs((await fomc.first().boundingBox())!.y - (await fomc.last().boundingBox())!.y),
+      ).toBeLessThan(2);
+      const volatility = page.locator('#macro-rates .widget-card').filter({
+        has: page.getByRole('heading', { name: '美债波动率', exact: true }),
+      });
+      await volatility.scrollIntoViewIfNeeded();
+      await expect(volatility.getByRole('button', { name: 'MOVE', exact: true })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      await expect.poll(() => groups.includes('move')).toBe(true);
+      await volatility.getByRole('button', { name: '10年期历史波动率', exact: true }).click();
+      await expect.poll(() => groups.includes('treasuryRealizedVolatility')).toBe(true);
+      await volatility.getByRole('button', { name: '查看数据', exact: true }).click();
+      await expect(volatility.getByRole('columnheader', { name: /\(%\)$/ })).toBeVisible();
+      await expect(
+        page.locator('#macro-rates').getByRole('heading', {
+          name: /穆迪 Baa|商业票据−SOFR|SOFR−OIS|GVLQUSD|美元资金面|收益率相对变化波动率/,
+        }),
+      ).toHaveCount(0);
       await expect(page.getByRole('heading', { name: '中国国债收益率', exact: true })).toHaveCount(
         0,
       );
@@ -111,7 +172,7 @@ test('macro details groups six topics, preserves links and aligns paired cards',
         page.getByRole('heading', { name: '中国国债收益率', exact: true }),
       ).toBeVisible();
       await expect(
-        page.getByRole('heading', { name: '美债收益率曲线走势', exact: true }),
+        page.getByRole('heading', { name: '美债收益率与期限利差', exact: true }),
       ).toHaveCount(0);
       await expect(page.locator('#macro-rates .widget-card')).toHaveCount(3);
       await page.reload();
@@ -125,12 +186,12 @@ test('macro details groups six topics, preserves links and aligns paired cards',
         'page',
       );
       await expect(
-        page.getByRole('heading', { name: '美债收益率曲线走势', exact: true }),
+        page.getByRole('heading', { name: '美债收益率与期限利差', exact: true }),
       ).toBeVisible();
     }
 
     const pair = page.locator(
-      `#${id} .widget-grid > .widget-card:not(.widget-card--wide):not(.widget-card--macro-fedwatch):not(.widget-card--macro-polymarket-fed)`,
+      `#${id} .widget-grid > .widget-card:not(.widget-card--wide):not(.widget-card--fomc)`,
     );
     await pair.first().scrollIntoViewIfNeeded();
     await expect
@@ -183,8 +244,8 @@ test('macro details groups six topics, preserves links and aligns paired cards',
     'aria-current',
     'page',
   );
-  await tabs.getByRole('link', { name: '通胀', exact: true }).click();
-  await expect(tabs.getByRole('link', { name: '通胀', exact: true })).toHaveAttribute(
+  await tabs.getByRole('link', { name: '经济与通胀', exact: true }).click();
+  await expect(tabs.getByRole('link', { name: '经济与通胀', exact: true })).toHaveAttribute(
     'aria-current',
     'page',
   );
@@ -198,7 +259,7 @@ test('macro details groups six topics, preserves links and aligns paired cards',
     'aria-current',
     'page',
   );
-  await tabs.getByRole('link', { name: 'polymarket', exact: true }).click();
+  await tabs.getByRole('link', { name: /polymarket.*待开发/ }).click();
   await expect(page).toHaveURL(/view=macro-details&section=expectations/);
   await expect(page.getByRole('heading', { name: 'polymarket', exact: true })).toBeVisible();
   await expect(subtabs).toHaveCount(0);
@@ -208,13 +269,13 @@ test('macro details groups six topics, preserves links and aligns paired cards',
     'page',
   );
   await page.reload();
-  await expect(tabs.getByRole('link', { name: 'polymarket', exact: true })).toHaveAttribute(
+  await expect(tabs.getByRole('link', { name: /polymarket.*待开发/ })).toHaveAttribute(
     'aria-current',
     'page',
   );
   await page.goto('/#/hedge-board/macro?view=expectations');
   await expect(page.getByRole('heading', { name: 'polymarket', exact: true })).toBeVisible();
-  await expect(tabs.getByRole('link', { name: 'polymarket', exact: true })).toHaveAttribute(
+  await expect(tabs.getByRole('link', { name: /polymarket.*待开发/ })).toHaveAttribute(
     'aria-current',
     'page',
   );
@@ -228,7 +289,7 @@ test('macro details groups six topics, preserves links and aligns paired cards',
     .locator('.ant-drawer-open')
     .getByRole('button', { name: 'Close', exact: true })
     .click();
-  await tabs.getByRole('link', { name: '经济', exact: true }).click();
+  await tabs.getByRole('link', { name: '经济与通胀', exact: true }).click();
   await expect(page.locator('#macro-growth')).toBeVisible();
   await subtabs.getByRole('link', { name: '中国', exact: true }).click();
   await expect(page.getByRole('heading', { name: '中国景气调查', exact: true })).toBeVisible();

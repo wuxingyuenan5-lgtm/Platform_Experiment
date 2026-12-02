@@ -1,168 +1,64 @@
 <template>
   <div class="theme-strength">
-    <div class="leader-grid">
-      <section v-for="group in groups" :key="group.field" class="sub-panel leader-panel">
-        <h3>{{ group.label }}</h3>
-        <div class="leader-columns">
-          <div v-for="side in sides" :key="side.key">
-            <h4>{{ side.label }}</h4>
-            <button
-              v-for="row in group[side.key]"
-              :key="row.code"
-              class="leader-row"
-              type="button"
-              @click="select(row.code)"
-            >
-              <span>{{ row.name }}</span
-              ><small>{{ row.industry }}</small>
-              <b :class="tone(row[group.field])">{{ formatPct(row[group.field]) }}</b>
-            </button>
-            <div v-if="!group[side.key].length" class="empty">暂无有效数据</div>
-          </div>
-        </div>
-      </section>
-    </div>
-    <section class="sub-panel matrix-panel">
-      <div class="sub-panel-head">
-        <div class="matrix-heading"><span>STRENGTH MAP</span><h3>强弱矩阵</h3></div>
-        <div class="matrix-legend">
-          <span class="matrix-legend--leader">领涨 {{ matrixQuadrants.leader }}</span>
-          <span class="matrix-legend--improving">改善 {{ matrixQuadrants.improving }}</span>
-          <span class="matrix-legend--weakening">转弱 {{ matrixQuadrants.weakening }}</span>
-          <span class="matrix-legend--lagging">领跌 {{ matrixQuadrants.lagging }}</span>
-        </div>
-      </div>
-      <div v-if="matrixPoints.length" class="matrix-wrap">
-        <svg
-          ref="motionPlot"
-          viewBox="0 0 1000 420"
-          preserveAspectRatio="xMidYMid meet"
-          aria-label="主题强弱矩阵"
-        >
-          <rect x="52" y="52" width="448" height="158" class="matrix-zone matrix-zone--improving" />
-          <rect x="500" y="52" width="448" height="158" class="matrix-zone matrix-zone--leader" />
-          <rect x="52" y="210" width="448" height="158" class="matrix-zone matrix-zone--lagging" />
-          <rect
-            x="500"
-            y="210"
-            width="448"
-            height="158"
-            class="matrix-zone matrix-zone--weakening"
-          />
-          <line
-            :x1="52 + (matrixDomain.x / (2 * matrixDomain.x)) * 896"
-            y1="0"
-            :x2="52 + (matrixDomain.x / (2 * matrixDomain.x)) * 896"
-            y2="420"
-            class="matrix-axis"
-          />
-          <line
-            x1="0"
-            :y1="420 - 52 - (matrixDomain.y / (2 * matrixDomain.y)) * 316"
-            x2="1000"
-            :y2="420 - 52 - (matrixDomain.y / (2 * matrixDomain.y)) * 316"
-            class="matrix-axis"
-          />
-          <text x="70" y="76" class="matrix-quadrant-label">改善</text>
-          <text x="930" y="76" text-anchor="end" class="matrix-quadrant-label">领涨</text>
-          <text x="70" y="348" class="matrix-quadrant-label">领跌</text>
-          <text x="930" y="348" text-anchor="end" class="matrix-quadrant-label">转弱</text>
-          <text x="500" y="414" text-anchor="middle" class="matrix-axis-label">20日涨幅 →</text>
-          <text
-            x="16"
-            y="210"
-            text-anchor="middle"
-            class="matrix-axis-label"
-            transform="rotate(-90 16 210)"
-          >
-            今日涨幅 ↑
-          </text>
-          <g
-            v-for="point in matrixPoints"
-            :key="point.row.instrument_id"
-            class="matrix-point"
-            tabindex="0"
-            role="button"
-            :aria-label="`${point.row.name}，今日${formatPct(point.row.change)}，20日${formatPct(
-              point.row.change_20d,
-            )}`"
-            @focus="matrixHoverId = point.row.instrument_id"
-            @blur="matrixHoverId = null"
-            @keydown.enter="select(point.row.code)"
-            :class="{ 'is-hover': matrixHoverId === point.row.instrument_id }"
-            @mouseenter="matrixHoverId = point.row.instrument_id"
-            @mouseleave="matrixHoverId = null"
-            @click="select(point.row.code)"
-          >
-            <circle
-              :cx="point.x"
-              :cy="point.y"
-              :r="point.radius"
-              :class="point.positive ? 'is-positive' : point.negative ? 'is-negative' : 'is-mixed'"
-            />
-            <line
-              v-if="Math.abs(point.labelY - point.y) > 20"
-              :x1="point.x"
-              :y1="point.y"
-              :x2="point.labelX"
-              :y2="point.labelY - 4"
-              class="matrix-label-link"
-            />
-            <text
-              :x="point.labelX"
-              :y="point.labelY"
-              :text-anchor="point.labelAnchor"
-              class="matrix-label"
-            >
-              {{ point.row.name }}
-            </text>
-            <title>
-              {{ point.row.name }} · {{ point.row.code || '—' }} · 今日
-              {{ formatPct(point.row.change) }} · 20日 {{ formatPct(point.row.change_20d) }}
-            </title>
-          </g>
-        </svg>
-      </div>
-      <div v-else class="empty">暂无数据</div>
-    </section>
+    <StrengthRankings
+      :rows="rows"
+      label="主题强弱排行"
+      :date="date"
+      :full-ranking="true"
+      @select="select"
+    />
+    <ResearchScatter
+      title="主题 · 强弱矩阵"
+      :points="scatterPoints"
+      :x-bounds="scatterStats.xBounds"
+      :y-bounds="scatterStats.yBounds"
+      :quadrants="scatterStats.quadrants"
+      :selected="selectedTheme"
+      x-label="近20个交易日涨跌幅（%）"
+      y-label="当日涨跌幅（%）"
+      name-label="主题"
+      show-names
+      avoid-label-overlap
+      @select="select"
+    >
+      <template v-if="selectedPoint" #default>
+        {{ selectedPoint.name }} · 当日<template v-if="date">（{{ date }}）</template>
+        {{ formatPct(selectedPoint.y / 100) }} · 近20个交易日
+        {{ formatPct(selectedPoint.x / 100) }}
+      </template>
+    </ResearchScatter>
   </div>
 </template>
 <script setup lang="ts">
-  import { useChartReveal } from '@/hooks/web/chartMotion';
-  import { computed, ref, watch as watchMotion } from 'vue';
+  import { computed } from 'vue';
   import type { EquityTheme } from '@/api/equityObservatory';
-  import { themeStrengthRows, strengthRanking, strengthMatrix } from './themeStrength';
+  import ResearchScatter from '../aShare/components/ResearchScatter.vue';
+  import { strengthScatterStats } from '../aShare/components/researchFrameworkAnalysis';
+  import StrengthRankings from './StrengthRankings.vue';
+  import { themeStrengthRows } from './themeStrength';
 
-  const props = defineProps<{ themes: EquityTheme[] }>();
+  const props = defineProps<{
+    market: 'cn' | 'us';
+    date?: string;
+    themes: EquityTheme[];
+    selectedTheme?: string;
+  }>();
   const emit = defineEmits<{ (event: 'select', name: string): void }>();
   const select = (name: string) => emit('select', name);
-  const sides = [
-    { key: 'up', label: '最强' },
-    { key: 'down', label: '最弱' },
-  ] as const;
   const rows = computed(() => themeStrengthRows(props.themes));
-  const groups = computed(() =>
-    [
-      { field: 'change' as const, label: '今日最强 / 最弱' },
-      { field: 'change_5d' as const, label: '5日强弱排行' },
-      { field: 'change_20d' as const, label: '20日强弱排行' },
-    ].map((group) => ({ ...group, ...strengthRanking(rows.value, group.field) })),
+  const scatterPoints = computed(() =>
+    rows.value.flatMap((row) =>
+      row.change_20d == null || row.change == null
+        ? []
+        : [{ id: row.code, name: row.name, x: row.change_20d * 100, y: row.change * 100 }],
+    ),
   );
-  const matrix = computed(() => strengthMatrix(rows.value));
-  const matrixPoints = computed(() => matrix.value.points);
-  const matrixDomain = computed(() => matrix.value.domain);
-  const matrixQuadrants = computed(() => matrix.value.quadrants);
-  const matrixHoverId = ref<string | null>(null);
+  const scatterStats = computed(() => strengthScatterStats(scatterPoints.value));
+  const selectedPoint = computed(() =>
+    scatterPoints.value.find((point) => point.id === props.selectedTheme),
+  );
   const formatPct = (n: number | null) =>
     n === null ? '—' : `${n > 0 ? '+' : ''}${(n * 100).toFixed(2)}%`;
-  const tone = (n: number | null) => (n === null ? '' : n > 0 ? 'up' : n < 0 ? 'down' : '');
-  const motionPlot = ref<SVGElement>();
-  const reveal = useChartReveal(motionPlot);
-  watchMotion(
-    () => props.themes,
-    () => void reveal(),
-    { flush: 'post', deep: true },
-  );
 </script>
 <style scoped lang="less">
   .theme-strength {
@@ -252,211 +148,10 @@
     text-align: right;
   }
 
-  .leader-columns {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-    margin-top: 10px;
-  }
-
-  .leader-columns h4 {
-    margin: 0 0 5px;
-    color: var(--strategy-text-3);
-    font-size: 11px;
-  }
-
-  .leader-row {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 3px 6px;
-    width: 100%;
-    padding: 5px 0;
-    border: 0;
-    border-bottom: 1px solid var(--strategy-border);
-    background: transparent;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .leader-row span {
-    color: var(--strategy-text-1);
-    font-size: 12px;
-  }
-
-  .leader-row small {
-    grid-column: 1;
-    color: var(--strategy-text-4);
-    font-size: 10px;
-  }
-
-  .leader-row b {
-    grid-column: 2;
-    grid-row: 1 / span 2;
-    align-self: center;
-    font-size: 12px;
-  }
-
-  .leader-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
-  }
-
-  .leader-panel {
-    min-width: 0;
-  }
-
-  .matrix-wrap {
-    overflow: hidden;
-    aspect-ratio: 1000 / 420;
-    border: 1px solid color-mix(in srgb, var(--strategy-border) 70%, #64748b 30%);
-    border-radius: 11px;
-    background: #fbfcfe;
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 80%);
-  }
-
-  .matrix-wrap svg {
-    display: block;
-    width: 100%;
-    height: 100%;
-  }
-
-  .matrix-heading h3 {
-    margin: 0;
-  }
-
-  .matrix-legend {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 5px;
-  }
-
-  .matrix-legend span {
-    padding: 4px 7px;
-    border-radius: 99px;
-    font-size: 10px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .matrix-legend--leader {
-    background: #fee2e2;
-    color: #b91c1c;
-  }
-
-  .matrix-legend--improving {
-    background: #fff7ed;
-    color: #c2410c;
-  }
-
-  .matrix-legend--weakening {
-    background: #ecfdf5;
-    color: #047857;
-  }
-
-  .matrix-legend--lagging {
-    background: #eff6ff;
-    color: #1d4ed8;
-  }
-
-  .matrix-zone {
-    stroke-width: 1;
-    stroke: #e2e8f0;
-  }
-
-  .matrix-zone--leader {
-    fill: #fff1f2;
-  }
-
-  .matrix-zone--improving {
-    fill: #fffaf0;
-  }
-
-  .matrix-zone--weakening {
-    fill: #f0fdf4;
-  }
-
-  .matrix-zone--lagging {
-    fill: #f0f7ff;
-  }
-
-  .matrix-axis {
-    stroke-width: 1;
-    stroke-dasharray: 3 5;
-    stroke: #94a3b8;
-  }
-
-  .matrix-axis-label,
-  .matrix-quadrant-label {
-    fill: var(--strategy-text-3);
-    font-size: 12px;
-  }
-
-  .matrix-quadrant-label {
-    fill: #64748b;
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-  }
-
-  .matrix-point {
-    cursor: pointer;
-  }
-
-  .matrix-point circle {
-    stroke-width: 1.5;
-    stroke: #fff;
-    opacity: 0.9;
-    filter: drop-shadow(0 1px 1px rgb(15 23 42 / 18%));
-  }
-
-  .matrix-point circle.is-positive {
-    fill: #ef4444;
-  }
-
-  .matrix-point circle.is-negative {
-    fill: #10b981;
-  }
-
-  .matrix-point circle.is-mixed {
-    fill: #94a3b8;
-  }
-
-  .matrix-point.is-hover circle {
-    stroke-width: 3;
-    stroke: var(--strategy-accent-strong);
-    opacity: 1;
-  }
-
-  .matrix-label-link {
-    stroke-width: 0.6;
-    stroke: #94a3b8;
-    pointer-events: none;
-  }
-
-  .matrix-label {
-    stroke-width: 3px;
-    stroke: #fff;
-    fill: var(--strategy-text-1);
-    font-size: 10px;
-    font-weight: 500;
-    paint-order: stroke;
-    pointer-events: none;
-  }
-
   .empty {
     padding: 26px;
     color: var(--strategy-text-3);
     text-align: center;
-  }
-
-  .matrix-heading > span {
-    display: block;
-    margin-bottom: 3px;
-    color: var(--strategy-accent-strong);
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 0.12em;
   }
 
   button,
@@ -465,35 +160,12 @@
   }
 
   button:focus-visible,
-  select:focus-visible,
-  .matrix-point:focus-visible {
+  select:focus-visible {
     outline: 2px solid var(--strategy-accent);
     outline-offset: 3px;
   }
 
-  .leader-panel:first-child {
-    grid-column: 1 / -1;
-  }
-
-  .up {
-    color: var(--strategy-up, #ef4444) !important;
-  }
-
-  .down {
-    color: var(--strategy-down, #10b981) !important;
-  }
-
-  @media (max-width: 1100px) {
-    .leader-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-
   @media (max-width: 600px) {
-    .matrix-legend {
-      justify-content: flex-start;
-    }
-
     .sub-panel-head {
       flex-wrap: wrap;
       gap: 8px;

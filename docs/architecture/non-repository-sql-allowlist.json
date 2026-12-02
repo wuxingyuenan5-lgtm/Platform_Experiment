@@ -139,10 +139,6 @@
       "owner": "Production monitoring",
       "reason": "Read-only production monitoring and evidence aggregation owner."
     },
-    "platform-api/app/production_operations_policy.py": {
-      "owner": "Production operations policy",
-      "reason": "Small legacy production-operation policy lookup owner."
-    },
     "platform-api/app/research_chart_catalog.py": {
       "owner": "Research chart catalog",
       "reason": "Owns bounded read-only enumeration of maintained chart series."

@@ -52,7 +52,6 @@ const singleChartKeys = new Set<string>([
   'macro-vix',
   'macro-nyfed-repo',
   'macro-discount-window',
-  'macro-funding-spreads',
   'macro-bank-balance-sheets',
   'macro-money-fund-assets',
   'macro-cp-outstanding',
@@ -62,12 +61,7 @@ const singleChartKeys = new Set<string>([
   'macro-soma-bills-change',
   'macro-broad-dollar',
   'macro-financial-stress',
-  'macro-baa-treasury-spread',
-  'macro-cp-rates',
-  'macro-cp-spreads',
   'macro-primary-dealer-positions',
-  'macro-treasury-realized-volatility',
-  'macro-treasury-spreads',
   'macro-dxy',
   'macro-major-fx',
   'macro-yen-fx',
@@ -102,7 +96,6 @@ const singleChartKeys = new Set<string>([
   'gold-comex-inventory',
   'crypto-fear-greed',
   'crypto-funding',
-  'macro-treasury-yields',
   'macro-global-m2',
   'macro-global-m2-yoy',
   'macro-us-pmi',
@@ -134,6 +127,53 @@ const singleChartKeys = new Set<string>([
   'btc-treasury-flow',
   'crypto-coinbase-premium',
 ]);
+// Keep the individually saved workbench cards resolvable after the rates page consolidation.
+const rateWorkbenchWidgets: WidgetConfig[] = [
+  {
+    localKey: 'macro-treasury-yields',
+    kind: 'local-chart',
+    title: '美债收益率曲线走势',
+    subtitle: '各期限国债收益率 · %',
+    height: 420,
+  },
+  {
+    localKey: 'macro-treasury-spreads',
+    kind: 'local-chart',
+    title: '美债期限利差',
+    subtitle: '同日观测 · bp',
+    height: 360,
+  },
+  {
+    localKey: 'macro-cp-rates',
+    kind: 'local-chart',
+    title: '90天 AA 商业票据利率',
+    subtitle: '金融／非金融企业 · %',
+    height: 360,
+  },
+  {
+    localKey: 'macro-real-yield',
+    kind: 'local-chart',
+    title: '美国10年实际利率',
+    subtitle: '10年期通胀保值国债实际收益率 · FRED DFII10',
+    height: 360,
+  },
+  {
+    localKey: 'macro-funding-spreads',
+    kind: 'local-chart',
+    title: '美元资金面 · SOFR−EFFR / SOFR−IORB',
+    subtitle: '同日利差 · bp；2021年起准备金利率为IORB',
+    height: 360,
+    sourceUrl: 'https://www.newyorkfed.org/markets/reference-rates/sofr',
+  },
+  {
+    localKey: 'macro-treasury-realized-volatility',
+    kind: 'local-chart',
+    title: '10年国债收益率相对变化波动率',
+    subtitle: '20个日变化的样本标准差 × √252 · 年化%',
+    height: 360,
+  },
+];
+
 export function moduleCatalog(permissions: readonly string[], series: SeriesInfo[] = []) {
   const out: ModuleOption[] = [];
   if (!permissions.includes('research.read') && !permissions.includes('*')) return out;
@@ -152,6 +192,14 @@ export function moduleCatalog(permissions: readonly string[], series: SeriesInfo
             widget,
             permissions: ['research.read'],
           });
+  }
+  for (const widget of rateWorkbenchWidgets) {
+    out.push({
+      path: `/hedge-board/macro?view=macro-rates&workbenchWidget=${widget.localKey}`,
+      title: `宏观 · ${widget.title}`,
+      widget,
+      permissions: ['research.read'],
+    });
   }
   for (const [key, label] of [
     ['hs300', '沪深300'],

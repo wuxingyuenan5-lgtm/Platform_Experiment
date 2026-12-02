@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -81,6 +82,43 @@ def test_macro_dashboard_provider_preserves_decimal_history(monkeypatch: pytest.
     series = contract.groups["growthProduction"][0]
     assert str(series.latest_value) == "2.1"
     assert str(series.observations[0].value) == "2.1"
+
+
+def test_inflation_momentum_keeps_missing_months_and_source_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    snapshot = _Response().json()
+    template = snapshot["groups"]["growthProduction"][0]
+    source = {
+        **template,
+        "frequency": "monthly",
+        "unit": "index",
+        "observations": [
+            {"date": "2026-01-01", "value": "200"},
+            {"date": "2026-03-01", "value": "202"},
+            {"date": "2026-04-01", "value": "203.01"},
+        ],
+    }
+
+    def read(path):
+        if path.endswith("/us_cpi.json"):
+            return {**source, "seriesId": "us_cpi", "sourceSeriesId": "CPIAUCSL"}
+        if path.endswith("/us_pce.json"):
+            return {**source, "seriesId": "us_pce", "sourceSeriesId": "PCEPI"}
+        return snapshot
+
+    monkeypatch.setattr(dashboard, "read_local_json", read)
+    provider = MacroDashboardProvider(timeout_seconds=5, user_agent="test")
+    result = asyncio.run(provider.get("growthProduction,actualInflationMomentum"))
+
+    assert list(result.groups) == ["growthProduction", "actualInflationMomentum"]
+    cpi, pce = result.groups["actualInflationMomentum"]
+    assert [cpi.source_series_id, pce.source_series_id] == ["CPIAUCSL", "PCEPI"]
+    assert [cpi.series_id, pce.series_id] == ["us_cpi_mom", "us_pce_mom"]
+    assert [row.value for row in cpi.observations] == [None, None, Decimal("0.5000")]
+    assert cpi.latest_value == Decimal("0.5000")
+    assert cpi.observation_date == "2026-04-01"
+    assert cpi.retrieved_at == result.groups["growthProduction"][0].retrieved_at
 
 
 def test_reader_rechecks_age_without_marking_current_quarter_stale():

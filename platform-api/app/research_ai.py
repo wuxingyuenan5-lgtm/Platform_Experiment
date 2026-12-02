@@ -16,7 +16,7 @@ import httpx
 import truststore
 
 from app.research_ai_catalog import COMPANIES
-from app.research_ai_financials import build_company, summary
+from app.research_ai_financials import build_company, number, ratio, summary
 from app.research_ai_sources import (
     financial_checks,
     issuer_disclosures,
@@ -69,6 +69,20 @@ def read_ai(ticker=None):
     checked = result.get("generatedAt")
     if checked and datetime.now(UTC) - datetime.fromisoformat(checked) > timedelta(hours=30):
         result["status"] = "stale"
+    if not ticker:
+        history = result.get("capexHistory", [])
+        spending = {point["date"]: number(point.get("capex")) for point in history}
+        for point in history:
+            day = point["date"]
+            current = spending[day]
+            # All four issuers close the common calendar quarter on the same day.
+            prior = spending.get(f"{int(day[:4]) - 1}{day[4:]}")
+            change = (
+                ratio(current - prior, prior) if current is not None and prior is not None else None
+            )
+            share = ratio(current, number(point.get("cfo")))
+            point["capexYoy"] = str(change) if change is not None else None
+            point["capexToCfo"] = str(share) if share is not None else None
     return result
 
 

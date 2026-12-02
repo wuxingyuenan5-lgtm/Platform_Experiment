@@ -8,6 +8,28 @@ INTERVAL_MS = 60 * 1000
 DAILY_SPOT_STREAMS = (("spot", "BTCUSDT", "trade"), ("spot", "ETHUSDT", "trade"))
 # ETF history starts in 2024; daily resolution avoids extending minute backfills.
 DAILY_HISTORY_DAYS = 1200
+FUNDING_RESEARCH_SYMBOLS = tuple(
+    base + "USDT"
+    for base in (
+        "BTC",
+        "ETH",
+        "SOL",
+        "DOGE",
+        "XAU",
+        "XAUT",
+        "XAG",
+        "NVDA",
+        "SPCX",
+        "QQQ",
+        "MSTR",
+        "CRCL",
+        "KSTR",
+        "UNITREE",
+        "ZHONGJI",
+        "CXMT",
+    )
+)
+FUNDING_PAIRED_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "XAUTUSDT")
 
 STREAMS = (
     ("linear", "BTCUSDT", "trade"),
@@ -40,8 +62,8 @@ def durable(spool, sequence):
 
 
 def capture_prices(client, spool, category, symbol, price_type, days=30, *, interval="1"):
-    interval_ms = {"1": INTERVAL_MS, "D": 86400000}[interval]
-    resolution = "1m" if interval == "1" else "1d"
+    interval_ms = {"1": INTERVAL_MS, "5": 300000, "60": 3600000, "D": 86400000}[interval]
+    resolution = {"1": "1m", "5": "5m", "60": "1h", "D": "1d"}[interval]
     # Resolution is part of cursor identity; a prior overview cannot skip finer history.
     path = spool.root / f"price-{category}-{symbol}-{price_type}-{resolution}.json"
     state = json.loads(path.read_text()) if path.exists() else {}
@@ -73,7 +95,14 @@ def capture_prices(client, spool, category, symbol, price_type, days=30, *, inte
         }
     start = after + interval_ms
     end = min(last_closed, start + 999 * interval_ms)
-    method = client.get_mark_price_kline if price_type == "mark" else client.get_kline
+    method = getattr(
+        client,
+        {
+            "mark": "get_mark_price_kline",
+            "index": "get_index_price_kline",
+            "trade": "get_kline",
+        }[price_type],
+    )
     response = method(
         category=category, symbol=symbol, interval=interval, start=start, end=end, limit=1000
     )

@@ -136,7 +136,7 @@ Platform 将 Runtime 的终态聚合 Fill 与后续 Venue component execution �
 
 固定账户 Worker 初次连接及只读 IPC 恢复时，必须把配置的完整 Terminal Path 和 portable 参数一次传给 MT5 SDK，由 SDK 负责该终端的一次启动/连接尝试；Runtime 不得先用 `Popen` 预启动同一终端再调用 SDK，否则会产生 `terminal process already started` 并放大断线恢复。SDK 初始化或恢复完成后，Runtime 仅隐藏匹配配置完整路径的可见顶层窗口（含其拥有者对话框），覆盖 MT5 启动期间恢复已保存窗口布局的行为。2026-09-10 Owner 明确要求两个配置终端持续在后台运行：重连已运行终端也执行隐藏，固定账户 Worker 每次处理请求前及空闲时检查并隐藏对应完整路径进程的可见顶层窗口。已隐藏窗口不重复操作，不切换焦点、不关闭进程、不重新登录、不影响其他路径终端。窗口维护失败记录日志，不中断交易/读取 IPC；portable 模式与账户路径绑定不变。Worker 启动失败时按指数退避（2 至 30 秒）拒绝重复拉起，避免每个读取请求重新启动终端。此规则替代此前“已运行窗口保持不变”的策略。
 
-跨所行情也必须显式传入 `bybitAccountId` 与 `mt5AccountId` 并通过同一 Gateway/Worker 读取，不能选择任意“首个账户”。MT5 行情使用 `symbol_info.currency_profit` 作为报价币，账户现金与结算币来自账户证据；缺失报价币时标注 UNKNOWN/partial。Swap 字段、合约乘数及 Position Ticket 保留原生值，不能从 XAUUSD 名称推断账户现金币。
+跨所行情也必须显式传入 `bybitAccountId` 与 `mt5AccountId` 并通过同一 Gateway/Worker 读取，不能选择任意“首个账户”。MT5 黄金合约规格按绑定终端的当前原生标的读取，同一账户、服务器和逻辑黄金标的复用行情解析结果。已配置的别名必须归属同一平台合约，冲突直接报错。MT5 行情使用 `symbol_info.currency_profit` 作为报价币，账户现金与结算币来自账户证据；缺失报价币时标注 UNKNOWN/partial。Swap 字段、合约乘数及 Position Ticket 保留原生值，不能从 XAUUSD 名称推断账户现金币。
 
 MT5 报价读取还须确认 `terminal_info.connected`：终端信息缺失或经纪商连接中断时，即使 SDK 留有账户信息和正数缓存 Tick，也不能生成可执行报价；后续读取确认连接恢复后才能继续。观察时间只证明本次读取时刻，不能用来证明经纪商缓存 Tick 的源时钟或停机期间行情。
 

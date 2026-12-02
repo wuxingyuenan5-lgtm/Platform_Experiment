@@ -1,6 +1,6 @@
 <template>
-  <section class="object-workspace combined-research" aria-label="主题研究">
-    <nav class="object-tabs workspace-tabs" aria-label="主题研究工作区">
+  <section class="object-workspace combined-research" aria-label="市场结构">
+    <nav class="object-tabs workspace-tabs" aria-label="市场结构工作区">
       <button
         v-for="item in tabs"
         :key="item.key"
@@ -11,14 +11,6 @@
       >
     </nav>
     <template v-if="tab === 'themes' || (tab === 'industries' && !data)">
-      <div v-if="tab === 'themes'" class="object-heading shared-observation">
-        <div class="object-controls">
-          <span class="object-source"
-            >收盘 {{ data?.structure?.date || data?.date || '—' }} · 主题
-            {{ data?.themes?.date || '—' }}</span
-          >
-        </div>
-      </div>
       <p v-if="error" class="object-note" role="alert"
         >{{ error }} <button class="object-button" @click="load(true)">重试</button></p
       >
@@ -45,7 +37,7 @@
         :observation-error="error"
         @retry="load(true)"
         @industry="selectIndustry"
-        @theme="openTheme"
+        @valuation="openValuation"
       />
     </KeepAlive>
     <KeepAlive>
@@ -56,7 +48,7 @@
         :member-industry="memberIndustry"
         :refresh-key="refreshKey"
         @theme="selectTheme"
-        @industry="openIndustry"
+        @valuation="openValuation"
         @clear-member-industry="clearMemberIndustry"
       />
     </KeepAlive>
@@ -64,7 +56,7 @@
       <IndexResearchWorkspace
         v-if="tab === 'indices'"
         v-model="indexTab"
-        :data="data"
+        v-model:selection="valuationSelection"
         :refresh-key="refreshKey"
       />
     </KeepAlive>
@@ -112,6 +104,7 @@
       (route.query.section === 'crowding' && !route.query.theme),
   );
   const indexTab = ref('valuation');
+  const valuationSelection = shallowRef<{ index: string; metric?: string }>();
   watch(
     legacyMarket,
     (market) => {
@@ -136,7 +129,22 @@
       savedIndustry.value,
   );
   const selectedTheme = computed(() => {
-    const name = typeof route.query.theme === 'string' ? route.query.theme : savedTheme.value;
+    const legacyIndexTheme =
+      route.query.themeView === 'index-topics'
+        ? '周期主题'
+        : route.query.themeView === 'theme-indices'
+        ? 'AI／数字科技'
+        : '';
+    const namedTheme =
+      typeof route.query.theme === 'string'
+        ? route.query.theme
+        : legacyIndexTheme || savedTheme.value;
+    const name =
+      route.query.themeView === 'cycle'
+        ? '周期主题'
+        : route.query.themeView === 'defense'
+        ? '红利与防御'
+        : namedTheme;
     return (
       data.value?.themes?.items.find((item) => item.name === name)?.name ||
       data.value?.themes?.items[0]?.name ||
@@ -188,24 +196,23 @@
     if (section === 'indices') indexTab.value = 'valuation';
     if (section === tab.value) return;
     void router.push({
-      query: { ...route.query, view: 'themes', section, themeIndustry: undefined },
+      query: {
+        ...route.query,
+        view: 'themes',
+        section,
+        themeIndustry: undefined,
+        themePanel: undefined,
+        stylePair: undefined,
+      },
     });
+  }
+  function openValuation(index: string, metric?: string) {
+    valuationSelection.value = { index, metric };
+    navigate('indices');
   }
   function selectIndustry(code: string) {
     savedIndustry.value = industryCode(code);
     void router.replace({ query: { ...route.query, industry: savedIndustry.value } });
-  }
-  function openIndustry(code: string) {
-    savedIndustry.value = industryCode(code);
-    void router.push({
-      query: {
-        ...route.query,
-        view: 'themes',
-        section: 'industries',
-        industry: savedIndustry.value,
-        themeIndustry: undefined,
-      },
-    });
   }
   function selectTheme(name: string) {
     savedTheme.value = name;
@@ -214,23 +221,11 @@
         ...route.query,
         view: 'themes',
         section: 'themes',
+        themeView: 'overview',
+        themePanel: undefined,
+        stylePair: undefined,
         theme: name,
         themeIndustry: undefined,
-        segment: undefined,
-        themeDate: data.value?.themes?.date,
-      },
-    });
-  }
-  function openTheme(name: string, industry: string) {
-    savedTheme.value = name;
-    void router.push({
-      query: {
-        ...route.query,
-        view: 'themes',
-        section: 'themes',
-        themeView: 'overview',
-        theme: name,
-        themeIndustry: industryCode(industry) || undefined,
         segment: undefined,
         themeDate: data.value?.themes?.date,
       },

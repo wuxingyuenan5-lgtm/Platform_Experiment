@@ -35,6 +35,20 @@ test('detail retains source observation semantics and clears them when a row dis
   assert.equal(removed[0].rows[0].dataStatus, 'no_data');
 });
 
+test('macro renders the 90-day history and distinguishes unchanged signals from missing history', () => {
+  const groups = [{ label: '宏观', rows: [{ id: 'macro-dxy', symbol: 'DXY', spark: [] }] }];
+  const [group] = moduleUnderTest.exports.mergeMacroMarketDetail(groups, [{
+    id: 'macro-dxy', symbol: 'DXY', status: 'ready', unit: 'index', changeUnit: 'percent',
+    frequency: 'daily_business_day', spark30d: [3], spark90d: [1, 2, 3],
+    close: '3', signals: { d10: '▲', d20: '—', d50: null },
+  }]);
+  const [row] = group.rows;
+  assert.deepEqual(row.spark, [1, 2, 3]);
+  assert.equal(row.d10, '▲');
+  assert.equal(row.d20, '＝');
+  assert.equal(row.d50, '—');
+});
+
 test('US/global cards, table, breadth and rotation never fall back to sample facts', () => {
   const seed = { id: 'us-spy', symbol: 'SPY', name: '标普500', price: '$999', d1: '+99%', spark: [99], d200: '▲', x50200: '▲' };
   const config = { id: 'us', detailGroups: [{ label: '指数', rows: [seed] }],

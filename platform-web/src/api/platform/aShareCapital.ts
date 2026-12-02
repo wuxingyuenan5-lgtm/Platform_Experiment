@@ -19,6 +19,7 @@ export interface CapitalSource {
 export interface CapitalDashboard {
   broadEtf?: import('../etfObservation').ObservationSummary & { status: string };
   comparisons?: {
+    marginChange1d: string | null;
     marginChange5d: string | null;
     etfFlow5d: string | null;
     rateSpreadBp: string | null;

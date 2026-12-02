@@ -20,6 +20,26 @@ def test_multpl_percentage_preserves_percentage_points_and_estimate():
     assert rows[0]["estimated"] is True
 
 
+def test_sp500_factset_history_preserves_report_date_and_forward_basis():
+    sources = {
+        "us_earnings": {
+            "status": "ready",
+            "reports": [
+                {"reportDate": "2026-11-20", "valuation": {"forward12mPe": 17.1}},
+                {"reportDate": "2026-11-13", "valuation": {}},
+                {"reportDate": "2021-12-02", "valuation": {"forward12mPe": 21.4}},
+            ],
+        },
+        "us_sp500_official": {"rows": [{"date": "2026-11-20", "forwardFy1": 18.1}]},
+    }
+    metrics = {item["id"]: item for item in build_valuation_charts(sources, "us")[0]["metrics"]}
+    assert metrics["peForwardNtm"]["rankFrequency"] == "week"
+    assert [point["date"] for point in metrics["peForwardNtm"]["history"]] == [
+        "2021-12-02", "2026-11-20"
+    ]
+    assert metrics["forwardFy1"]["history"] == [{"date": "2026-11-20", "value": 18.1}]
+
+
 def test_index_identity_and_nulls_are_not_relabelled():
     with pytest.raises(ValueError, match="index_mismatch"):
         parse_index_metric('{"ticker":"USA","data":[]}', "NDX")

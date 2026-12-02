@@ -1,7 +1,7 @@
 ﻿<template>
   <div ref="motionPlot" class="market-terminal">
     <p
-      v-if="['us', 'global'].includes(config.id) && !(config.id === 'us' && view === 'themes')"
+      v-if="!isSummaryMode && config.id === 'us' && !(config.id === 'us' && view === 'themes')"
       role="status"
     >
       {{
@@ -20,9 +20,7 @@
     </p>
     <details
       v-if="
-        ['us', 'global'].includes(config.id) &&
-        !(config.id === 'us' && view === 'themes') &&
-        missingMarketRows.length
+        config.id === 'us' && !(config.id === 'us' && view === 'themes') && missingMarketRows.length
       "
       class="market-terminal__coverage"
     >
@@ -33,10 +31,9 @@
       v-if="!view && displayConfig.id === 'us'"
       :sections="[
         { id: 'us-market-overview', title: '市场总览' },
-        ...(detailSectionId ? [{ id: detailSectionId, title: '美股市场明细' }] : []),
+        ...(detailSectionId ? [{ id: detailSectionId, title: MARKET_DETAIL_TITLE }] : []),
         { id: 'us-equity-themes', title: '主题研究' },
         { id: 'us-equity-valuation', title: '估值' },
-        { id: 'us-equity-structure', title: '结构与风险' },
       ]"
       module-label="美股"
       unified
@@ -45,11 +42,12 @@
     />
     <section
       :id="`${displayConfig.id}-market-overview`"
-      v-if="(!view || view === 'overview') && displayOverviewCards.length"
+      v-if="(!view || view === 'overview' || isSummaryMode) && displayOverviewCards.length"
       class="market-terminal__overview-strip"
       :class="{
-        'market-terminal__overview-strip--a-share': displayConfig.id === 'aShare',
+        'market-terminal__overview-strip--a-share': displayConfig.id === 'aShare' || isSummaryMode,
         'is-single': !(
+          $slots['summary-info'] ||
           $slots.breadth ||
           displayConfig.breadthCards?.length ||
           displayConfig.volatilityCards?.length
@@ -58,7 +56,7 @@
     >
       <article class="market-terminal__overview-panel">
         <div class="market-terminal__panel-head">
-          <h3>{{ displayConfig.id === 'us' ? '市场总览' : '大盘表现' }}</h3>
+          <h3>{{ displayConfig.id === 'us' && !isSummaryMode ? '市场总览' : '大盘表现' }}</h3>
           <div v-if="displayConfig.overviewChip" class="market-terminal__mini-chip">{{
             displayConfig.overviewChip
           }}</div>
@@ -70,8 +68,12 @@
             :key="item.id"
             type="button"
             class="market-terminal__market-card"
-            :class="{ 'is-clickable': canOpenTickerChart(item.symbol) }"
-            @click="openTickerChart(item.symbol, item.label)"
+            :class="{ 'is-clickable': isSummaryMode || canOpenTickerChart(item.symbol) }"
+            @click="
+              isSummaryMode
+                ? emit('select-instrument', item.symbol)
+                : openTickerChart(item.symbol, item.label)
+            "
           >
             <span class="market-terminal__market-symbol">{{ item.symbol }}</span>
             <div class="market-terminal__market-head">
@@ -80,6 +82,7 @@
                 >{{ displayConfig.id === 'aShare' ? '当日 ' : '' }}{{ item.change }}</em
               >
             </div>
+            <span v-if="isSummaryMode" class="market-terminal__market-price">{{ item.price }}</span>
             <svg
               class="market-terminal__market-spark"
               viewBox="0 0 300 40"
@@ -134,6 +137,7 @@
 
       <div
         v-if="
+          $slots['summary-info'] ||
           $slots.breadth ||
           displayConfig.breadthCards?.length ||
           displayConfig.volatilityCards?.length
@@ -142,10 +146,13 @@
       >
         <article class="market-terminal__side-panel">
           <div class="market-terminal__panel-head">
-            <h3>{{ displayConfig.id === 'aShare' ? '大盘信息' : '大盘广度' }}</h3>
-            <span class="market-terminal__info-dot">i</span>
+            <h3>{{ displayConfig.id === 'aShare' || isSummaryMode ? '大盘信息' : '大盘广度' }}</h3>
+            <span v-if="!isSummaryMode" class="market-terminal__info-dot">i</span>
           </div>
-          <div v-if="displayConfig.id === 'aShare'" class="market-terminal__info-grid">
+          <div v-if="$slots['summary-info']" class="market-terminal__info-grid"
+            ><slot name="summary-info"></slot
+          ></div>
+          <div v-else-if="displayConfig.id === 'aShare'" class="market-terminal__info-grid">
             <slot name="breadth"></slot>
             <slot name="option-iv">
               <article
@@ -255,7 +262,15 @@
       class="market-terminal__detail-section market-detail-section-shell"
     >
       <div class="market-terminal__panel-head market-detail-section-heading">
-        <h4>{{ marketDetailTitle }}</h4>
+        <h4>{{ MARKET_DETAIL_TITLE }}</h4>
+        <small
+          v-if="
+            config.id === 'global' && (marketLoading || marketError || !marketSnapshot?.rows.length)
+          "
+          role="status"
+        >
+          {{ marketLoading ? '读取中…' : marketError ? '行情暂不可用' : '暂无行情' }}
+        </small>
         <button
           type="button"
           class="market-terminal__toolbar-btn market-detail-section-toggle"
@@ -266,14 +281,14 @@
           {{ marketDetailExpanded ? '收起' : '展开' }}
         </button>
       </div>
-      <WidgetErrorBoundary widget-title="市场明细">
+      <WidgetErrorBoundary :widget-title="MARKET_DETAIL_TITLE">
         <TerminalDetailPanel
           v-if="marketDetailExpanded"
           id="market-terminal-detail-content"
-          title="市场明细"
           :market-id="displayConfig.id"
           :columns="displayConfig.detailColumns"
           :groups="displayConfig.detailGroups"
+          :quotes-by-symbol="quotesBySymbol"
           :readonly="readonlyDetails"
         />
       </WidgetErrorBoundary>
@@ -282,9 +297,7 @@
     <section
       :id="`${displayConfig.id}-market-rotation`"
       v-if="
-        (!view ||
-          (displayConfig.id === 'us' ? view === 'themes' : view === 'rotation') ||
-          displayConfig.id === 'global') &&
+        (!view || (displayConfig.id === 'us' ? view === 'themes' : view === 'rotation')) &&
         displayConfig.rotationButtonLabel
       "
       class="market-terminal__rotation"
@@ -442,6 +455,7 @@
 </template>
 
 <script setup lang="ts">
+  import { marketMoveTone } from '../charts/marketMoveTone';
   import { useChartReveal } from '@/hooks/web/chartMotion';
   import { mountTickerChart } from './tickerChart';
   import { prepareTradingView } from './tradingViewResources';
@@ -468,6 +482,7 @@
   } from '@/api/hedgeResearch';
   import WidgetErrorBoundary from './WidgetErrorBoundary';
   import { mergeTerminalMarket } from '../nativeData/marketDetailAdapter';
+  import { MARKET_DETAIL_TITLE } from '../nativeData/marketDetailCatalog';
 
   import TerminalDetailPanel from './TerminalDetailPanel.vue';
   import type {
@@ -475,6 +490,7 @@
     OverviewCard,
     RotationHeatmapRow,
     TerminalMarketId,
+    TerminalTableRow,
     TerminalTone,
   } from '../nativeData/marketTerminal';
 
@@ -512,7 +528,10 @@
     detailSectionId?: string;
     dashboard?: AShareDashboardResponse | null;
     readonlyDetails?: boolean;
+    quotesBySymbol?: Record<string, Partial<TerminalTableRow>>;
   }>();
+  const emit = defineEmits<{ 'select-instrument': [symbol: string] }>();
+  const isSummaryMode = computed(() => props.view === 'summary');
 
   const marketSnapshot = shallowRef<MarketDetailResponse | null>(null);
   const marketLoading = ref(false);
@@ -521,14 +540,19 @@
   let marketController: AbortController | undefined;
   let marketRequestId = 0;
   const displayConfig = computed(() =>
-    ['us', 'global'].includes(props.config.id)
+    !isSummaryMode.value && ['us', 'global'].includes(props.config.id)
       ? mergeTerminalMarket(props.config, marketSnapshot.value?.rows ?? [])
       : props.config,
   );
   const missingMarketRows = computed(() =>
     displayConfig.value.detailGroups.flatMap((group) =>
       group.rows
-        .filter((row) => row.dataStatus && row.dataStatus !== 'ready')
+        .filter(
+          (row) =>
+            row.dataStatus &&
+            row.dataStatus !== 'ready' &&
+            !row.qualityFlags?.includes('trading_ended'),
+        )
         .map(
           (row) =>
             `${row.name}（${
@@ -543,7 +567,7 @@
   );
   async function loadMarket() {
     const market = props.config.id;
-    if (market !== 'us' && market !== 'global') return;
+    if (isSummaryMode.value || (market !== 'us' && market !== 'global')) return;
     const requestId = ++marketRequestId;
     marketController?.abort();
     marketController = new AbortController();
@@ -568,7 +592,7 @@
       marketController?.abort();
       marketSnapshot.value =
         snapshots.get<MarketDetailResponse>(`market:${props.config.id}`) || null;
-      if (!marketSnapshot.value) void loadMarket();
+      if (!isSummaryMode.value && !marketSnapshot.value) void loadMarket();
     },
     { immediate: true },
   );
@@ -579,7 +603,8 @@
   useDashboardRefresh(loadMarket, {
     intervalMs: 300_000,
     immediate: false,
-    enabled: () => ['us', 'global'].includes(props.config.id) && !marketLoading.value,
+    enabled: () =>
+      !isSummaryMode.value && ['us', 'global'].includes(props.config.id) && !marketLoading.value,
   });
 
   const rotationExpanded = ref(true);
@@ -658,17 +683,6 @@
   );
   const displayMoverCards = computed(() =>
     isOverviewConsolidated.value ? [] : displayConfig.value.moverCards || [],
-  );
-
-  const marketDetailTitle = computed(
-    () =>
-      ({
-        us: '美股市场明细',
-        global: '全球市场明细',
-        aShare: 'A股市场明细',
-        gold: '商品市场明细',
-        crypto: '加密市场明细',
-      }[props.config.id] ?? '市场明细'),
   );
 
   let disposeTickerChart: (() => void) | undefined;
@@ -902,11 +916,6 @@
     return Number.parseFloat(normalized);
   }
 
-  function parseTone(value: string): TerminalTone {
-    const normalized = value.trim();
-    return normalized.startsWith('-') || normalized.includes('▼') ? 'negative' : 'positive';
-  }
-
   function toneClass(tone?: TerminalTone) {
     return tone ? `is-${tone}` : '';
   }
@@ -929,7 +938,8 @@
   }
 
   function sparkStrokeClass(value: string) {
-    return parseTone(value) === 'negative' ? 'is-stroke-down' : 'is-stroke-up';
+    const tone = marketMoveTone(value);
+    return tone ? (tone === 'negative' ? 'is-stroke-down' : 'is-stroke-up') : 'is-stroke-neutral';
   }
 
   function parsePercent(value: string) {
@@ -937,10 +947,8 @@
   }
 
   function heatmapClass(value: string) {
-    return [
-      'market-terminal__rotation-cell',
-      parseTone(value) === 'negative' ? 'is-negative-cell' : 'is-positive-cell',
-    ];
+    const tone = marketMoveTone(value);
+    return ['market-terminal__rotation-cell', tone && 'is-' + tone + '-cell'];
   }
 
   function resolveTradingViewSymbol(marketId: TerminalMarketId, symbol: string, tvSymbol?: string) {
@@ -1590,15 +1598,15 @@
   }
 
   .market-chip.is-up {
-    border-color: rgb(91 147 211 / 20%);
-    background: rgb(91 147 211 / 12%);
-    color: #5b93d3;
+    border-color: rgb(223 75 71 / 20%);
+    background: rgb(223 75 71 / 12%);
+    color: var(--strategy-up, #df4b47);
   }
 
   .market-chip.is-down {
-    border-color: rgb(210 107 90 / 20%);
-    background: rgb(210 107 90 / 12%);
-    color: #d26b5a;
+    border-color: rgb(14 159 120 / 20%);
+    background: rgb(14 159 120 / 12%);
+    color: var(--strategy-down, #0e9f78);
   }
 
   .market-terminal__rotation {
@@ -1675,13 +1683,13 @@
   }
 
   .market-terminal__rotation-cell.is-positive-cell {
-    background: rgb(91 147 211 / 18%);
-    color: #3777bf;
+    background: rgb(223 75 71 / 18%);
+    color: #a83237;
   }
 
   .market-terminal__rotation-cell.is-negative-cell {
-    background: rgb(210 107 90 / 16%);
-    color: #c95b48;
+    background: rgb(14 159 120 / 16%);
+    color: #14725e;
   }
 
   .market-terminal__rotation-grid {
@@ -1803,7 +1811,7 @@
   }
 
   .market-terminal-chart-modal__state.is-error {
-    color: #c95b48;
+    color: #14725e;
   }
 
   .market-terminal-chart-modal__widget {
@@ -1827,18 +1835,22 @@
     text-align: center;
   }
 
+  .is-stroke-neutral {
+    stroke: #778da3;
+  }
+
   .is-positive,
   .is-stroke-up,
   .is-arrow-up {
-    stroke: #5b93d3;
-    color: #5b93d3;
+    stroke: var(--strategy-up, #df4b47);
+    color: var(--strategy-up, #df4b47);
   }
 
   .is-negative,
   .is-stroke-down,
   .is-arrow-down {
-    stroke: #d26b5a;
-    color: #d26b5a;
+    stroke: var(--strategy-down, #0e9f78);
+    color: var(--strategy-down, #0e9f78);
   }
 
   .is-badge-neutral,
@@ -1856,7 +1868,7 @@
   }
 
   .is-badge-negative {
-    color: #d26b5a;
+    color: var(--strategy-down, #0e9f78);
   }
 
   .is-badge-accent {

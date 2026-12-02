@@ -1,13 +1,13 @@
 <template>
-  <section class="history-risk" aria-label="历史收益与回撤">
-    <header
+  <section class="history-risk object-workspace" aria-label="历史收益与回撤">
+    <header class="object-heading"
       ><div
-        ><h2>历史收益与回撤</h2
+        ><h2>回撤与波动</h2
         ><p
           >{{ data?.start || '—' }} — {{ data?.asOf || '—' }} · {{ data?.samples || 0 }}个收盘观测 ·
           价格收益，不含现金分红再投资</p
         ></div
-      ><label
+      ><label class="object-controls"
         >分析标的
         <select v-model="instrument"
           ><option value="spy">标普500 ETF · SPY</option
@@ -21,22 +21,26 @@
     <p v-if="loading" role="status">正在读取所选标的历史…</p>
     <p v-if="error" role="alert">{{ error }} <button @click="load">重试</button></p>
     <template v-if="data?.samples">
-      <div class="cards"
+      <div class="cards object-summary"
         ><article
           ><span>最新收盘</span><strong>{{ fmt(data.summary.price) }} {{ data.unit }}</strong
           ><small>{{ data.asOf }}</small></article
         ><article
-          ><span>距样本历史高点</span><strong>{{ fmt(data.summary.drawdown) }}%</strong
-          ><small>按观测收盘价</small></article
+          ><span>当前回撤</span><strong>{{ fmt(data.summary.drawdown) }}%</strong
+          ><small v-if="currentEpisode"
+            >{{ currentEpisode.peakDate }} 见顶 · 水下 {{ currentEpisode.daysUnderwater }} 天</small
+          >
+          <small v-else>位于样本高点</small></article
         ><article
           ><span>样本最大回撤</span><strong>{{ fmt(data.summary.maxDrawdown) }}%</strong
           ><small>{{ data.start }}以来</small></article
         ><article
-          ><span>区间价格年化</span><strong>{{ fmt(data.summary.cagr) }}%</strong
-          ><small>按实际日历持有长度</small></article
+          ><span>20日年化波动</span><strong>{{ fmt(latestHistory?.vol20) }}%</strong></article
+        ><article
+          ><span>60日年化波动</span><strong>{{ fmt(latestHistory?.vol60) }}%</strong></article
         ></div
       >
-      <nav aria-label="历史分析分类"
+      <nav class="object-tabs" aria-label="历史分析分类"
         ><button v-for="t in tabs" :key="t.id" :aria-pressed="view === t.id" @click="view = t.id">{{
           t.name
         }}</button></nav
@@ -51,37 +55,45 @@
             { key: 'close', name: data.name, color: '#171717', unit: data.unit, right: true },
           ]"
         />
-        <div class="controls"
-          ><h3>回撤登记</h3
-          ><label
-            >最低回撤
-            <select v-model="threshold"
-              ><option :value="5">5%</option
-              ><option :value="10">10%</option
-              ><option :value="20">20%</option></select
-            ></label
-          ></div
-        >
-        <div class="table-scroll"
-          ><table
-            ><thead
-              ><tr
-                ><th>峰值日期</th><th>低点日期</th><th>最大跌幅</th><th>观测恢复日期</th
-                ><th>水下日历天数</th></tr
-              ></thead
-            ><tbody
-              ><tr v-for="e in episodes" :key="e.peakDate"
-                ><td>{{ e.peakDate }}</td
-                ><td>{{ e.troughDate }}</td
-                ><td class="negative">{{ fmt(e.depth) }}%</td
-                ><td>{{ e.recoveryDate || '尚未恢复' }}</td
-                ><td>{{ e.daysUnderwater }}</td></tr
-              ><tr v-if="!episodes.length"
-                ><td colspan="5">该样本内没有符合阈值的回撤</td></tr
-              ></tbody
-            ></table
-          ></div
-        >
+        <details class="episode-details">
+          <summary>回撤登记 · 跌幅达 {{ threshold }}% 的 {{ episodes.length }} 次</summary>
+          <div class="controls object-controls"
+            ><label
+              >最低回撤
+              <select v-model="threshold"
+                ><option :value="5">5%</option
+                ><option :value="10">10%</option
+                ><option :value="20">20%</option></select
+              ></label
+            ></div
+          >
+          <div class="table-scroll"
+            ><table
+              ><thead
+                ><tr
+                  ><th>峰值日期</th><th>低点日期</th><th>最大跌幅</th><th>观测恢复日期</th
+                  ><th>水下日历天数</th></tr
+                ></thead
+              ><tbody
+                ><tr v-for="e in episodes" :key="e.peakDate"
+                  ><td>{{ e.peakDate }}</td
+                  ><td>{{ e.troughDate }}</td
+                  ><td class="negative">{{ fmt(e.depth) }}%</td
+                  ><td>{{ e.recoveryDate || '尚未恢复' }}</td
+                  ><td>{{ e.daysUnderwater }}</td></tr
+                ><tr v-if="!episodes.length"
+                  ><td colspan="5">该样本内没有符合阈值的回撤</td></tr
+                ></tbody
+              ></table
+            ></div
+          ></details
+        ><details
+          v-if="instrument === 'spy'"
+          class="episode-details long-history"
+          @toggle="longOpen = ($event.currentTarget as HTMLDetailsElement).open"
+          ><summary>标普500指数历年回撤 · 1928年起</summary
+          ><Sp500ResearchPanel v-if="longOpen" section="drawdowns" />
+        </details>
       </template>
       <template v-else-if="view === 'annual'">
         <FinancingChart
@@ -93,21 +105,27 @@
             { key: 'drawdown', name: '年内最大回撤', color: '#00976f', unit: '%', bar: true },
           ]"
         />
-        <div class="table-scroll"
-          ><table
-            ><thead
-              ><tr><th>年度</th><th>价格收益</th><th>年内最大回撤</th><th>收盘样本</th></tr></thead
-            ><tbody
-              ><tr v-for="r in [...data.annual].reverse()" :key="r.year"
-                ><th>{{ r.year }}{{ r.partial ? ' · 区间 / YTD' : '' }}</th
-                ><td :class="tone(r.return)">{{ fmt(r.return) }}%</td
-                ><td class="negative">{{ fmt(r.drawdown) }}%</td><td>{{ r.samples }}</td></tr
-              ></tbody
-            ></table
-          ></div
+        <details class="episode-details"
+          ><summary>年度明细（{{ data.annual.length }} 年）</summary
+          ><div class="table-scroll"
+            ><table
+              ><thead
+                ><tr
+                  ><th>年度</th><th>价格收益</th><th>年内最大回撤</th><th>收盘样本</th></tr
+                ></thead
+              ><tbody
+                ><tr v-for="r in [...data.annual].reverse()" :key="r.year"
+                  ><th>{{ r.year }}{{ r.partial ? ' · 区间 / YTD' : '' }}</th
+                  ><td :class="tone(r.return)">{{ fmt(r.return) }}%</td
+                  ><td class="negative">{{ fmt(r.drawdown) }}%</td><td>{{ r.samples }}</td></tr
+                ></tbody
+              ></table
+            ></div
+          ></details
         >
       </template>
       <template v-else>
+        <p>{{ data.start }} 至 {{ data.asOf }} · 区间价格年化 {{ fmt(data.summary.cagr) }}%</p>
         <FinancingChart
           :key="instrument + view"
           :title="`${data.name} · 五年滚动价格年化`"
@@ -138,8 +156,9 @@
       >
       <footer
         ><a :href="data.sourceUrl" target="_blank" rel="noopener noreferrer">价格来源 ↗</a
-        ><a :href="data.referenceUrl" target="_blank" rel="noopener noreferrer">分析参考 ↗</a
-        ><button @click="load">刷新</button></footer
+        ><a :href="data.referenceUrl" target="_blank" rel="noopener noreferrer"
+          >分析参考 ↗</a
+        ></footer
       >
     </template>
     <p v-else-if="data && !loading">所选标的暂无可用历史，其他模块可继续查看。</p>
@@ -149,7 +168,9 @@
   import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
   import { getHistoryRisk, type HistoryRisk } from '@/api/marketAnalytics';
   import FinancingChart from '../aShare/components/FinancingChart.vue';
+  import Sp500ResearchPanel from './Sp500ResearchPanel.vue';
 
+  const longOpen = ref(false);
   const instrument = ref('spy'),
     view = ref('drawdown'),
     threshold = ref(10),
@@ -172,6 +193,10 @@
       data.value?.episodes.filter((e) => e.depth != null && Number(e.depth) <= -threshold.value) ||
       [],
   );
+  const currentEpisode = computed(
+    () => data.value?.episodes.find((episode) => !episode.recoveryDate) || null,
+  );
+  const latestHistory = computed(() => data.value?.history.at(-1));
   let controller: AbortController | undefined;
   async function load() {
     controller?.abort();
@@ -195,7 +220,7 @@
 <style scoped>
   .history-risk {
     min-width: 0;
-    margin-top: 24px;
+    margin-top: 0;
     padding: 20px;
     border: 1px solid #dce5ef;
     border-radius: 14px;
@@ -261,6 +286,35 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
     margin: 16px 0;
+  }
+
+  .current-state strong {
+    color: #2864ec;
+  }
+
+  .history-risk .object-summary {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+
+  .episode-details {
+    margin: 16px 0;
+    border: 1px solid #e0e8f2;
+    border-radius: 9px;
+    background: #fff;
+  }
+
+  .episode-details summary {
+    padding: 12px 14px;
+    color: #526880;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .episode-details .table-scroll {
+    margin: 0;
+    border: 0;
+    border-top: 1px solid #e0e8f2;
+    border-radius: 0;
   }
 
   .cards article {
@@ -347,5 +401,14 @@
     .history-risk {
       padding: 12px;
     }
+
+    .object-summary {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .history-risk .object-summary {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
 </style>
+<style scoped src="../aShare/components/objectResearch.css"></style>

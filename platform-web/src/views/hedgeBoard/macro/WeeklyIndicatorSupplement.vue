@@ -1,16 +1,23 @@
 <template>
-  <section class="weekly-supplement" aria-label="周报补充指标" :data-batch="batchId">
-    <header class="weekly-supplement__heading">
+  <section
+    class="weekly-supplement"
+    :class="{ 'weekly-supplement--embedded': embedded }"
+    :aria-label="embedded ? '本币 M2 同比' : '周报补充指标'"
+    :data-batch="batchId"
+  >
+    <header v-if="!embedded" class="weekly-supplement__heading">
       <div><span class="weekly-supplement__eyebrow">2026.11.04</span><h2>周报补充指标</h2></div>
       <div class="weekly-supplement__actions">
         <span v-if="items.length">{{ items.length }} 项 · {{ available }} 项有数据</span>
         <button :disabled="loading" @click="load">{{ loading ? '读取中…' : '刷新' }}</button>
       </div>
     </header>
-    <p v-if="error" class="weekly-supplement__error" role="alert">{{ error }}</p>
+    <p v-if="error" class="weekly-supplement__error" role="alert"
+      >{{ error }} <button v-if="embedded" @click="load">重试</button></p
+    >
     <p v-if="loading && !items.length" role="status">正在读取补充指标…</p>
     <template v-if="items.length">
-      <div class="weekly-supplement__filters">
+      <div v-if="!embedded" class="weekly-supplement__filters">
         <label
           >分类
           <select v-model="group"
@@ -97,7 +104,7 @@
           >
         </template>
         <p v-else class="weekly-supplement__empty">暂无可核验的历史数据</p>
-        <p class="weekly-supplement__reference"
+        <p v-if="!embedded" class="weekly-supplement__reference"
           >指标参考：{{ selectedItem.reportTitle }} · {{ selectedItem.reportDate }} · 第
           {{ selectedItem.page }} 页</p
         >
@@ -113,7 +120,12 @@
   import { weeklyDetailGroup } from './detailGroups';
   import { useResearchViewState } from '../composables/researchWorkspace';
 
-  const props = defineProps<{ section: string; detailGroup?: string }>();
+  const props = defineProps<{
+    section: string;
+    detailGroup?: string;
+    embedded?: boolean;
+    indicatorIds?: string[];
+  }>();
   const batchId = 'weekly-reports-20261104';
   const items = shallowRef<WeeklyIndicator[]>([]);
   const detail = shallowRef<WeeklyIndicator | null>(null);
@@ -182,7 +194,8 @@
       if (controller.signal.aborted) return;
       items.value = data.items.filter(
         (item) =>
-          !props.detailGroup || weeklyDetailGroup(props.section, item.id) === props.detailGroup,
+          (!props.detailGroup || weeklyDetailGroup(props.section, item.id) === props.detailGroup) &&
+          (!props.indicatorIds || props.indicatorIds.includes(item.id)),
       );
       const id = items.value.some((item) => item.id === selected.value)
         ? selected.value
@@ -202,6 +215,13 @@
 </script>
 
 <style scoped lang="less">
+  .weekly-supplement.weekly-supplement--embedded {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
   .weekly-supplement {
     min-width: 0;
     margin-top: 32px;

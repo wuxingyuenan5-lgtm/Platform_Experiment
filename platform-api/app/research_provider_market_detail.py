@@ -33,6 +33,12 @@ class MarketDetailRow(ResearchApiModel):
     methodology_version: str
     quality_flags: list[str] = Field(default_factory=list)
     close: Decimal | None = None
+    # Yahoo's daily volume is optional and is only populated for a matching
+    # completed close candle. It is never an exchange-wide volume proxy.
+    closed_volume: Decimal | None = None
+    closed_volume_date: str | None = None
+    volume_average20: Decimal | None = None
+    volume_20_total: Decimal | None = None
     change_1d: Decimal | None = None
     change_1w: Decimal | None = None
     change_1m: Decimal | None = None
@@ -191,6 +197,10 @@ class MarketDetailProvider:
             row.quality_flags.extend(metadata.get("quote_quality_flags", []))
             row.currency = metadata.get("currency")
             row.price_kind = metadata.get("price_kind", "observation")
+            row.closed_volume = metadata.get("closed_volume")
+            row.closed_volume_date = metadata.get("closed_volume_date")
+            row.volume_average20 = metadata.get("volume_average20")
+            row.volume_20_total = metadata.get("volume_20_total")
             row.as_of = metadata.get("as_of") or row.as_of
             if metadata.get("source"):
                 row.source = metadata["source"]
@@ -202,15 +212,14 @@ class MarketDetailProvider:
                 row.quality_flags.append("unfinished_daily_bar")
             # Date-labelled returns must not include an unfinished session.
             today = datetime.now(ZoneInfo(row.timezone)).date().isoformat()
-            row.history = (
-                [
+            symbol = yahoo_symbols.get(row.id, "")
+            history_limit = research_history_limit(market_id, row.id, symbol)
+            if history_limit:
+                row.history = [
                     {"date": day, "value": str(value)}
                     for day, value in series[row.id]
                     if day < today or (day == today and row.price_kind == "close")
-                ][-260:]
-                if market_id == "us" or row.id in {"gold-gld-row", "crypto-btc-row", "global-rsx"}
-                else []
-            )
+                ][-history_limit:]
             row.symbol = metadata.get("symbol") or yahoo_symbols.get(row.id, row.id).replace(
                 "%5E", "^"
             )
@@ -218,8 +227,11 @@ class MarketDetailProvider:
                 row.unit = "index"
             if row.id in GOLD_DERIVED or row.id in CRYPTO_DERIVED:
                 row.unit = "ratio"
-            if row.id in FUTURES_LABELS:
-                row.name = FUTURES_LABELS[row.id]
+            futures_label = FUTURES_LABELS.get(row.id) or COMMODITY_INDUSTRY_FUTURES.get(
+                row.id, (None, None)
+            )[1]
+            if futures_label:
+                row.name = futures_label
                 row.quality_flags.append("continuous_futures_not_spot")
             if row.observation_date and date.fromisoformat(row.observation_date) < datetime.now(
                 UTC
@@ -268,7 +280,9 @@ class MarketDetailProvider:
         response.raise_for_status()
         result = ((response.json().get("chart") or {}).get("result") or [None])[0] or {}
         timestamps = result.get("timestamp") or []
-        closes = (((result.get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
+        quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+        closes = quote.get("close") or []
+        volumes = quote.get("volume") or []
         meta = result.get("meta") or {}
         timezone = ZoneInfo(meta.get("exchangeTimezoneName") or "UTC")
         points: dict[str, Decimal] = {}
@@ -279,6 +293,17 @@ class MarketDetailProvider:
             if not value.is_finite():
                 continue
             points[datetime.fromtimestamp(timestamp, tz=timezone).date().isoformat()] = value
+        volume_points: dict[str, Decimal] = {}
+        for timestamp, volume in zip(timestamps, volumes, strict=False):
+            if volume is None:
+                continue
+            try:
+                value = Decimal(str(volume))
+            except Exception:
+                continue
+            if value.is_finite() and value > 0:
+                day = datetime.fromtimestamp(timestamp, tz=timezone).date().isoformat()
+                volume_points[day] = value
         # Yahoo can publish the regular-session close quote before populating
         # its final daily candle. Admit that native quote only at the matching
         # completed session boundary, never a last intraday/after-hours price.
@@ -317,6 +342,14 @@ class MarketDetailProvider:
         as_of = datetime.fromtimestamp(quote_time, tz=timezone).isoformat() if quote_time else None
         if as_of and as_of[:10] != latest_day:
             as_of = None
+        completed = [day for day, _ in ordered if day < today or (day == today and not open_bar)]
+        closed_volume = volume_points.get(completed[-1]) if completed else None
+        # Use the twenty preceding closes. A missing volume cannot pull an older
+        # trading day into the denominator or promote yesterday's volume to today.
+        prior_volumes = [volume_points[day] for day in completed[-21:-1] if day in volume_points]
+        volume_average20 = (
+            sum(prior_volumes, Decimal("0")) / Decimal("20") if len(prior_volumes) == 20 else None
+        )
         return (
             row_id,
             ordered,
@@ -327,6 +360,12 @@ class MarketDetailProvider:
                 "as_of": as_of,
                 "price_kind": "intraday" if open_bar else "close",
                 "quote_quality_flags": quote_flags,
+                "closed_volume": closed_volume,
+                "closed_volume_date": completed[-1] if closed_volume is not None else None,
+                "volume_average20": volume_average20,
+                "volume_20_total": (
+                    sum(prior_volumes, Decimal("0")) if len(prior_volumes) == 20 else None
+                ),
             },
         )
 
@@ -377,6 +416,19 @@ FUTURES_LABELS = {
     "gold-gas-row": "天然气期货（连续合约）",
 }
 
+COMMODITY_INDUSTRY_FUTURES = {
+    "gold-aluminum": ("ALI=F", "铝期货（连续合约）"),
+    "gold-gasoline": ("RB=F", "RBOB 汽油期货（连续合约）"),
+    "gold-corn": ("ZC=F", "玉米期货（连续合约）"),
+    "gold-wheat": ("ZW=F", "小麦期货（连续合约）"),
+    "gold-soybeans": ("ZS=F", "大豆期货（连续合约）"),
+    "gold-coffee": ("KC=F", "咖啡期货（连续合约）"),
+    "gold-sugar": ("SB=F", "原糖期货（连续合约）"),
+    "gold-cocoa": ("CC=F", "可可期货（连续合约）"),
+    "gold-cotton": ("CT=F", "棉花期货（连续合约）"),
+}
+GOLD_YAHOO_SYMBOLS.update({key: symbol for key, (symbol, _) in COMMODITY_INDUSTRY_FUTURES.items()})
+
 CRYPTO_YAHOO_SYMBOLS = {
     "crypto-btc-row": "BTC-USD",
     "crypto-ibit-row": "IBIT",
@@ -408,6 +460,33 @@ CRYPTO_YAHOO_SYMBOLS.update(
     }
 )
 CRYPTO_YAHOO_SYMBOLS.update({"crypto-xau-source": "GC=F", "crypto-spy-source": "SPY"})
+CRYPTO_YAHOO_SYMBOLS.update(
+    {
+        "crypto-xlmusd": "XLM-USD",
+        "crypto-avaxusd": "AVAX-USD",
+        "crypto-adausd": "ADA-USD",
+        "crypto-arbusd": "ARB11841-USD",
+        "crypto-opusd": "OP-USD",
+        "crypto-linkusd": "LINK-USD",
+        "crypto-pythusd": "PYTH-USD",
+        "crypto-morphousd": "MORPHO34104-USD",
+        "crypto-shibusd": "SHIB-USD",
+        "crypto-bonkusd": "BONK-USD",
+        "crypto-wifusd": "WIF-USD",
+    }
+)
+
+
+def research_history_limit(market_id: str, row_id: str, symbol: str) -> int:
+    if market_id == "gold" and (row_id in FUTURES_LABELS or row_id in COMMODITY_INDUSTRY_FUTURES):
+        return 520
+    if market_id == "crypto" and symbol.endswith("-USD"):
+        return 730
+    if market_id == "us" or row_id in {"gold-gld-row", "global-rsx"}:
+        return 260
+    return 0
+
+
 CRYPTO_DERIVED = {
     "crypto-ratio-mstrbtc": ("crypto-mstr-row", "crypto-btc-row"),
     "crypto-ratio-crclbtc": ("crypto-crcl-row", "crypto-btc-row"),
@@ -419,6 +498,8 @@ CRYPTO_DERIVED = {
 }
 
 
+US_RETIRED_SYMBOLS = frozenset({"AVB", "EA", "EQR"})
+
 US_YAHOO_SYMBOLS = {
     f"us-{symbol.lower()}": symbol
     for symbol in (
@@ -429,7 +510,7 @@ US_YAHOO_SYMBOLS = {
 }
 US_YAHOO_SYMBOLS.update({"us-ndx": "^NDX", "us-dji": "^DJI", "us-vix": "^VIX", "us-move": "^MOVE"})
 for _symbol in US_EXTRA_SYMBOLS:
-    if _symbol not in US_YAHOO_SYMBOLS.values():
+    if _symbol not in US_RETIRED_SYMBOLS and _symbol not in US_YAHOO_SYMBOLS.values():
         US_YAHOO_SYMBOLS[f"us-{_symbol.lower().lstrip('^')}"] = _symbol
 GLOBAL_YAHOO_SYMBOLS = {
     f"global-{symbol.lower()}": symbol
@@ -559,20 +640,11 @@ def _ratio_series(
     ]
 
 
-def _market_row(row_id: str, points: list[tuple[str, Decimal]]) -> MarketDetailRow:
-    latest_date, latest = points[-1]
-    parsed_points = [(date.fromisoformat(point_date), value) for point_date, value in points]
-    latest_day = parsed_points[-1][0]
-    trailing_year = [
-        value
-        for point_date, value in parsed_points
-        if point_date >= latest_day - timedelta(days=366)
-    ]
-    high = max(trailing_year) if parsed_points[0][0] <= latest_day - timedelta(days=365) else None
-    quarter_month = ((latest_day.month - 1) // 3) * 3 + 1
+def moving_average_signals(closes: list[Decimal]) -> dict[str, str | None]:
+    latest = closes[-1] if closes else None
     averages = {
-        days: sum((value for _, value in points[-days:]), Decimal(0)) / days
-        if len(points) >= days
+        days: sum(closes[-days:], Decimal(0)) / days
+        if len(closes) >= days
         else None
         for days in (10, 20, 50, 200)
     }
@@ -589,6 +661,21 @@ def _market_row(row_id: str, points: list[tuple[str, Decimal]]) -> MarketDetailR
             "x50200": direction(averages[50], averages[200]),
         }
     )
+    return signals
+
+
+def _market_row(row_id: str, points: list[tuple[str, Decimal]]) -> MarketDetailRow:
+    latest_date, latest = points[-1]
+    parsed_points = [(date.fromisoformat(point_date), value) for point_date, value in points]
+    latest_day = parsed_points[-1][0]
+    trailing_year = [
+        value
+        for point_date, value in parsed_points
+        if point_date >= latest_day - timedelta(days=366)
+    ]
+    high = max(trailing_year) if parsed_points[0][0] <= latest_day - timedelta(days=365) else None
+    quarter_month = ((latest_day.month - 1) // 3) * 3 + 1
+    signals = moving_average_signals([value for _, value in points])
     return MarketDetailRow(
         id=row_id,
         name=row_id,

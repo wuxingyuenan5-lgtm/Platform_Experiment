@@ -3,9 +3,19 @@ import type { components } from './generated/strategy';
 
 const api = createStrategyApi();
 export type FundingSymbolOption = components['schemas']['FundingSymbolOption'];
+export type FundingMarketQuotes = components['schemas']['FundingMarketQuotesResponse'];
 export type FundingExecutionContext = components['schemas']['FundingExecutionContextResponse'];
 export type FundingWorkspaceResponse = components['schemas']['FundingWorkspaceResponse'];
 export type FundingPositionGroup = components['schemas']['FundingPositionGroupResponse'];
+
+export async function getFundingMarketQuotes(
+  params: { perpetualSymbol?: string; spotSymbol?: string },
+  signal?: AbortSignal,
+): Promise<FundingMarketQuotes> {
+  return strategyData(
+    await api.GET('/api/v1/trading/funding/quotes', { params: { query: params }, signal }),
+  );
+}
 
 export async function saveFundingExitPlan(
   openInstructionId: string,

@@ -1,11 +1,12 @@
 <template>
   <section class="capital-panel" aria-label="A股资金面">
-    <div v-if="data" class="metric-strip">
+    <div v-if="data && tab !== 'funds' && tab !== 'others'" class="metric-strip">
       <article v-for="card in cards" :key="card.label">
         <span>{{ card.label }}</span
         ><div class="metric-value-row"
           ><strong
-            >{{ fmt(card.value) }} <small>{{ card.unit }}</small></strong
+            >{{ card.signed && Number(card.value) > 0 ? '+' : '' }}{{ fmt(card.value) }}
+            <small>{{ card.unit }}</small></strong
           ><span v-if="card.comparison" class="metric-comparison">{{ card.comparison }}</span></div
         >
         <span>{{ card.date || '暂无数据' }} · {{ card.state }}</span>
@@ -22,13 +23,23 @@
           >{{ item.label }}</button
         >
       </nav>
-      <nav v-if="tab === 'etf'" class="etf-tabs" aria-label="ETF研究分类">
+      <nav v-if="tab === 'etf'" class="capital-subtabs" aria-label="ETF研究分类">
         <button
           v-for="item in etfTabs"
           :key="item.id"
           type="button"
           :aria-pressed="etfTab === item.id"
           @click="etfTab = item.id"
+          >{{ item.label }}</button
+        >
+      </nav>
+      <nav v-if="tab === 'others'" class="capital-subtabs" aria-label="其他资金分类">
+        <button
+          v-for="item in otherTabs"
+          :key="item.key"
+          type="button"
+          :aria-pressed="otherTab.key === item.key"
+          @click="otherTab = item"
           >{{ item.label }}</button
         >
       </nav>
@@ -52,11 +63,14 @@
         @ready="tab === 'margin' && emit('ready')"
       />
     </KeepAlive>
-    <CapitalHandbookPanel
-      v-if="data && ['overview', 'funds', 'margin', 'others'].includes(tab)"
-      :data="data"
-      :mode="handbookMode"
-    />
+    <KeepAlive>
+      <CapitalHandbookPanel
+        v-if="data && handbookMode"
+        :data="data"
+        :mode="handbookMode"
+        :other-category="otherTab"
+      />
+    </KeepAlive>
     <KeepAlive>
       <MutualFundPanel
         v-if="tab === 'funds'"
@@ -66,12 +80,6 @@
     </KeepAlive>
     <p v-if="loading && !isIndependentTab" role="status">正在读取资金面…</p>
     <p v-if="error" role="alert">{{ error }} <button @click="load">重试</button></p>
-    <CapitalHandbookPanel v-if="data && tab === 'funds'" :data="data" mode="fund-research" />
-    <CapitalHandbookDemo v-if="tab === 'funds'" demo-id="fund-sector-allocation" />
-    <CapitalHandbookDemo
-      v-if="tab === 'funds' && !data?.handbook?.fundStockReports?.length"
-      demo-id="fund-heavy-a"
-    />
   </section>
 </template>
 
@@ -88,7 +96,6 @@
   const DomesticFinancingPanel = defineAsyncComponent(() => import('./DomesticFinancingPanel.vue'));
   const EtfTrackingPanel = defineAsyncComponent(() => import('./EtfTrackingPanel.vue'));
   const MutualFundPanel = defineAsyncComponent(() => import('./MutualFundPanel.vue'));
-  const CapitalHandbookDemo = defineAsyncComponent(() => import('./CapitalHandbookDemo.vue'));
 
   const props = defineProps<{ refreshKey?: number }>();
   const emit = defineEmits<{ ready: [] }>();
@@ -98,21 +105,33 @@
   const route = useRoute(),
     router = useRouter();
   const selectedTab = ref('overview');
-  const handbookMode = computed(() =>
-    tab.value === 'funds'
-      ? 'funds'
-      : tab.value === 'margin'
-      ? 'margin'
-      : tab.value === 'others'
-      ? 'others'
-      : 'overview',
-  );
+  const handbookMode = computed(() => {
+    if (
+      tab.value === 'overview' ||
+      tab.value === 'margin' ||
+      tab.value === 'funds' ||
+      tab.value === 'others'
+    )
+      return tab.value;
+    return null;
+  });
   const etfTab = ref<'overview' | 'intraday' | 'single'>('overview');
   const etfTabs = [
     { id: 'overview', label: 'ETF总览' },
     { id: 'intraday', label: '盘中监测' },
     { id: 'single', label: '主题ETF' },
   ] as const;
+  const otherTabs = [
+    { key: 'foreign', label: '外资' },
+    { key: 'insurance', label: '险资' },
+    { key: 'pension', label: '养老资金' },
+    { key: 'resident', label: '居民资金' },
+    { key: 'private', label: '私募' },
+    { key: 'corporate', label: '产业资本' },
+    { key: 'demand', label: '融资需求' },
+    { key: 'bank', label: '银行理财' },
+  ] as const;
+  const otherTab = ref<(typeof otherTabs)[number]>(otherTabs[0]);
   const tab = computed({
     get: () => selectedTab.value,
     set: (section: string) => {
@@ -120,9 +139,7 @@
       void router.replace({ query: { ...route.query, section } });
     },
   });
-  const isIndependentTab = computed(
-    () => tab.value === 'margin' || tab.value === 'funds' || tab.value === 'etf',
-  );
+  const isIndependentTab = computed(() => tab.value === 'margin' || tab.value === 'etf');
   let abort: AbortController | undefined;
   async function load() {
     abort?.abort();
@@ -191,17 +208,23 @@
     const d = data.value!;
     const margin = d.macro.cn_margin_financing_balance,
       rate = d.macro.cn_dr007;
+    const marginChange = d.comparisons?.marginChange1d;
     const month = d.sources.issuance.rows
       .filter((r) => r.date.slice(0, 7) < d.asOf.slice(0, 7))
       .at(-1);
     return [
       {
-        label: '融资余额',
-        comparison: '近5个交易日变化 ' + fmt(d.comparisons?.marginChange5d) + ' 亿元',
-        value: margin?.latestValue,
+        label: '融资余额日变动',
+        value: marginChange,
+        signed: true,
         unit: '亿元',
         date: margin?.observationDate,
-        state: margin?.isStale || margin?.status !== 'ready' ? '待更新' : '已披露',
+        state:
+          marginChange == null
+            ? '暂无数据'
+            : margin?.isStale || margin?.status !== 'ready'
+            ? '待更新'
+            : '已披露',
       },
       {
         label: `宽基ETF${
@@ -319,7 +342,7 @@
   }
 
   .tabs,
-  .etf-tabs {
+  .capital-subtabs {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
@@ -334,7 +357,7 @@
     gap: 12px;
   }
 
-  .etf-tabs {
+  .capital-subtabs {
     margin-left: auto;
   }
 

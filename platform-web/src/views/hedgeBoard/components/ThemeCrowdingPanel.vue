@@ -1,9 +1,11 @@
 <template>
-  <section class="theme-crowding" :class="{ embedded }">
-    <header class="panel-heading">
+  <section class="theme-crowding" :class="{ embedded, integrated }">
+    <header v-if="!integrated" class="panel-heading">
       <div
         ><h2>主题成交与价格</h2
-        ><p>代表股票成交额占全A归档成交额比例 · {{ data.date || '暂无收盘数据' }}</p></div
+        ><p v-if="!showMarket"
+          >代表股票成交额占全A归档成交额比例 · {{ data.date || '暂无收盘数据' }}</p
+        ></div
       >
       <RouterLink
         v-if="!embedded"
@@ -28,81 +30,187 @@
         </button>
       </nav>
       <div v-if="active && selected" class="chart-pane">
-        <div class="segment-tabs" role="group" aria-label="主题内部细分">
-          <button
-            v-for="item in baskets"
-            :key="item.name"
-            type="button"
-            :aria-pressed="selected.name === item.name"
-            @click="emit('select', active.name, item.name === active.name ? '' : item.name)"
+        <template v-if="showMarket">
+          <template v-if="!marketLoading && !marketError && marketView.dates.length">
+            <div class="basket-heading">
+              <h3>{{ marketLabel }}</h3>
+              <span>{{ marketView.sample }} · {{ marketView.dates.at(-1) }}</span>
+            </div>
+            <div class="metrics">
+              <div v-for="metric in marketView.series" :key="metric.name">
+                <span>{{ metric.name }}</span>
+                <strong>{{
+                  format(
+                    metric.percent ? scalePercent(metric.values.at(-1)) : metric.values.at(-1),
+                    metric.percent ? '%' : metric.unit,
+                  )
+                }}</strong>
+              </div>
+            </div>
+          </template>
+        </template>
+        <template v-else>
+          <div v-if="!integrated || selected !== active" class="basket-heading"
+            ><h3 v-if="!integrated">{{ selected.name }}</h3
+            ><span>{{ selected.expected }}只代表股票</span></div
           >
-            {{ item.name === active.name ? '主题整体' : item.name }}
-          </button>
-        </div>
-        <div class="basket-heading"
-          ><h3>{{ selected.name }}</h3
-          ><span>{{ selected.expected }}只代表股票</span></div
-        >
-        <p v-if="route.query.themeDate && route.query.themeDate !== data.date" class="history-note"
-          >主题强弱观测日 {{ route.query.themeDate }} · 成交观测日 {{ data.date || '暂无' }}</p
-        >
-        <div class="metrics">
-          <div
-            ><span>当日成交额占比</span><strong>{{ format(latest?.sharePct, '%') }}</strong>
-            <small
-              >{{ latest?.date || '—' }} · {{ latest?.amountCount || 0 }}/{{
-                selected.expected
-              }}只</small
-            ></div
+          <p
+            v-if="route.query.themeDate && route.query.themeDate !== data.date"
+            class="history-note"
+            >主题强弱观测日 {{ route.query.themeDate }} · 成交观测日 {{ data.date || '暂无' }}</p
           >
-          <div
-            ><span>成交额占比 · 5日均值</span><strong>{{ format(latest?.shareMa5, '%') }}</strong>
-            <small>{{
-              latest?.shareMa5 == null ? '需连续5个交易日完整成交额' : latest.date
-            }}</small></div
-          >
-          <div
-            ><span>等权价格 · 基期100</span><strong>{{ format(lastPrice?.price) }}</strong>
-            <small>{{ lastPrice?.date || '暂无完整价格' }}</small></div
-          >
-        </div>
-        <component
-          :is="alwaysExpanded ? 'section' : 'details'"
-          v-if="selected.concentration"
-          class="method"
-          :key="chartKey"
-        >
-          <component
-            :is="alwaysExpanded ? 'h3' : 'summary'"
-            :class="{ 'disclosure-title': alwaysExpanded }"
-            >成交额前{{ selected.concentration.leaders.length }}只占本组
-            {{ format(selected.concentration.sharePct, '%') }} ·
-            {{ selected.concentration.date }}</component
-          >
-          <p v-for="row in selected.concentration.leaders" :key="row.code">
-            <RouterLink
-              :to="{ path: '/hedge-board/a-share', query: { view: 'stocks', stock: row.code } }"
+          <div class="trade-summary">
+            <div class="metrics">
+              <div
+                ><span>当日成交额占比</span><strong>{{ format(latest?.sharePct, '%') }}</strong>
+                <small
+                  >{{ latest?.date || '—' }} · {{ latest?.amountCount || 0 }}/{{
+                    selected.expected
+                  }}只</small
+                ></div
+              >
+              <div
+                ><span>成交额占比 · 5日均值</span
+                ><strong>{{ format(latest?.shareMa5, '%') }}</strong>
+                <small>{{
+                  latest?.shareMa5 == null ? '需连续5个交易日完整成交额' : latest.date
+                }}</small></div
+              >
+              <div
+                ><span>等权价格 · 基期100</span><strong>{{ format(lastPrice?.price) }}</strong>
+                <small>{{ lastPrice?.date || '暂无完整价格' }}</small></div
+              >
+            </div>
+            <component
+              :is="alwaysExpanded ? 'section' : 'details'"
+              v-if="selected.concentration"
+              class="method"
+              :key="chartKey"
             >
-              {{ row.name || row.code }}{{ row.name ? ' · ' + row.code : '' }} ↗</RouterLink
+              <component
+                :is="alwaysExpanded ? 'h3' : 'summary'"
+                :class="{ 'disclosure-title': alwaysExpanded }"
+                >成交额前{{ selected.concentration.leaders.length }}只占本组
+                {{ format(selected.concentration.sharePct, '%') }} ·
+                {{ selected.concentration.date }}</component
+              >
+              <ul class="concentration-leaders">
+                <li v-for="row in selected.concentration.leaders" :key="row.code">
+                  <RouterLink
+                    :to="{
+                      path: '/hedge-board/a-share',
+                      query: { view: 'stocks', stock: row.code },
+                    }"
+                  >
+                    {{ row.name || row.code }}{{ row.name ? ' · ' + row.code : '' }} ↗</RouterLink
+                  >
+                  · {{ format(Number(row.amountYuan) / 1e8, '亿元') }}
+                </li>
+              </ul>
+            </component>
+            <p v-else class="history-note">组内成交集中度 —</p>
+          </div>
+        </template>
+        <slot name="members"></slot>
+        <div v-if="!integrated" class="chart-controls">
+          <div class="segment-tabs" role="group" aria-label="主题内部细分">
+            <button
+              v-for="item in baskets"
+              :key="item.name"
+              type="button"
+              :aria-pressed="selected.name === item.name"
+              @click="emit('select', active.name, item.name === active.name ? '' : item.name)"
             >
-            · {{ format(Number(row.amountYuan) / 1e8, '亿元') }}
-          </p>
-        </component>
-        <p v-else class="history-note">组内成交集中度 —</p>
-        <WidgetErrorBoundary :key="chartKey" widget-title="主题成交与价格走势">
+              {{ item.name === active.name ? '主题整体' : item.name }}
+            </button>
+          </div>
+        </div>
+        <WidgetErrorBoundary
+          :key="showMarket ? marketLabel : chartKey"
+          widget-title="主题成交与价格走势"
+        >
           <VibeTimeChart
-            :key="chartKey"
-            :title="`${selected.name} · 成交额占比与价格`"
-            y-label="成交额 / 全A归档成交额（%）"
-            right-label="等权价格（基期100）"
-            :initial-window="250"
+            :title="showMarket ? marketView.title : representativeTitle"
+            :y-label="showMarket ? marketView.left : '成交额 / 全A归档成交额（%）'"
+            :right-label="showMarket ? marketView.right : '等权价格（基期100）'"
+            :initial-window="showMarket ? 3 : 250"
             :precision="2"
-            :dates="points.map((p) => p.date)"
-            :series="chartSeries"
-          />
+            :dates="
+              showMarket
+                ? marketLoading || marketError
+                  ? []
+                  : marketView.dates
+                : points.map((p) => p.date)
+            "
+            :series="showMarket ? marketView.series : chartSeries"
+            :alternate-title="showMarket ? undefined : '细分成交占比'"
+          >
+            <template v-if="marketLabel" #heading-controls>
+              <div class="sample-tabs" role="group" aria-label="成交样本">
+                <button type="button" :aria-pressed="!showMarket" @click="showMarket = false"
+                  >代表股</button
+                >
+                <button type="button" :aria-pressed="showMarket" @click="showMarket = true">{{
+                  marketLabel
+                }}</button>
+              </div>
+            </template>
+            <template
+              v-if="showMarket && (marketLoading || marketError || !marketView.dates.length)"
+              #empty
+            >
+              <p v-if="marketLoading" class="history-note" role="status"
+                >正在读取{{ marketLabel }}数据…</p
+              >
+              <p v-else-if="marketError" class="history-note" role="alert">
+                {{ marketError }} <button type="button" @click="loadMarketHistory">重试</button>
+              </p>
+              <p v-else class="history-note" role="status">暂无{{ marketLabel }}数据</p>
+            </template>
+            <template #alternate="{ showChart }">
+              <div
+                class="table-scroll"
+                tabindex="0"
+                role="region"
+                :aria-label="`${active.name}细分成交占比`"
+              >
+                <table
+                  ><thead
+                    ><tr
+                      ><th scope="col">主题 / 细分</th><th scope="col">成交额占比</th
+                      ><th scope="col">5日均值</th><th scope="col">成交覆盖</th
+                      ><th scope="col">观测日</th></tr
+                    ></thead
+                  >
+                  <tbody
+                    ><tr
+                      v-for="item in baskets"
+                      :key="item.name"
+                      :class="{ selected: selected.name === item.name }"
+                    >
+                      <th scope="row"
+                        ><button
+                          type="button"
+                          @click="
+                            showChart();
+                            emit('select', active.name, item.name === active.name ? '' : item.name);
+                          "
+                          >{{ item.name === active.name ? '主题整体' : item.name }}</button
+                        ></th
+                      >
+                      <td>{{ format(item.history.at(-1)?.sharePct, '%') }}</td
+                      ><td>{{ format(item.history.at(-1)?.shareMa5, '%') }}</td>
+                      <td>{{ item.history.at(-1)?.amountCount || 0 }}/{{ item.expected }}</td
+                      ><td>{{ item.history.at(-1)?.date || '—' }}</td>
+                    </tr></tbody
+                  >
+                </table>
+              </div>
+            </template>
+          </VibeTimeChart>
         </WidgetErrorBoundary>
         <p
-          v-if="!selected.history.some((p) => p.shareMa5 != null)"
+          v-if="!showMarket && !selected.history.some((p) => p.shareMa5 != null)"
           class="history-note"
           role="status"
         >
@@ -110,71 +218,20 @@
             selected.history.filter((p) => p.sharePct != null).length
           }}日记录，5日均线待满5个连续交易日后显示。
         </p>
-        <div
-          class="table-scroll"
-          tabindex="0"
-          role="region"
-          :aria-label="`${active.name}细分成交占比`"
-        >
-          <table
-            ><thead
-              ><tr
-                ><th>主题 / 细分</th><th>成交额占比</th><th>5日均值</th><th>成交覆盖</th
-                ><th>观测日</th></tr
-              ></thead
-            >
-            <tbody
-              ><tr
-                v-for="item in baskets"
-                :key="item.name"
-                :class="{ selected: selected.name === item.name }"
-              >
-                <th
-                  ><button
-                    type="button"
-                    @click="emit('select', active.name, item.name === active.name ? '' : item.name)"
-                    >{{ item.name === active.name ? '主题整体' : item.name }}</button
-                  ></th
-                >
-                <td>{{ format(item.history.at(-1)?.sharePct, '%') }}</td
-                ><td>{{ format(item.history.at(-1)?.shareMa5, '%') }}</td>
-                <td>{{ item.history.at(-1)?.amountCount || 0 }}/{{ item.expected }}</td
-                ><td>{{ item.history.at(-1)?.date || '—' }}</td>
-              </tr></tbody
-            >
-          </table>
-        </div>
-        <component :is="alwaysExpanded ? 'section' : 'details'" class="method"
-          ><component
-            :is="alwaysExpanded ? 'h3' : 'summary'"
-            :class="{ 'disclosure-title': alwaysExpanded }"
-            >计算口径</component
-          >
-          <p
-            >成交额占比＝本组去重股票成交额合计 /
-            同日平台全A成交额归档。主题和细分均使用此分母，组间有交叉，不能相加。仅完整覆盖时计算占比，5日均值需连续5个交易日有效，缺失不补零。</p
-          >
-          <p
-            >价格为本组各股票复权价格从共同基日归一为100后的等权平均，基日
-            {{
-              selected.priceBaseDate || '暂无'
-            }}，缺任一成员则断线；不是官方行业指数，也不含分红再投资。使用
-            {{ data.effectiveFrom }} 目录的当前成员回看历史，不代表历史成分。</p
-          >
-          <p
-            >个股成交额来自东方财富未复权日线及已留存收盘快照；分母为平台全A成交额归档。补采范围以已有价格历史为界，原始成交额不作复权；价格来源为平台已保存的腾讯复权日线。</p
-          >
-        </component>
       </div>
-      <p v-else role="status">{{ segment || theme }}暂无对应成交数据</p>
+      <template v-else>
+        <p role="status">{{ segment || theme }}暂无对应成交数据</p>
+        <slot name="members"></slot>
+      </template>
     </div>
   </section>
 </template>
 <script setup lang="ts">
-  import { inject, computed } from 'vue';
+  import { inject, computed, ref, shallowRef, watch, onBeforeUnmount } from 'vue';
   import { useRoute } from 'vue-router';
   import type { ThemeCrowding, EquityValue } from '@/api/equityObservatory';
-  import VibeTimeChart from '../aShare/components/VibeTimeChart.vue';
+  import { getAShareDashboard, type AShareDashboardResponse } from '@/api/hedgeResearch';
+  import VibeTimeChart, { type Series } from '../aShare/components/VibeTimeChart.vue';
   import WidgetErrorBoundary from './WidgetErrorBoundary';
 
   const emit = defineEmits<{ select: [name: string, segment: string] }>();
@@ -184,12 +241,19 @@
     theme: string;
     segment: string;
     embedded?: boolean;
+    integrated?: boolean;
+    refreshKey?: number;
   }>();
   const route = useRoute();
   const active = computed(() => props.data.items.find((t) => t.name === props.theme));
   const baskets = computed(() => (active.value ? [active.value, ...active.value.segments] : []));
   const selected = computed(() =>
     props.segment ? baskets.value.find((t) => t.name === props.segment) : active.value,
+  );
+  const representativeTitle = computed(() =>
+    props.integrated && selected.value === active.value
+      ? '成交额占比与价格'
+      : `${selected.value?.name || props.theme} · 成交额占比与价格`,
   );
   const latest = computed(() => selected.value?.history.at(-1));
   const lastPrice = computed(() =>
@@ -199,6 +263,110 @@
     v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
   const format = (v: EquityValue | undefined, suffix = '') =>
     numeric(v) == null ? '—' : `${numeric(v)!.toFixed(2)}${suffix}`;
+  const marketLabel = computed(() => {
+    if (!props.integrated || !selected.value) return '';
+    if (props.theme === 'AI／数字科技' && selected.value === active.value) return '科技四行业';
+    if (props.theme === '医药' && props.segment === '创新药') return '创新药板块';
+    return '';
+  });
+  const showMarket = ref(false);
+  const marketLoading = ref(false);
+  const marketError = ref('');
+  const dashboard = shallowRef<AShareDashboardResponse>();
+  let marketRequest: AbortController | undefined;
+  let loadedRefreshKey: number | undefined;
+  async function loadMarketHistory() {
+    marketRequest?.abort();
+    const current = (marketRequest = new AbortController());
+    const refreshKey = props.refreshKey;
+    marketLoading.value = true;
+    marketError.value = '';
+    try {
+      const result = await getAShareDashboard(current.signal);
+      if (!current.signal.aborted) {
+        dashboard.value = result;
+        loadedRefreshKey = refreshKey;
+      }
+    } catch {
+      if (!current.signal.aborted) marketError.value = '板块成交数据读取失败。';
+    } finally {
+      if (!current.signal.aborted) marketLoading.value = false;
+    }
+  }
+  watch(marketLabel, () => (showMarket.value = false));
+  watch([showMarket, () => props.refreshKey], ([shown, refreshKey]) => {
+    if (shown && (!dashboard.value || loadedRefreshKey !== refreshKey)) void loadMarketHistory();
+  });
+  onBeforeUnmount(() => marketRequest?.abort());
+  const scalePercent = (value: EquityValue | undefined) => {
+    const n = numeric(value);
+    return n == null ? null : n * 100;
+  };
+  const marketView = computed(() => {
+    const data = dashboard.value?.crowding?.data;
+    if (marketLabel.value === '科技四行业') {
+      const rows = data?.history || [];
+      const series: Series[] = [
+        {
+          name: '四行业合计成交额',
+          type: 'bar',
+          color: '#4f81bd',
+          unit: '亿元',
+          values: rows.map((row) => row.combined?.amount100m),
+        },
+        {
+          name: '四行业成交额占全A',
+          type: 'line',
+          axis: 'right',
+          color: '#f59e0b',
+          percent: true,
+          values: rows.map((row) => row.combined?.amountShareOfA),
+        },
+      ];
+      return {
+        title: '科技四行业 · 成交额与成交额占比',
+        sample: '通信设备、计算机设备、元件、半导体',
+        left: '成交额（亿元）',
+        right: '成交额占全A（%）',
+        dates: rows.map((row) => row.date),
+        series,
+      };
+    }
+    const rows = data?.innovationHistory || [];
+    const series: Series[] = [
+      {
+        name: '创新药成交额占全A',
+        type: 'area',
+        color: '#2563eb',
+        percent: true,
+        values: rows.map((row) => row.amountShareOfA),
+      },
+      {
+        name: '创新药换手率',
+        type: 'line',
+        axis: 'right',
+        color: '#f97316',
+        percent: true,
+        values: rows.map((row) => (row.turnoverPct == null ? null : row.turnoverPct / 100)),
+      },
+      {
+        name: '创新药板块价格',
+        type: 'line',
+        axis: 'hidden-price',
+        color: '#111827',
+        unit: '点',
+        values: rows.map((row) => row.price),
+      },
+    ];
+    return {
+      title: '创新药板块 · 成交额占比与换手率',
+      sample: '东方财富创新药 BK1106',
+      left: '成交额占全A（%）',
+      right: '换手率（%）',
+      dates: rows.map((row) => row.date),
+      series,
+    };
+  });
   const points = computed(() => selected.value?.history || []);
   const chartKey = computed(() => `${active.value?.name}:${selected.value?.name}`);
   const chartSeries = computed(() => [
@@ -351,12 +519,28 @@
   .segment-tabs {
     display: flex;
     flex-wrap: wrap;
-    margin-bottom: 22px;
+    margin-bottom: 12px;
     gap: 6px;
+  }
+
+  .sample-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .sample-tabs button {
+    padding: 4px 8px;
   }
 
   .segment-tabs button {
     padding: 6px 10px;
+  }
+
+  .basket-heading {
+    align-items: baseline;
+    justify-content: flex-start;
+    gap: 4px 10px;
   }
 
   .basket-heading h3 {
@@ -364,14 +548,14 @@
   }
 
   .metrics {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    margin: 20px 0;
-    gap: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    margin: 10px 0;
+    gap: 8px 24px;
   }
 
   .metrics > div {
-    padding-left: 14px;
+    padding-left: 10px;
     border-left: 2px solid #e8eef6;
   }
 
@@ -384,8 +568,8 @@
 
   .metrics strong {
     display: block;
-    margin: 8px 0;
-    font-size: 25px;
+    margin: 2px 0;
+    font-size: 21px;
     font-weight: 550;
     font-variant-numeric: tabular-nums;
   }
@@ -397,7 +581,7 @@
   }
 
   .table-scroll {
-    margin-top: 18px;
+    max-height: 100%;
     overflow: auto;
     border: 1px solid #e1e8f0;
     border-radius: 8px;
@@ -423,6 +607,9 @@
   }
 
   thead th {
+    position: sticky;
+    z-index: 1;
+    top: 0;
     background: #f5f8fc;
     color: #657890;
     font-size: 11px;
@@ -440,7 +627,7 @@
   }
 
   .method {
-    margin-top: 16px;
+    margin-top: 8px;
     color: #7a899d;
     font-size: 11px;
     line-height: 1.8;
@@ -450,8 +637,72 @@
     cursor: pointer;
   }
 
-  .method p {
-    margin-top: 8px;
+  .concentration-leaders {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 16px;
+    margin: 4px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .theme-crowding.integrated {
+    container-type: inline-size;
+    margin-top: 14px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .chart-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    align-items: flex-start;
+    padding-top: 10px;
+    border-top: 1px solid #e7edf4;
+  }
+
+  .integrated .trade-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px 16px;
+    margin: 10px 0 14px;
+  }
+
+  .integrated .trade-summary .metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px 8px;
+    margin: 0;
+  }
+
+  .integrated .trade-summary .metrics > div {
+    display: block;
+    min-width: 0;
+  }
+
+  .integrated .trade-summary .method {
+    min-width: 0;
+    margin: 0;
+    padding: 7px 10px;
+    border-radius: 6px;
+    background: #f5f8fc;
+  }
+
+  .integrated .trade-summary .disclosure-title {
+    font-size: 12px;
+  }
+
+  .integrated .concentration-leaders {
+    gap: 2px 10px;
+  }
+
+  @container (min-width: 660px) {
+    .integrated .trade-summary {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      align-items: start;
+    }
   }
 
   @media (max-width: 1100px) {
@@ -486,14 +737,15 @@
     }
 
     .metrics {
-      grid-template-columns: 1fr;
+      display: grid;
+      gap: 6px;
     }
 
     .metrics > div {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 8px 12px;
+      gap: 2px 10px;
     }
 
     .metrics strong {
@@ -507,7 +759,7 @@
   }
 
   .disclosure-title {
-    margin: 0 0 12px;
+    margin: 0;
     color: #354d68;
     font-size: 14px;
     font-weight: 600;

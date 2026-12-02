@@ -27,13 +27,13 @@
         >本页为合成情景：交易所、资产名称只用于设计演示，不表示产品已上市或账户可交易。30天历史、下一期假设、深度、费用和事件均非市场实测；未来费率沿所设单期费率延续，结算标记价格暂按入场现货价格不变。没有经过拟合的预测或概率区间。</p
       >
       <p
-        >净收益＝资费＋q×（入场中间价基差－退出中间价基差）－四次交易费用－双腿开平盘口成本。此处用中间价及独立成本假设；未来改用可成交
+        >净收益＝资费＋q×（退出中间价基差－入场中间价基差）－四次交易费用－双腿开平盘口成本。此处用中间价及独立成本假设；未来改用可成交
         VWAP 时不得重复扣盘口成本。总资本＝现货资金＋独立合约储备，收益率以总资本为分母。</p
       >
       <p
-        >本地基差＝永续－本所现货＝（永续－指数）－（本所现货－指数）。Premium Index
+        >本地基差＝本所现货－永续＝（本所现货－指数）－（永续－指数）。Premium Index
         是独立机制变量，不用 Last
-        基差替代。基差上移对现货多／永续空不利；无到期回零假设。1bp＝0.01%。</p
+        基差替代。基差下移对现货多／永续空不利；无到期回零假设。1bp＝0.01%。</p
       >
       <div class="source-links"
         ><a
@@ -198,141 +198,6 @@
               >{{ item.label }}</button
             ></nav
           >
-
-          <template v-if="tab === 'carry'">
-            <div class="finding"
-              ><span class="finding-label">研究判断</span><h3>{{ carryHeadline }}</h3
-              ><p>{{ carryDescription }}</p></div
-            >
-            <div class="metrics-row"
-              ><div
-                ><span>30d 累计资费</span
-                ><strong>{{ bp(stats.month) }}<small>bp</small></strong></div
-              ><div
-                ><span>连续正资费</span><strong>{{ stats.streak }}<small>期</small></strong></div
-              ><div
-                ><span>最高 10% 周期收入占比</span
-                ><strong>{{ stats.concentration.toFixed(1) }}<small>%</small></strong></div
-              ></div
-            >
-            <article class="analysis-card"
-              ><div class="card-heading"
-                ><div
-                  ><h3>资费是否持续，还是只靠尖峰？</h3
-                  ><p>模拟已结算历史 · 单期 bp · {{ selected.hours }} 小时 / 期</p></div
-                ><div class="pill-group small"
-                  ><button
-                    v-for="r in [7, 30]"
-                    :key="r"
-                    :class="{ active: range === r }"
-                    @click="range = r"
-                    >{{ r }}d</button
-                  ></div
-                ></div
-              ><ResearchPlot
-                :key="'funding-' + selected.id"
-                title="模拟资金费率结算序列"
-                unit="bp"
-                :labels="fundingLabels"
-                :series="fundingSeries"
-              /><div class="chart-note"
-                >{{ stats.count }} 期完整合成样本；收入集中度仅以正资费收入为分母。下一期假设
-                {{ bp(selected.nextBp) }}bp，不混入已结算序列。</div
-              ></article
-            >
-            <article class="analysis-card"
-              ><div class="card-heading"
-                ><div
-                  ><h3>收益桥：资费最后还剩多少？</h3
-                  ><p>{{ days }} 天 · {{ money(notional) }} USDT 单腿 · 当前情景</p></div
-                ><span class="unit">USDT</span></div
-              ><template v-if="selected.eligible"
-                ><div class="return-bridge"
-                  ><div v-for="part in bridge" :key="part.label" class="bridge-column"
-                    ><strong :class="sign(part.value)">{{ money(part.value, true) }}</strong
-                    ><div class="bar-track"
-                      ><div
-                        :style="{
-                          height: Math.max(3, (Math.abs(part.value) / bridgeMax) * 90) + '%',
-                        }"
-                        :class="[
-                          'bridge-bar',
-                          part.total ? 'total' : part.value >= 0 ? 'gain' : 'loss',
-                        ]"
-                      ></div></div
-                    ><span>{{ part.label }}</span></div
-                  ></div
-                ><div class="chart-note"
-                  >基差损益已合并现货与永续价格损益；不再重复叠加两腿损益。</div
-                ></template
-              ><p v-else class="unavailable">产品映射与公司行动未确认，净收益暂不计算。</p></article
-            >
-          </template>
-
-          <template v-if="tab === 'basis'">
-            <div class="finding"
-              ><span class="finding-label">研究判断</span
-              ><h3>{{
-                selected.state === '杠杆拥挤'
-                  ? '资费扩张伴随杠杆扩张，需同时看基差与退出深度'
-                  : '基差向上移动，才是这组头寸的不利方向'
-              }}</h3
-              ><p
-                >负基差不会每天重复扣款，也没有必须回到零的到期日。OI
-                数量、价格和主动成交用于解释状态，不能单独证明交易方向。</p
-              ></div
-            >
-            <div class="metrics-row"
-              ><div
-                ><span>本地基差 / 现货价</span
-                ><strong>{{ bp(selected.basisBp) }}<small>bp</small></strong></div
-              ><div
-                ><span>现货－指数 / 现货价</span
-                ><strong>{{ bp(selected.spotIndexBp) }}<small>bp</small></strong></div
-              ><div><span>Premium Index</span><strong class="missing">待采集</strong></div></div
-            >
-            <article class="analysis-card"
-              ><div class="card-heading"
-                ><div
-                  ><h3>价格偏离来自哪一条腿？</h3
-                  ><p>7天合成轨迹 · 三项统一以本地现货价格为分母</p></div
-                ></div
-              ><ResearchPlot
-                title="本地基差与指数偏离"
-                unit="bp"
-                :labels="dailyLabels"
-                :series="basisSeries"
-              /><div class="equation"
-                >本地基差 {{ bp(selected.basisBp) }} ＝ 永续－指数
-                {{ bp(selected.basisBp + selected.spotIndexBp) }} − 现货－指数
-                {{ bp(selected.spotIndexBp) }} bp</div
-              ></article
-            >
-            <article class="analysis-card"
-              ><div class="card-heading"
-                ><div
-                  ><h3>杠杆扩张，还是价格带动名义 OI？</h3
-                  ><p>7天合成轨迹 · 起点＝100 · OI 数量与名义价值分开</p></div
-                ></div
-              ><ResearchPlot
-                title="价格与OI数量及名义价值"
-                unit="指数"
-                :labels="dailyLabels"
-                :series="oiSeries"
-              /><div class="three-facts"
-                ><span
-                  >价格 <b>{{ bp(selected.priceChange) }}%</b></span
-                ><span
-                  >OI 数量 <b>{{ bp(selected.oi) }}%</b></span
-                ><span
-                  >主动买入占比 <b>{{ selected.taker }}%</b></span
-                ></div
-              ><p class="chart-note"
-                >主动买入占比是成交方向比例；OI
-                每份合约都有多空双方，不代表净多头。清算、撤单与恢复速度尚无独立样本，状态标签为预设情景。</p
-              ></article
-            >
-          </template>
 
           <template v-if="tab === 'capacity'">
             <div class="finding"
@@ -510,8 +375,8 @@
                 aria-label="退出基差变化"
                 v-model.number="basisMove"
                 type="range"
-                min="-50"
-                max="100"
+                min="-100"
+                max="50"
                 step="1" /></label
             ><label
               ><span
@@ -582,8 +447,7 @@
 
 <script setup lang="ts">
   import { computed, ref, watch } from 'vue';
-  import ResearchPlot from './ResearchPlot.vue';
-  import { pairs, history, statistics, evaluate, money, bp, type Pair } from './model';
+  import { pairs, statistics, evaluate, money, bp, type Pair } from './model';
   import './style.css';
 
   const days = ref(7),
@@ -594,17 +458,15 @@
     onlyReady = ref(false),
     sort = ref('quality');
   const selectedId = ref('btc-bn'),
-    tab = ref('carry'),
-    range = ref(7),
+    tab = ref('capacity'),
     methodOpen = ref(false),
     exported = ref(false);
   const fundingScale = ref(100),
-    basisMove = ref(3),
+    basisMove = ref(-3),
     depthLoss = ref(0),
     priceShock = ref(15),
     reservePct = ref(25);
   const selected = computed(() => pairs.find((p) => p.id === selectedId.value) || pairs[0]);
-  const stats = computed(() => statistics(selected.value));
   const assumptions = computed(() => ({
     notional: notional.value,
     days: days.value,
@@ -690,70 +552,9 @@
       : '自定义情景',
   );
   const tabs = [
-    { id: 'carry', label: '资费与收益' },
-    { id: 'basis', label: '基差与拥挤' },
     { id: 'capacity', label: '容量与现金' },
     { id: 'events', label: '产品与事件' },
   ];
-  const carryHeadline = computed(() =>
-    !selected.value.eligible
-      ? '行情可以观察，产品资格仍需先核验'
-      : selected.value.state === 'Carry 衰减'
-      ? '下一期假设低于历史水平，外推高资费会高估收益'
-      : selected.value.nextBp <= 0
-      ? '当前资费方向不支持正资费套利'
-      : selected.value.state === '杠杆拥挤'
-      ? '高资费伴随拥挤，先压测持续性与退出容量'
-      : '资费持续性，比单次费率的高度更值得研究',
-  );
-  const carryDescription = computed(
-    () =>
-      `模拟30天中 ${stats.value.positive.toFixed(
-        1,
-      )}% 的结算为正；最高10%周期贡献 ${stats.value.concentration.toFixed(
-        1,
-      )}% 的正资费收入。结合费用与退出基差，判断这段现金流是否值得持有。`,
-  );
-  const dateLabel = (time: number) =>
-    new Date(time + 8 * 3600000).toISOString().slice(5, 16).replace('T', ' ');
-  const fundingPoints = computed(() =>
-    history(selected.value).slice((-range.value * 24) / selected.value.hours),
-  );
-  const fundingLabels = computed(() => fundingPoints.value.map((p) => dateLabel(p.time)));
-  const fundingSeries = computed(() => [
-    { name: '已结算（模拟）', color: '#27877d', values: fundingPoints.value.map((p) => p.value) },
-  ]);
-  const dailyLabels = ['10/30', '10/31', '11/01', '11/02', '11/03', '11/04', '11/05', '11/06'];
-  const basisSeries = computed(() => {
-    const local = dailyLabels.map(
-      (_, i) => selected.value.basisBp + Math.sin(i * 1.2) * (7 - i) * 0.7,
-    );
-    const spot = dailyLabels.map(
-      (_, i) => selected.value.spotIndexBp + Math.cos(i) * (7 - i) * 0.4,
-    );
-    return [
-      { name: '永续－现货', color: '#366dba', values: local },
-      { name: '永续－指数', color: '#258879', values: local.map((v, i) => v + spot[i]) },
-      { name: '现货－指数', color: '#b38643', values: spot },
-    ];
-  });
-  const oiSeries = computed(() => {
-    const price = dailyLabels.map((_, i) => 100 + (selected.value.priceChange * i) / 7);
-    const oi = dailyLabels.map((_, i) => 100 + (selected.value.oi * i) / 7);
-    return [
-      { name: '价格', color: '#366dba', values: price },
-      { name: 'OI 数量', color: '#258879', values: oi },
-      { name: 'OI 名义价值', color: '#b38643', values: oi.map((v, i) => (v * price[i]) / 100) },
-    ];
-  });
-  const bridge = computed(() => [
-    { label: '资费收入', value: result.value.funding },
-    { label: '基差损益', value: result.value.basis },
-    { label: '交易费用', value: -result.value.fees },
-    { label: '盘口成本', value: -result.value.impact },
-    { label: '情景净收益', value: result.value.net, total: true },
-  ]);
-  const bridgeMax = computed(() => Math.max(1, ...bridge.value.map((p) => Math.abs(p.value))));
   const depthMax = computed(() => Math.max(...selected.value.depth, notional.value));
   const assetQuestions = computed(() =>
     selected.value.asset === '股票'
@@ -777,27 +578,27 @@
   const stressPresets = [
     {
       name: '资费衰减',
-      description: '资费降至 25%，基差上移 10bp',
+      description: '资费降至 25%，基差下移 10bp',
       scale: 25,
       depth: 0,
       shock: 15,
-      basis: 10,
+      basis: -10,
     },
     {
       name: '流动性收缩',
-      description: '深度减少 80%，基差上移 40bp',
+      description: '深度减少 80%，基差下移 40bp',
       scale: 50,
       depth: 80,
       shock: 15,
-      basis: 40,
+      basis: -40,
     },
     {
       name: '急涨现金压力',
-      description: '标的上涨 35%，基差上移 25bp',
+      description: '标的上涨 35%，基差下移 25bp',
       scale: 100,
       depth: 40,
       shock: 35,
-      basis: 25,
+      basis: -25,
     },
     {
       name: '资费反转',
@@ -805,7 +606,7 @@
       scale: -50,
       depth: 20,
       shock: 15,
-      basis: 15,
+      basis: -15,
     },
   ];
   function applyStress(s: (typeof stressPresets)[number]) {

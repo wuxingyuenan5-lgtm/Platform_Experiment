@@ -112,6 +112,25 @@ def prepare_keys():
         request_projection(row["id"], row["account_id"], "summary")
 
 
+def _summary_alias(db, instance_id: str, account_id: str, resolved_account: str | None):
+    """Return the other summary key only when both select the same binding."""
+    if not resolved_account:
+        return account_id
+    bindings = db.execute(
+        "SELECT account_id,role FROM strategy_account_bindings "
+        "WHERE strategy_instance_id=? AND status='active' AND role!='local_test' "
+        "AND (role='primary' OR account_id=?)",
+        (instance_id, resolved_account),
+    ).fetchall()
+    if (
+        [row["account_id"] for row in bindings if row["role"] == "primary"]
+        == [resolved_account]
+        and sum(row["account_id"] == resolved_account for row in bindings) == 1
+    ):
+        return "" if account_id else resolved_account
+    return account_id
+
+
 def refresh_one(*, force=False):
     from app.catalog import get_strategy_account_snapshot, get_strategy_pnl
 
@@ -149,11 +168,19 @@ def refresh_one(*, force=False):
         payload = model.model_dump_json(by_alias=True)
         computed = perf_counter()
         with connection() as db:
+            account_key = key[1]
+            alias_key = account_key
+            if key[2] == "summary":
+                # The default summary and its explicit primary-account summary
+                # use the exact same source. Publish both in this transaction
+                # so the serial worker need not immediately recalculate it.
+                db.execute("BEGIN IMMEDIATE")
+                alias_key = _summary_alias(db, key[0], account_key, model.account_id)
             db.execute(
                 "UPDATE strategy_management_projection "
                 "SET payload_json=?,updated_at=?,error_code=NULL "
-                "WHERE strategy_instance_id=? AND account_id=? AND kind=?",
-                (payload, datetime.now(UTC).isoformat(), *key),
+                "WHERE strategy_instance_id=? AND account_id IN (?,?) AND kind=?",
+                (payload, datetime.now(UTC).isoformat(), key[0], account_key, alias_key, key[2]),
             )
     except Exception as exc:
         with connection() as db:

@@ -17,105 +17,143 @@ test('research uses real isolated API, preserves unknowns and removes carry temp
       requests.push(request.method() + ' ' + request.url());
   });
   await page.goto('/#/strategy/platform?desk=funding&section=analysis');
-  await expect(page.getByRole('heading', { name: '单次收益情景' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: '借贷费率', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: '期现价差表', exact: true })).toBeVisible();
-  await expect(page.getByText('已发布研究数据', { exact: false })).toHaveCount(0);
-  await expect(page.getByText('历史起点', { exact: false })).toHaveCount(0);
-  await expect(page.getByText('当前关注标的', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('高精度研究标的', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('借贷历史', { exact: true })).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: '最高资金费率' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: '最低资金费率' })).toBeVisible();
-  const boardAlignment = await page.locator('.market-board').evaluate((el) => {
-    const table = el.querySelector('.market-board__table-area')?.getBoundingClientRect();
-    const extrema = el.querySelector('.extrema-card--combined')?.getBoundingClientRect();
-    return table && extrema ? Math.abs(table.top - extrema.top) : 999;
-  });
-  expect(boardAlignment).toBeLessThanOrEqual(2);
-  await expect(page.locator('.heatmap-table__row .symbol-cell')).toHaveText([
-    'BTC×',
-    'ETH×',
-    'SOL×',
-    'XAUT×',
-    'CRCL×',
-    'MSTR×',
-  ]);
-  await page.getByPlaceholder('搜索币种', { exact: true }).fill('eth');
-  await expect(page.locator('.heatmap-table__row .symbol-cell')).toHaveText(['ETH×']);
-  await page.getByPlaceholder('搜索币种', { exact: true }).fill('');
-  await page.getByLabel(/^排序/).selectOption('name');
-  await expect(page.locator('.heatmap-table__row .symbol-cell')).toHaveText([
-    'BTC×',
-    'CRCL×',
-    'ETH×',
-    'MSTR×',
-    'SOL×',
-    'XAUT×',
-  ]);
-  await expect(page.getByText('标记价格', { exact: true })).toHaveCount(0);
-  await page.getByLabel('入场价差', { exact: true }).fill('3');
-  await page.getByLabel('退出价差', { exact: true }).fill('1');
-  await page.getByLabel('开平仓总手续费').fill('0');
-  await page.getByLabel('额外执行成本').fill('0');
-  await page.getByLabel('明确假设本次资金费为 0').check();
-  const response = page.waitForResponse((r) => r.url().includes('/research/strategies/scenario'));
-  await page.getByRole('button', { name: '计算', exact: true }).click();
-  expect((await response).status()).toBe(200);
-  await expect(page.locator('dl')).toContainText('2');
-  await page.getByRole('button', { name: '采集状态', exact: true }).click();
-  await expect(page.getByLabel('采集状态')).toContainText('关闭页面后');
-  await page.reload();
-  await expect(page.getByRole('heading', { name: '单次收益情景' })).toBeVisible();
-  expect(requests.filter((x) => x.startsWith('POST')).length).toBe(1);
-  await page.getByLabel('入场价差', { exact: true }).fill('3');
-  await page.getByLabel('退出价差', { exact: true }).fill('1');
-  const saved = page.waitForResponse(
-    (r) => r.url().endsWith('/research/strategies/drafts') && r.request().method() === 'POST',
+  const research = page.getByTestId('funding-research');
+  await expect(research.getByRole('heading', { name: '单笔持有测算' })).toBeVisible();
+  await expect(research.getByRole('heading', { name: '标的价与资费走势' })).toBeVisible();
+  await expect(research.getByRole('button', { name: '近30日', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
   );
-  await page.getByRole('button', { name: '保存研究参数', exact: true }).click();
-  expect((await saved).status()).toBe(200);
-  await page.getByRole('link', { name: '交接执行草案', exact: true }).click();
-  await expect(page.getByText('研究参数：', { exact: false })).toBeVisible();
-  const executionWrites: string[] = [];
+  await expect(research.locator('tbody tr')).toHaveCount(16);
+  await research.getByRole('button', { name: 'A股相关', exact: true }).click();
+  await expect(research.locator('tbody tr th button')).toHaveText([
+    'KSTR / USDT',
+    'UNITREE / USDT',
+    'ZHONGJI / USDT',
+    'CXMT / USDT',
+  ]);
+  await research.getByRole('button', { name: '全部', exact: true }).first().click();
+  await research.getByPlaceholder('搜索标的', { exact: true }).fill('eth');
+  await expect(research.locator('tbody tr th button')).toHaveText(['ETH / USDT']);
+  await research.getByPlaceholder('搜索标的', { exact: true }).fill('');
+  await research.getByRole('button', { name: '基差与拥挤', exact: true }).click();
+  await expect(research.getByRole('heading', { name: '借贷费率', exact: true })).toBeVisible();
+  await expect(research.getByRole('heading', { name: '资费基差', exact: true })).toBeVisible();
+  await expect(research.getByRole('button', { name: '明细', exact: true })).toHaveCount(2);
+  await expect(research.getByText('查询已采集历史', { exact: true })).toHaveCount(0);
+  await expect(research.getByRole('heading', { name: '资费基差表', exact: true })).toHaveCount(0);
+  expect(requests.some((entry) => entry.includes('/data-status'))).toBe(false);
+  expect(requests.filter((entry) => entry.startsWith('POST'))).toHaveLength(0);
+  await expect(research.getByText(/条件实验/)).toHaveCount(0);
+  for (const [label, view] of [
+    ['资费基差时间级别', 'basis'],
+    ['借贷费率时间级别', 'borrow'],
+    ['价格与持仓量时间级别', 'oi'],
+  ]) {
+    const select = research.getByLabel(label, { exact: true });
+    await expect(select).toHaveValue('15m');
+    const changed = page.waitForResponse(
+      (response) =>
+        response.url().includes('view=' + view) && response.url().includes('resolution=4h'),
+    );
+    await select.selectOption('4h');
+    expect((await (await changed).json()).data.bucketMs).toBe(14_400_000);
+  }
+  await research.getByRole('button', { name: '资费与收益', exact: true }).click();
+  const trendLevel = research.getByLabel('标的价与资费时间级别', { exact: true });
+  await expect(trendLevel).toHaveValue('15m');
+  const finer = page.waitForResponse(
+    (response) => response.url().includes('view=trend') && response.url().includes('resolution=5m'),
+  );
+  await trendLevel.selectOption('5m');
+  expect((await (await finer).json()).data.bucketMs).toBe(300_000);
+});
+
+test('cross-spread research exposes the trend windows and calculates without trading', async ({
+  page,
+}) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1(?::\d+)?\/|localhost(?::\d+)?\/)/, (route) =>
+    route.abort(),
+  );
+  await page.goto('/#/login');
+  await page.getByPlaceholder('请输入账号').fill('e2e_ceo');
+  await page.getByPlaceholder('请输入密码').fill(process.env.E2E_SHARED_PASSWORD!);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(page).not.toHaveURL(/\/login(?:\?|$)/);
+  const defaultHistory = page.waitForResponse((r) =>
+    r.url().includes('/cross-spread/history?window=30d'),
+  );
+  await page.goto('/#/strategy/platform?desk=crossSpread&section=analysis');
+  const pane = page.getByRole('region', { name: '跨所价差研究' });
+  await expect(pane.getByRole('heading', { name: '跨所价差走势' })).toBeVisible();
+  expect((await defaultHistory).status()).toBe(200);
+  await expect(pane.getByRole('button', { name: '近30日', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  for (const [name, window] of [
+    ['近7日', '7d'],
+    ['近90日', '90d'],
+    ['近3年', '3y'],
+    ['全部', 'all'],
+  ]) {
+    const read = page.waitForResponse((r) =>
+      r.url().includes('/cross-spread/history?window=' + window),
+    );
+    await pane.getByRole('button', { name, exact: true }).click();
+    expect((await read).status()).toBe(200);
+  }
+  for (const label of [
+    '查询已采集历史',
+    '实时三价差',
+    '机会分析',
+    '黄金价格',
+    '历史价格与已结算资费',
+  ])
+    await expect(pane.getByText(label, { exact: true })).toHaveCount(0);
+
+  await expect(pane.getByRole('heading', { name: '价差统计分析', exact: true })).toBeVisible();
+  await expect(pane.getByText('25% 分位', { exact: true })).toBeVisible();
+  await expect(pane.getByText('75% 分位', { exact: true })).toBeVisible();
+  const crossLevel = pane.getByLabel('跨所价差时间级别', { exact: true });
+  await expect(crossLevel).toHaveValue('15m');
+  const daily = page.waitForResponse(
+    (r) => r.url().includes('/cross-spread/history') && r.url().includes('resolution=1d'),
+  );
+  await crossLevel.selectOption('1d');
+  expect((await (await daily).json()).bucketMs).toBe(86_400_000);
+
+  const writes: string[] = [];
   page.on('request', (r) => {
     if (r.method() === 'POST' && /trading.*(instructions|market-command|commands)/.test(r.url()))
-      executionWrites.push(r.url());
+      writes.push(r.url());
   });
-  await page.getByRole('button', { name: '预填执行表单', exact: true }).click();
-  await expect(page.getByText('已预填，请核对当前执行条件。')).toBeVisible();
-  expect(executionWrites).toHaveLength(0);
-  await page.goto('/#/strategy/platform?desk=crossSpread&section=analysis');
-  await expect(page.getByText('XAUTUSDT − XAUUSD', { exact: true })).toBeVisible();
-  await expect(page.getByText('期限结构', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('统计分布', { exact: true })).toBeVisible();
-  await expect(page.getByText('季节图表', { exact: true })).toBeVisible();
-  await expect(page.getByText('月度热力矩阵', { exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: '历史价格与已结算资费' })).toHaveCount(0);
-  await expect(page.getByText('历史结算明细与来源')).toHaveCount(0);
-  await expect(page.getByText('持仓加权资金费率', { exact: true })).toHaveCount(0);
-  await page.screenshot({ path: 'test-results/strategy-research-desktop.png', fullPage: false });
+  await pane.getByRole('button', { name: '填入示例' }).click();
+  const calculation = page.waitForResponse((r) => r.url().endsWith('/cross-spread/scenario'));
+  await pane.getByRole('button', { name: '计算损益', exact: true }).click();
+  const response = await calculation;
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toEqual({
+    pricePnl: '25',
+    netPnl: '14',
+    breakEvenExitSpread: '5.8',
+  });
+  await expect(pane.getByLabel('情景结果')).toContainText('+14.00');
+  await expect(pane.getByLabel('情景结果')).toContainText('开平仓手续费');
+  await expect(pane.getByLabel('情景结果')).toContainText('持仓净收支');
+  expect(writes).toHaveLength(0);
+
   await page.setViewportSize({ width: 390, height: 844 });
   const closeMenu = page.locator('.ant-drawer-close');
   if (await closeMenu.isVisible()) await closeMenu.click();
   await expect
-    .poll(async () =>
-      page.locator('.research-workspace').evaluate((el) => el.getBoundingClientRect().right),
-    )
-    .toBeLessThanOrEqual(392);
-  await page.getByRole('button', { name: '计算', exact: true }).scrollIntoViewIfNeeded();
-  await expect(page.getByRole('button', { name: '计算', exact: true })).toBeInViewport();
-  const width = await page.evaluate(() => ({
-    scroll: document.documentElement.scrollWidth,
-    client: document.documentElement.clientWidth,
-  }));
-  expect(width.scroll).toBeLessThanOrEqual(width.client + 2);
-  await page.screenshot({ path: 'test-results/strategy-research-mobile.png', fullPage: false });
+    .poll(() => pane.evaluate((el) => el.scrollWidth - el.clientWidth))
+    .toBeLessThanOrEqual(2);
 });
 
 // Presentation fixtures intentionally exercise populated data and a partial failure.
 // Real venue coverage is checked separately against the running service.
-test('market data remains visible when latest quote fails; original chart and table layout survives', async ({
+test('funding price survives an unavailable borrow series and the budget uses matched legs', async ({
   page,
 }) => {
   await page.goto('/#/login');
@@ -123,144 +161,68 @@ test('market data remains visible when latest quote fails; original chart and ta
   await page.getByPlaceholder('请输入密码').fill(process.env.E2E_SHARED_PASSWORD!);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await expect(page).not.toHaveURL(/\/login(?:\?|$)/);
-  const at = new Date(Date.now() - 120000).toISOString();
-  await page.route('**/research/strategies/pairs/funding-btc/latest', (r) =>
-    r.fulfill({ status: 503, body: 'unavailable' }),
-  );
-  await page.route('**/research/strategies/funding/board?*', (r) =>
-    r.fulfill({
-      json: {
-        status: 'available',
-        stale: false,
-        receivedAt: at,
-        data: {
-          board: {
-            updatedAt: at,
-            symbolOptions: ['BTC', 'DOGE'],
-            resolutionOptions: [],
-            summaryCards: [],
-            highest: [],
-            lowest: [],
-            usdtExchanges: ['Bybit'],
-            inverseExchanges: [],
-            rows: [{ symbol: 'BTC', usdtPerps: { Bybit: 0.0123 }, inversePerps: {} }],
-          },
-          fundingChart: {
-            title: 'Bybit 指示资金费率',
-            legendFunding: '指示资金费率',
-            legendPrice: '',
-            points: [
-              { date: at, funding: 0.0123 },
-              { date: new Date(Date.parse(at) + 60000).toISOString(), funding: -0.01 },
+  const day = 86_400_000;
+  const stamp = Date.now() - 3_600_000;
+  await page.route('**/research/strategies/funding/analysis?**', (route) => {
+    const view = new URL(route.request().url()).searchParams.get('view');
+    const data =
+      view === 'board'
+        ? {
+            groups: [
+              {
+                id: 'crypto',
+                label: '主流加密',
+                symbols: [
+                  {
+                    symbol: 'BTC',
+                    rate: '0.000123',
+                    observedAt: new Date().toISOString(),
+                    nextFundingTime: String(Date.now() + day),
+                    markPrice: '1000',
+                    fundingIntervalHours: 8,
+                  },
+                ],
+              },
             ],
-          },
-          borrowObservations: [],
-        },
-      },
-    }),
-  );
-  await page.route('**/research/strategies/pairs/funding-btc/series?*', (r) =>
-    r.fulfill({
-      json: {
-        status: 'available',
-        stale: false,
-        data: {
-          rows: [
-            {
-              timeMs: String(Date.parse(at)),
-              validDurationMs: 999,
-              ohlc: { midSpread: { open: '7.123', high: '7.123', low: '7.123', close: '7.123' } },
-            },
-          ],
-        },
-      },
-    }),
-  );
-  await page.route('**/research/strategies/pairs/funding-btc/history?*', (r) =>
-    r.fulfill({
-      json: {
-        status: 'available',
-        stale: false,
-        data: {
-          chartSeries: [
-            {
-              name: 'BTCUSDT 指示资金费率',
-              type: 'bar',
-              axis: 1,
-              selected: true,
-              data: [
-                { value: [Date.parse(at), '0.0123'] },
-                { value: [Date.parse(at) + 60000, '-0.01'] },
-              ],
-            },
-            {
-              name: 'BTCUSDT 永续收盘',
-              type: 'line',
-              axis: 0,
-              selected: true,
-              data: [
-                { value: [Date.parse(at), '81234.123456789012345'] },
-                { value: [Date.parse(at) + 60000, '81235.123456789012345'] },
-              ],
-            },
-            {
-              name: 'BTCUSDT 现货收盘',
-              type: 'line',
-              axis: 0,
-              selected: false,
-              data: [{ value: [Date.parse(at), '81230'] }],
-            },
-          ],
-          sourcePriceCount: 2,
-          displayIntervalMs: '60000',
-          prices: [0, 60000].map((offset) => ({
-            symbol: 'BTCUSDT',
-            category: 'linear',
-            priceType: 'trade',
-            sourceTimeMs: String(Date.parse(at) + offset - 60000),
-            closeTimeMs: String(Date.parse(at) + offset),
-            intervalMs: '60000',
-            close: '81234.123456789012345',
-            receivedAt: at,
-          })),
-          settlements: [],
-        },
-      },
-    }),
-  );
-  await page.goto('/#/strategy/platform?desk=funding&section=analysis');
-  await expect(page.locator('.market-board')).toContainText('0.0123%');
-  await expect(page.locator('.detail-panel')).toContainText('7.123');
-  await expect(
-    page.locator('.chart-panel').getByText('所选窗口暂无该序列的已采集数据'),
-  ).toHaveCount(0);
-  await expect(page.getByRole('alert')).toContainText('部分数据读取失败');
-  await expect(page.locator('.chart-grid .chart-card')).toHaveCount(2);
-  await expect(page.locator('.table-grid .table-card')).toHaveCount(2);
-  await expect(
-    page.getByRole('heading', { name: '标的价格与资费走势', exact: true }),
-  ).toBeVisible();
-  await expect(page.getByLabel('资费精度')).toContainText('1H');
-  await expect(page.locator('.history-panel')).toContainText('BTC');
-  await page.locator('.history-chart').scrollIntoViewIfNeeded();
-  await expect(page.locator('.history-chart svg')).toBeVisible();
-  await expect(page.locator('.history-chart svg [fill="#2db87c"]').first()).toBeVisible();
-  await expect(page.locator('.history-chart svg [fill="#cf3f4f"]').first()).toBeVisible();
-  const added = page.waitForRequest(
-    (r) =>
-      r.url().includes('/funding/board?') &&
-      new URL(r.url()).searchParams.get('symbols')?.includes('DOGE') === true,
-  );
-  await page.getByPlaceholder('搜索全部标的').fill('DOGE');
-  await page.getByRole('button', { name: '添加', exact: true }).click();
-  await added;
-  await page
-    .locator('.history-panel')
-    .getByRole('button', { name: '近 1 日', exact: true })
-    .click();
-  await expect(page.getByRole('button', { name: '1H', exact: true })).toHaveClass(/active/);
-  await page.screenshot({
-    path: 'test-results/strategy-research-restored-fixture.png',
-    fullPage: true,
+          }
+        : view === 'trend'
+        ? {
+            bucketMs: day,
+            price: [[stamp, '1000']],
+            funding: [[stamp, '0.000123', 1]],
+            latestPrice: '1000',
+            latestPriceAt: stamp,
+            stats: { total: '0.000123', count: 1, streak: 1, concentration: '1' },
+          }
+        : view === 'basis'
+        ? {
+            bucketMs: day,
+            basis: [{ at: stamp, closeBasis: '7.123' }],
+          }
+        : view === 'oi'
+        ? {
+            bucketMs: day,
+            price: [[stamp, '1000']],
+            openInterest: [[stamp, '42', '1000']],
+          }
+        : null;
+    return data === null
+      ? route.fulfill({ status: 503, json: { detail: 'unavailable' } })
+      : route.fulfill({ json: { data } });
   });
+  await page.goto('/#/strategy/platform?desk=funding&section=analysis');
+  const research = page.getByTestId('funding-research');
+  await expect(research.locator('tbody')).toContainText('0.0123%');
+  const chart = research.getByRole('img', { name: '永续收盘价与已结算资费走势' });
+  await chart.scrollIntoViewIfNeeded();
+  await expect(chart.locator('svg')).toBeVisible();
+  await research.getByLabel('单期资费（%）').fill('0.01');
+  await research.getByLabel('进出基差变化（USDT / 单位）').fill('1');
+  await research.getByLabel('双腿开平总费用（bp）').fill('10');
+  await expect(research.getByText('预计净收益').locator('..')).toContainText('21.00');
+  await research.getByRole('button', { name: '基差与拥挤', exact: true }).click();
+  await research.getByLabel('资费基差展示方式').getByRole('button', { name: '明细' }).click();
+  await expect(research.getByText('7.123', { exact: true })).toBeVisible();
+  await expect(research.getByRole('alert')).toContainText('行情暂不可用');
+  await expect(research.getByRole('img', { name: '价格、OI 数量与估算名义 OI' })).toBeVisible();
 });

@@ -83,12 +83,15 @@
         >
       </table>
     </div>
-    <div
-      v-for="chart in shownCharts"
-      :key="chart.mode"
-      class="style-chart-group"
-      :class="{ 'style-chart-group--paired': compact && chart.mode === 'pair' }"
-    >
+    <div v-for="chart in shownCharts" :key="chart.mode" class="style-chart-group">
+      <nav v-if="compact" class="chart-tabs" aria-label="风格图表切换">
+        <button type="button" :aria-pressed="chartMode === 'etf'" @click="chartMode = 'etf'"
+          >单只 ETF 走势</button
+        >
+        <button type="button" :aria-pressed="chartMode === 'pair'" @click="chartMode = 'pair'"
+          >配对相对走势</button
+        >
+      </nav>
       <template v-if="!compact || chart.mode === 'pair'">
         <header class="pair-heading">
           <h3>风格相对强弱</h3>
@@ -180,7 +183,7 @@
   </section>
 </template>
 <script setup lang="ts">
-  import { inject, computed } from 'vue';
+  import { inject, computed, watch } from 'vue';
   import type {
     EquityPoint,
     EquityThemes,
@@ -196,6 +199,7 @@
     benchmark: string;
     compact?: boolean;
     observationDate?: string | null;
+    requestedPair?: string;
     market: 'cn' | 'us';
   }>();
   const order = props.compact
@@ -224,7 +228,10 @@
   }
   const selectedCode = useResearchViewState('style-etf', '');
   const selectedPair = useResearchViewState('style-pair', '');
-  const chartMode = useResearchViewState<'etf' | 'pair'>('style-chart-mode', 'pair');
+  const chartMode = useResearchViewState<'etf' | 'pair'>(
+    props.compact ? 'theme-style-chart-mode' : 'style-chart-mode',
+    props.compact ? 'etf' : 'pair',
+  );
   const num = (v: EquityValue | undefined) =>
     v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
   const fmt = (v: EquityValue | undefined, unit = '%') =>
@@ -305,19 +312,24 @@
   const pairChart = computed(() =>
     chartData('pair', activePair.value?.name || '相对走势', activePair.value?.history || []),
   );
-  const shownCharts = computed(() =>
-    props.compact
-      ? [etfChart.value, pairChart.value]
-      : [chartMode.value === 'pair' ? pairChart.value : etfChart.value],
-  );
+  const shownCharts = computed(() => [
+    chartMode.value === 'pair' ? pairChart.value : etfChart.value,
+  ]);
   function selectEtf(code: string) {
     selectedCode.value = code;
-    if (!props.compact) chartMode.value = 'etf';
+    chartMode.value = 'etf';
   }
   function selectPair(name: string) {
     selectedPair.value = name;
-    if (!props.compact) chartMode.value = 'pair';
+    chartMode.value = 'pair';
   }
+  watch(
+    () => props.requestedPair,
+    (pair) => {
+      if (pair && props.data?.pairs.some((row) => row.name === pair)) selectPair(pair);
+    },
+    { immediate: true },
+  );
 </script>
 <style scoped>
   .daily-style {
@@ -396,11 +408,15 @@
     padding: 8px 10px;
   }
 
+  .daily-style .pair-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 115px), 1fr));
+  }
+
   .style-chart-group {
     display: contents;
   }
 
-  .daily-style > .style-chart-group--paired {
+  .daily-style > .style-chart-group {
     display: grid;
     gap: 10px;
     padding: 12px;
@@ -409,14 +425,36 @@
     background: #fff;
   }
 
-  .style-chart-group--paired > .pair-heading,
-  .style-chart-group--paired > .pair-grid {
+  .daily-style .style-chart-group > .pair-heading,
+  .daily-style .style-chart-group > .pair-grid {
     margin: 0;
   }
 
-  .daily-style .style-chart-group--paired > .style-chart {
+  .daily-style .style-chart-group > .style-chart {
     padding: 0;
     border: 0;
+  }
+
+  .chart-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .chart-tabs button {
+    padding: 6px 10px;
+    border: 1px solid #dce5ee;
+    border-radius: 6px;
+    background: #fff;
+    color: #40536b;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .chart-tabs button[aria-pressed='true'] {
+    border-color: #86aafa;
+    background: #edf4ff;
+    color: #1d4ed8;
   }
 
   @container style-panel (min-width: 1100px) {
@@ -432,7 +470,7 @@
       grid-column: 1;
     }
 
-    .daily-style .style-chart--rank {
+    .daily-style > .style-chart-group {
       grid-column: 2;
     }
   }

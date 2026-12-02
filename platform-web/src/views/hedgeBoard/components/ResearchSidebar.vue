@@ -29,12 +29,16 @@
         }
       "
       :class="{ active: active === item.key }"
-      :title="item.label"
+      :title="item.pending ? item.label + ' · 待开发' : item.label"
       :aria-label="item.label"
+      :aria-description="item.pending ? '待开发' : undefined"
       :aria-current="active === item.key ? 'page' : undefined"
     >
-      <span>{{ collapsed ? item.short || item.label.slice(0, 2) : item.label }}</span
-      ><span aria-hidden="true">›</span>
+      <span>
+        {{ collapsed ? item.short || item.label.slice(0, 2) : item.label }}
+        <small v-if="item.pending && !collapsed" class="pending">待开发</small>
+      </span>
+      <span aria-hidden="true">›</span>
     </RouterLink>
   </nav>
 </template>
@@ -43,7 +47,13 @@
 
   withDefaults(
     defineProps<{
-      items: Array<{ key: string; label: string; short?: string; path?: string }>;
+      items: Array<{
+        key: string;
+        label: string;
+        short?: string;
+        path?: string;
+        pending?: boolean;
+      }>;
       active: string;
       collapsed: boolean;
       label?: string;
@@ -100,6 +110,13 @@
     font-size: 13px;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  .pending {
+    display: block;
+    color: #65758a;
+    font-size: 10px;
+    font-weight: 400;
   }
 
   a:hover {

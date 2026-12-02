@@ -94,6 +94,7 @@ test('merged correlations toggle independently and halving sliders keep a stable
   await expect.poll(() => goldPaths.count()).toBeGreaterThan(0);
   await correlation.screenshot({ path: '../.codex/crypto-correlations-verified.png' });
 
+  await page.goto('/#/hedge-board/macro?view=cycles&section=crypto');
   const halving = page
     .locator('.widget-card')
     .filter({ has: page.getByRole('heading', { name: 'Bitcoin 减半周期表现', exact: true }) });

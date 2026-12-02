@@ -262,6 +262,30 @@ def test_domestic_financing_retains_margin_turnover_share_percent_values(monkeyp
     assert next(item for item in result["margin"] if item.get("seriesId") == "cn_margin_buy_share") == ratio
 
 
+def test_domestic_financing_margin_mode_omits_derivative_histories(monkeypatch):
+    from app import research_cn_financing as module
+
+    def local(path):
+        if path.endswith("cn_margin_financing_balance.json"):
+            return {"observations": [{"date": "2026-11-05", "value": "100"}]}
+        if path.endswith("cn_margin_financing_change.json"):
+            return {"observations": [{"date": "2026-11-05", "value": "1"}]}
+        return {}
+
+    monkeypatch.setattr(module, "local", local)
+    monkeypatch.setattr(
+        module,
+        "read",
+        lambda key: {"data": {"rows": [{"date": "2026-11-05", "close": "4000"}]}}
+        if key.endswith("hs300")
+        else pytest.fail(f"margin mode loaded unexpected local artifact: {key}"),
+    )
+    payload = module.domestic_financing("margin")
+    assert payload["marginIndex"]["rows"] == [{"date": "2026-11-05", "close": "4000"}]
+    assert payload["basis"] == [] and payload["iv"]["rows"] == []
+    assert payload["ivIndices"] == [] and payload["goldIv"] == []
+
+
 def test_option_iv_indices_map_all_underlyings_and_preserve_same_date_gaps(monkeypatch):
     from app import research_cn_financing as module
 

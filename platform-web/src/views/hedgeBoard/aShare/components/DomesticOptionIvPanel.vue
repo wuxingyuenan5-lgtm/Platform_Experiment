@@ -80,7 +80,7 @@
   .derivative-card {
     min-width: 0;
     height: 100%;
-    padding: 18px;
+    padding: 18px 18px 12px;
     border: 1px solid var(--strategy-border);
     border-radius: 14px;
     background: var(--strategy-surface);
@@ -124,6 +124,7 @@
   }
 
   .source {
+    margin: 6px 0 0;
     overflow-wrap: anywhere;
     line-height: 1.7;
   }

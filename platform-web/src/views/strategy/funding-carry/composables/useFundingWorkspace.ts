@@ -15,8 +15,10 @@ import {
   getFundingExecutionContext,
   getFundingInstructionWorkspace,
   getFundingInstructionWorkspaceByIdempotency,
+  getFundingMarketQuotes,
   getFundingPositionGroups,
   type FundingPositionGroup,
+  type FundingSymbolOption,
   submitFundingInstruction,
   type FundingExecutionContext,
   type FundingWorkspaceResponse,
@@ -78,7 +80,6 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
   });
   const closeQuantityInput = ref<string>('');
   const executionPolicy = ref<FundingExecutionPolicy>('market');
-  const perpetualLimitPriceInput = ref('');
   const activeInstruction = ref<Record<string, unknown> | null>(null);
   const activeWorkspace = ref<Record<string, unknown> | null>(null);
   const pendingDraft = ref<FundingPendingDraft | null>(readCurrentDraft());
@@ -86,7 +87,7 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
   const readiness = computed(
     () => (context.value?.controlledLiveReadiness ?? {}) as Record<string, unknown>,
   );
-  const symbolOptions = computed(() => context.value?.symbolOptions ?? []);
+  const symbolOptions = ref<FundingSymbolOption[]>([]);
   const workspaceState = computed(() => normalizeWorkspaceState(activeWorkspace.value));
   const selectedCloseGroup = computed(
     () =>
@@ -115,16 +116,6 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
       return false;
     }
   }
-  const validExecutionPrice = computed(() => {
-    if (executionPolicy.value !== 'fok') return true;
-    if (!positiveQuantity(perpetualLimitPriceInput.value)) return false;
-    try {
-      const tick = new Decimal(context.value?.tickSize.perpetual ?? '0');
-      return tick.gt(0) && new Decimal(perpetualLimitPriceInput.value).mod(tick).eq(0);
-    } catch {
-      return false;
-    }
-  });
   const readyToTrade = computed(
     () =>
       userStore.authentication?.user.role === 'ceo' &&
@@ -137,7 +128,6 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
   const canSubmit = computed(
     () =>
       readyToTrade.value &&
-      validExecutionPrice.value &&
       !!selectedPerpetualSymbol.value &&
       context.value?.openSizing?.valid === true &&
       positiveQuantity(quantityInput.value) &&
@@ -146,7 +136,6 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
   const canClose = computed(
     () =>
       readyToTrade.value &&
-      validExecutionPrice.value &&
       !positionsQuery.isError.value &&
       !!selectedCloseGroup.value &&
       (!selectedCloseGroup.value.spotFeeAdjusted ||
@@ -165,9 +154,42 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
     },
     { flush: 'sync' },
   );
-  const contextInputs = computed(() => ({
+  const marketInputs = computed(() => ({
     perpetualSymbol: selectedPerpetualSymbol.value || undefined,
     spotSymbol: selectedSpotSymbol.value || undefined,
+  }));
+  const workspaceVisible = computed(
+    () =>
+      mounted.value &&
+      pageActive.value &&
+      executionVisible.value &&
+      !!strategySession.value.userId &&
+      visibility.value === 'visible',
+  );
+  const marketQuery = useQuery(
+    {
+      queryKey: computed(() => strategyQueryKey('funding', 'quotes', marketInputs.value)),
+      queryFn: ({ signal }) => getFundingMarketQuotes(marketInputs.value, signal),
+      enabled: workspaceVisible,
+      refetchInterval: 3_000,
+    },
+    strategyQueryClient,
+  );
+  const marketQuotes = computed(() => marketQuery.data.value ?? null);
+  const marketSynced = computed(() => {
+    const market = marketQuotes.value;
+    if (marketQuery.isError.value || market?.dataQualityState !== 'complete') return false;
+    const age = now.value - Date.parse(market.asOf);
+    return age >= -2_000 && age < 10_000;
+  });
+  watch(marketQuery.data, (next) => {
+    if (!next) return;
+    symbolOptions.value = next.symbolOptions;
+    if (!selectedPerpetualSymbol.value) selectSymbol(next.perpetualSymbol, next.spotSymbol);
+  });
+
+  const contextInputs = computed(() => ({
+    ...marketInputs.value,
     notional: notionalInput.value || undefined,
     quantity: quantityOverride.value || undefined,
   }));
@@ -176,16 +198,8 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
     {
       queryKey: computed(() => strategyQueryKey('funding', 'context', debouncedInputs.value)),
       queryFn: ({ signal }) => getFundingExecutionContext(debouncedInputs.value, signal),
-      enabled: computed(
-        () =>
-          mounted.value &&
-          pageActive.value &&
-          executionVisible.value &&
-          !!strategySession.value.userId &&
-          visibility.value === 'visible' &&
-          !submitting.value,
-      ),
-      refetchInterval: 3_000,
+      enabled: computed(() => workspaceVisible.value && !submitting.value),
+      refetchInterval: 6_000,
     },
     strategyQueryClient,
   );
@@ -195,7 +209,7 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
     ([next, fetching, caught]) => {
       if (caught) {
         contextReady.value = false;
-        error.value = caught instanceof Error ? caught.message : '行情暂时不可用';
+        context.value = null;
         return;
       }
       if (
@@ -208,7 +222,6 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
       if (!selectedPerpetualSymbol.value) selectedPerpetualSymbol.value = next.perpetualSymbol;
       if (!selectedSpotSymbol.value) selectedSpotSymbol.value = next.spotSymbol;
       contextReady.value = next.dataQualityState === 'complete';
-      error.value = null;
     },
   );
   watch(
@@ -223,15 +236,7 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
     {
       queryKey: computed(() => strategyQueryKey('funding', 'positions', 'all')),
       queryFn: ({ signal }) => getFundingPositionGroups('all', signal),
-      enabled: computed(
-        () =>
-          mounted.value &&
-          pageActive.value &&
-          executionVisible.value &&
-          visibility.value === 'visible' &&
-          !!strategySession.value.userId &&
-          !submitting.value,
-      ),
+      enabled: computed(() => workspaceVisible.value && !submitting.value),
       refetchInterval: 3_000,
     },
     strategyQueryClient,
@@ -309,6 +314,9 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
   async function refreshContext() {
     await contextQuery.refetch({ cancelRefetch: false });
   }
+  async function refreshMarket() {
+    await marketQuery.refetch({ cancelRefetch: false });
+  }
   async function refreshPositionGroups() {
     await positionsQuery.refetch({ cancelRefetch: false, throwOnError: true });
   }
@@ -324,6 +332,7 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
 
   async function refreshAll() {
     const results = await Promise.allSettled([
+      refreshMarket(),
       refreshContext(),
       refreshPositionGroups(),
       refreshInstruction(),
@@ -353,8 +362,6 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
       expectedPerpetualQuantity:
         action === 'open' ? sizing?.perpetualQuantity ?? undefined : undefined,
       executionPolicy: executionPolicy.value,
-      perpetualLimitPrice:
-        executionPolicy.value === 'fok' ? perpetualLimitPriceInput.value : undefined,
       targetOpenInstructionId: action === 'close' ? selectedCloseInstructionId.value : undefined,
       state: 'submitting',
     };
@@ -367,11 +374,7 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
             ? `永续卖出 ${draft.expectedPerpetualQuantity}，现货买入 ${sizing?.spotQuantity}（扣费后净到账 ${sizing?.expectedSpotNetQuantity}），配平余量 ${sizing?.roundingResidualQuantity}`
             : `永续平仓数量 ${draft.quantity}`
         }。永续${
-          draft.executionPolicy === 'market'
-            ? '市价'
-            : draft.executionPolicy === 'fok'
-            ? `限价 ${draft.perpetualLimitPrice} USDT（FOK，未全部成交则取消）`
-            : '挂单追价（PostOnly）'
+          draft.executionPolicy === 'market' ? '市价' : '挂单追价（PostOnly）'
         }，现货按永续实际成交量市价对冲。${
           action === 'open'
             ? '现货买入手续费从币中扣除；永续手续费及现货卖出手续费计入 USDT 成本。'
@@ -405,7 +408,6 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
         quantity: draft.quantity,
         expectedPerpetualQuantity: draft.expectedPerpetualQuantity,
         executionPolicy: draft.executionPolicy,
-        perpetualLimitPrice: draft.perpetualLimitPrice,
         targetOpenInstructionId: draft.targetOpenInstructionId,
       });
       if (disposed || sessionGeneration !== strategySession.value.generation) return;
@@ -440,7 +442,11 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
   }
 
   function selectSymbol(perpetualSymbol: string, spotSymbol: string) {
-    if (perpetualSymbol !== selectedPerpetualSymbol.value) perpetualLimitPriceInput.value = '';
+    if (
+      perpetualSymbol !== selectedPerpetualSymbol.value ||
+      spotSymbol !== selectedSpotSymbol.value
+    )
+      context.value = null;
     selectedPerpetualSymbol.value = perpetualSymbol;
     selectedSpotSymbol.value = spotSymbol;
   }
@@ -477,6 +483,7 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
     () => {
       contextReady.value = false;
       context.value = null;
+      symbolOptions.value = [];
       quantityOverride.value = null;
       positionGroups.value = [];
       activeInstruction.value = null;
@@ -519,9 +526,14 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
     error: computed(
       () =>
         error.value ||
+        (contextQuery.isError.value ? '执行预览暂不可用，开仓和平仓已暂停' : null) ||
         (positionsQuery.isError.value ? '持仓刷新失败，显示上次结果；暂不可平仓' : null),
     ),
     context,
+    marketQuotes,
+    marketSynced,
+    marketError: marketQuery.isError,
+    contextError: contextQuery.isError,
     positionGroups,
     selectedPerpetualSymbol,
     selectedSpotSymbol,
@@ -531,7 +543,6 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
     quantityInput,
     closeQuantityInput,
     executionPolicy,
-    perpetualLimitPriceInput,
     activeInstruction,
     activeWorkspace,
     pendingDraft,
@@ -541,6 +552,7 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
     canSubmit,
     canClose,
     refreshAll,
+    refreshMarket,
     refreshContext,
     refreshPositionGroups,
     refreshInstruction,

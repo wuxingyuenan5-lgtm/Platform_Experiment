@@ -52,6 +52,22 @@ test('rank bands need two windows and preserve zero variance',()=>{
  assert.ok(result[5].relative>50);
  assert.equal(researchBands(points(6,()=>1),3).at(-1).relative,null);
 });
+test('crowding defaults to 200 observations for ranks and 200 ranks for bands', () => {
+  const rows = points(399, (i) => (i === 398 ? -1 : i));
+  const result = researchBands(rows);
+  assert.equal(result[198].rank, null);
+  assert.equal(result[199].rank, 100);
+  assert.equal(result[397].rankMean, null);
+  assert.equal(result[398].rank, 0.5);
+  assert.equal(result[398].rankMean, (199 * 100 + 0.5) / 200);
+
+  const withGap = [...rows];
+  withGap[198] = { ...withGap[198], value: null };
+  const gapped = researchBands(withGap);
+  assert.equal(gapped[397].rank, null);
+  assert.equal(gapped[398].rank, 0.5);
+  assert.equal(gapped[398].rankMean, null);
+});
 test('fit needs paired observations and rejects constant inputs',()=>{
  const rows=Array.from({length:20},(_,i)=>({x:i,y:3*i-7}));
  const fit=linearFit(rows);assert.equal(fit.slope,3);assert.equal(fit.intercept,-7);assert.equal(fit.r2,1);

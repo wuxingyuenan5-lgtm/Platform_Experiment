@@ -24,6 +24,7 @@ ALLOWED_TOP_LEVEL_DIRECTORIES = {
     "deploy",
     "docs",
     "execution-runtime",
+    "outputs",  # Ignored local demo builds; tracked files are rejected below.
     "platform-api",
     "platform-web",
     "references",
@@ -62,7 +63,7 @@ def check_root_directories(errors: list[str]) -> None:
                 "platform-web, platform-api and execution-runtime"
             )
     tracked = subprocess.run(
-        ["git", "ls-files", "-z", "--", "tmp/"],
+        ["git", "ls-files", "-z", "--", "tmp/", "outputs/"],
         cwd=ROOT,
         capture_output=True,
         check=False,

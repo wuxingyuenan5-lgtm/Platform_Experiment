@@ -1,73 +1,102 @@
 <template>
   <section class="object-workspace" aria-label="主题综合研究">
+    <nav class="object-tabs" aria-label="主题研究视图">
+      <button type="button" :aria-pressed="!showStyle" @click="selectView(false)">主题表现</button>
+      <button type="button" :aria-pressed="showStyle" @click="selectView(true)">风格对照</button>
+    </nav>
+    <section v-if="showStyle" class="object-card style-card" aria-label="风格对照">
+      <EquityStylePanel
+        v-if="data.themes?.styles"
+        :data="data.themes.styles"
+        :benchmark="data.themes.benchmark?.name || ''"
+        :observation-date="data.themes.date"
+        :requested-pair="requestedPair"
+        market="cn"
+        compact
+      />
+      <p v-else class="object-source">暂无可用风格观察数据。</p>
+    </section>
     <KeepAlive>
       <EquityThemePanel
-        v-if="data.themes"
+        v-if="data.themes && !showStyle"
         market="cn"
         view="themes"
         :data="data.themes"
         :industries="data.structure?.industries || []"
         :selected-theme="theme"
+        :selected-segment="selectedSegment"
+        hide-reference-etfs
+        hide-page-heading
         :member-industry="memberIndustry"
         @theme="emit('theme', $event)"
+        @segment="selectSegment"
         @clear-member-industry="emit('clear-member-industry')"
       >
-        <template #theme-insights="{ theme: current }">
+        <template #reference-detail="{ theme: current }">
+          <button
+            v-if="current.name === '红利与防御'"
+            type="button"
+            class="object-button"
+            @click="selectView(true, '红利／大中盘')"
+            >红利／大中盘对照</button
+          >
+          <AShareThemeTopicContext
+            v-if="current.name === '红利与防御'"
+            embedded
+            :themes="data.themes"
+            :refresh-key="refreshKey"
+          />
+          <VisibleChart class="theme-index-valuation" :height="160">
+            <EquityObservatoryPanel market="cn" view="valuation" embedded :refresh-key="refreshKey">
+              <template #valuation="{ charts }">
+                <IndexValuationGroupTable
+                  :key="current.name"
+                  :group="themeValuationGroup(current.name)"
+                  :charts="valuationTableData(charts).chartsById"
+                  :as-of="valuationTableData(charts).asOf"
+                  @select="openValuation"
+                >
+                  <template #empty>暂无已接入的相关指数估值</template>
+                </IndexValuationGroupTable>
+              </template>
+            </EquityObservatoryPanel>
+          </VisibleChart>
+        </template>
+        <template #theme-insights="{ theme: current, segment, membersView }">
           <EquityObservatoryPanel
             market="cn"
             view="crowding"
             crowding-scope="theme"
-            :selected-theme="theme"
+            :selected-theme="current.name"
+            :selected-segment="segment"
             embedded
             :refresh-key="refreshKey"
-          />
-          <section class="object-card theme-industries">
-            <div class="object-heading"
-              ><h3>相关行业 · 估值与参与度</h3
-              ><p>主题成员按申万一级分类关联；指标为对应行业整体，非主题估值。</p></div
-            >
-            <div class="object-table" tabindex="0" role="region" aria-label="主题相关行业">
-              <table
-                ><thead
-                  ><tr
-                    ><th>行业</th><th>主题内成员</th><th>行业PE中位数</th><th>行业PB中位数</th
-                    ><th>行业上涨占比</th></tr
-                  ></thead
-                >
-                <tbody
-                  ><tr v-for="row in related(current)" :key="row.code"
-                    ><th
-                      ><button @click="emit('industry', row.code)">{{ row.name }} →</button></th
-                    ><td>{{ row.themeMemberCount }}只</td><td>{{ fmt(row.medianPe) }}</td
-                    ><td>{{ fmt(row.medianPb) }}</td
-                    ><td>{{ fmt(row.advancingPct) }}%</td></tr
-                  >
-                  <tr v-if="!related(current).length"
-                    ><td colspan="5">当前主题暂无已确认的一级行业关联</td></tr
-                  ></tbody
-                >
-              </table>
-            </div>
-            <p class="object-source"
-              >行业指标 {{ data.structure?.date || '—' }} · 主题成员
-              {{ data.themes?.date || '—' }}；点击行业查看对应景气、量能和关联主题。</p
-            >
-          </section>
+          >
+            <template #theme-members>
+              <component v-if="membersView" :is="membersView" />
+            </template>
+          </EquityObservatoryPanel>
         </template>
       </EquityThemePanel>
     </KeepAlive>
   </section>
 </template>
 <script setup lang="ts">
-  import { defineAsyncComponent } from 'vue';
-  import type { EquityObservatory, EquityTheme, EquityValue } from '@/api/equityObservatory';
-  import { themeIndustries } from './industryResearch';
+  import { computed, defineAsyncComponent } from 'vue';
+  import { useRoute, useRouter } from 'vue-router';
+  import type { EquityObservatory } from '@/api/equityObservatory';
   import EquityThemePanel from '../../components/EquityThemePanel.vue';
+  import EquityStylePanel from '../../components/EquityStylePanel.vue';
+  import AShareThemeTopicContext from './AShareThemeTopicContext.vue';
+  import IndexValuationGroupTable from '../../components/IndexValuationGroupTable.vue';
+  import VisibleChart from '../../components/VisibleChart';
+  import { themeValuationGroup } from '../../components/indexValuationSnapshot';
+  import { valuationTableData } from '../../components/indexValuationStats';
 
   const EquityObservatoryPanel = defineAsyncComponent(
     () => import('../../components/EquityObservatoryPanel.vue'),
   );
-  const props = defineProps<{
+  defineProps<{
     data: EquityObservatory;
     theme: string;
     memberIndustry?: { code: string; name: string };
@@ -75,21 +104,40 @@
   }>();
   const emit = defineEmits<{
     theme: [name: string];
-    industry: [code: string];
+    valuation: [index: string, metric?: string];
     'clear-member-industry': [];
   }>();
-  const related = (theme: EquityTheme) =>
-    themeIndustries(theme, props.data.structure?.industries || []);
-  const fmt = (v: EquityValue | undefined) =>
-    v == null || v === '' || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(2);
+  const route = useRoute();
+  const router = useRouter();
+  const showStyle = computed(() => route.query.themePanel === 'style');
+  const requestedPair = computed(() =>
+    typeof route.query.stylePair === 'string' ? route.query.stylePair : undefined,
+  );
+  function selectView(style: boolean, pair?: string) {
+    void router.push({
+      query: { ...route.query, themePanel: style ? 'style' : undefined, stylePair: pair },
+    });
+    if (pair)
+      document.querySelector<HTMLElement>('.board-workspace__viewport')?.scrollTo({ top: 0 });
+  }
+  const selectedSegment = computed(() =>
+    typeof route.query.segment === 'string' ? route.query.segment : '',
+  );
+  function selectSegment(segment: string) {
+    void router.replace({ query: { ...route.query, segment: segment || undefined } });
+  }
+  function openValuation(index: string, metric?: string) {
+    emit('valuation', index, metric);
+  }
 </script>
 <style scoped src="./objectResearch.css"></style>
 <style scoped>
-  .theme-industries {
-    margin-bottom: 18px;
+  .theme-index-valuation {
+    min-width: 0;
   }
 
-  .theme-industries h3 {
-    font-size: 15px;
+  .style-card {
+    container: style-panel / inline-size;
+    padding: 14px;
   }
 </style>

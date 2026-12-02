@@ -405,7 +405,9 @@ execution_policy = default | fok | post_only_chase
 
 ### Funding 执行方式与恢复
 
-`PATCH /api/v1/trading/funding/exit-plans/{open_instruction_id}` 保存该组一次性价差退出设置：`expectedRevision`、`enabled`、可空十进制 `takeProfitSpread` / `stopLossSpread`。首次 revision 为 0；并发版本或已触发冲突返回 409，阈值无效返回 422。需要 CEO 交易权限及浏览器 CSRF。`GET /funding/positions` 的 `exitPlan` 返回版本、阈值、触发证据、原平仓指令及暂停原因；无设置为 null。成交规则归资金费率产品合同及执行风险合同。此配置接口不派单、不打开 Live Write；后台触发仍受原交易准入约束。
+`GET /api/v1/trading/funding/quotes` 返回选定现货和永续的盘口、已配对标的目录、资费和基差。它读取公开盘口，`asOf` 表示两腿较早的观测时间。`GET /api/v1/trading/funding/execution-context` 统一读取账户余额、两腿规格及权限和配平预览，并使用自身读取到的盘口。交易提交仍应经过原有服务端校验。
+
+`PATCH /api/v1/trading/funding/exit-plans/{open_instruction_id}` 保存该组一次性基差退出设置：`expectedRevision`、`enabled`、可空十进制 `takeProfitSpread` / `stopLossSpread`。首次 revision 为 0；并发版本或已触发冲突返回 409，阈值无效返回 422。需要 CEO 交易权限及浏览器 CSRF。`GET /funding/positions` 的 `exitPlan` 返回版本、阈值、触发证据、原平仓指令及暂停原因；无设置为 null。成交规则归资金费率产品合同及执行风险合同。此配置接口不派单、不打开 Live Write；后台触发仍受原交易准入约束。
 
 
 执行上下文和开、平仓 POST 的 `quantity` 均为永续目标数量。`openSizing` 返回永续数量、反推现货毛量、买入基础币费率、预计净到账、取整余量及有效性；按手续费和原生现货步长选择最接近目标的合法现货数量，实际微小余差如实保留。名义金额只用于建议数量，不替代提交的永续目标。页面提交冻结的 `expectedPerpetualQuantity` 时须与目标一致。两腿数量和费率冻结在计划中，幂等重放读取原计划，不重算历史计划。现货累计释放按冻结两腿数量比例向下量化，最终全成交可释放完整现货上限。
@@ -522,4 +524,4 @@ The management capital tab requests this summary mode. Non-Cross PnL and order t
 
 ## Pretrade strategy research
 
-The generated strategy OpenAPI includes `/api/v1/research/strategies/` catalog, collection status, single-venue funding board, pair latest/series/distribution, cashflow scenario, persistent experiments/events/replay/cancel and private parameter drafts. Responses preserve source, clock basis, received/published watermarks, coverage, quality warnings and method/data/parameter versions. Detailed scope, numeric and temporal semantics belong to [Research Data](RESEARCH_DATA.md#strategy-pretrade-research-v1); permissions belong to [Authorization](AUTHORIZATION.md#strategy-research-request-permissions). Runtime's separate `market-events.v1` read-only batch transport cannot submit orders or mutate the Platform database.
+The generated strategy OpenAPI includes `/api/v1/research/strategies/` catalog, collection status, single-venue funding board and indexed `funding/analysis` views (board, trend, basis, borrow, oi), pair latest/series/distribution, cashflow scenario, persistent experiments/events/replay/cancel and private parameter drafts. Responses preserve source, clock basis, received/published watermarks, coverage, quality warnings and method/data/parameter versions. Detailed scope, numeric and temporal semantics belong to [Research Data](RESEARCH_DATA.md#strategy-pretrade-research-v1); permissions belong to [Authorization](AUTHORIZATION.md#strategy-research-request-permissions). Runtime's separate `market-events.v1` read-only batch transport cannot submit orders or mutate the Platform database.

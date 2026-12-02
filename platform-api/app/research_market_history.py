@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote
 from uuid import uuid4
@@ -17,6 +18,55 @@ from app.research_a_share_repository import finish_refresh, start_refresh, write
 from app.research_provider_market_detail import MARKET_SYMBOLS, MarketDetailProvider
 
 DATASET = "market_price"
+
+
+def extend_us_price_history(snapshot) -> None:
+    """Join the local daily archive to the latest close snapshot by vendor and symbol."""
+    from app.database_connection import read_only_connection
+
+    series = {
+        f"Yahoo Finance:{row.symbol}": row
+        for row in snapshot.rows
+        if row.source == "Yahoo Finance" and row.unit != "ratio" and row.history
+    }
+    if not series:
+        return
+    latest = max(point["date"] for row in series.values() for point in row.history)
+    # Keep a small warm-up before the five-year window for participation metrics.
+    cutoff = (date.fromisoformat(latest) - timedelta(days=5 * 366 + 35)).isoformat()
+    bindings = ",".join("?" for _ in series)
+    with read_only_connection() as db:
+        archived = db.execute(
+            f"""
+            SELECT entity_code, observed_at, json_extract(payload_json, '$.close')
+            FROM research_a_share_history
+            WHERE dataset = ? AND entity_code IN ({bindings}) AND observed_at >= ?
+            ORDER BY entity_code, observed_at
+            """,
+            (DATASET, *series, cutoff),
+        ).fetchall()
+    histories = {key: {} for key in series}
+    for key, day, value in archived:
+        if value is not None:
+            histories[key][day] = str(value)
+    for key, row in series.items():
+        current = {point["date"]: point["value"] for point in row.history}
+        history = histories[key]
+        # A split-adjustment mismatch in shared dates makes a splice unreliable.
+        shared = current.keys() & history.keys()
+        if any(
+            abs(Decimal(current[day]) - Decimal(history[day]))
+            > abs(Decimal(current[day])) * Decimal("0.02")
+            for day in shared
+        ):
+            continue
+        history.update(current)
+        last = max(current)
+        row.history = [
+            {"date": day, "value": value}
+            for day, value in sorted(history.items())
+            if cutoff <= day <= last
+        ]
 
 
 def archive_snapshot(market: str, snapshot, run_id: str) -> None:

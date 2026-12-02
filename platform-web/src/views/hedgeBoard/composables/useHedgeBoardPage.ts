@@ -1,4 +1,4 @@
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import {
@@ -8,23 +8,17 @@ import {
   type WidgetConfig,
 } from '../nativeData/dashboardClean';
 import { marketTerminalConfigs, type TerminalMarketId } from '../nativeData/marketTerminal';
-import {
-  loadTradingToolBoardCatalog,
-  type TradingToolBoardCatalogKey,
-  type TradingToolCatalogSection,
-} from '../tradingTools/data/catalog';
 
-type HedgeCategory = 'macro' | 'gold' | 'crypto' | 'us' | 'global' | 'aShare';
+type HedgeCategory = 'macro' | 'gold' | 'crypto' | 'us' | 'aShare';
 type HedgeBoardNavKey = HedgeCategory | 'tradingTools';
 
 const moduleRoutes: Record<HedgeBoardNavKey, string> = {
   macro: '/hedge-board/macro',
   us: '/hedge-board/us',
   aShare: '/hedge-board/a-share',
-  global: '/hedge-board/global',
   gold: '/hedge-board/gold',
   crypto: '/hedge-board/crypto',
-  tradingTools: '/hedge-board/trading-tools/macro',
+  tradingTools: '/hedge-board/trading-tools',
 };
 
 export const hedgeBoardNav: ReadonlyArray<{
@@ -37,8 +31,7 @@ export const hedgeBoardNav: ReadonlyArray<{
   { id: 'crypto', label: '加密', path: moduleRoutes.crypto },
   { id: 'us', label: '美股', path: moduleRoutes.us },
   { id: 'aShare', label: 'A股', path: moduleRoutes.aShare },
-  { id: 'global', label: '全球', path: moduleRoutes.global },
-  { id: 'tradingTools', label: '交易工具', path: moduleRoutes.tradingTools },
+  { id: 'tradingTools', label: '工具库', path: moduleRoutes.tradingTools },
 ];
 
 const sectionLabelOverrides: Record<string, { title?: string }> = {
@@ -47,7 +40,7 @@ const sectionLabelOverrides: Record<string, { title?: string }> = {
   'macro-fx': { title: '汇率与海外利差' },
   'macro-liquidity': { title: '流动性' },
   'macro-inflation': { title: '通胀' },
-  'macro-growth': { title: '经济' },
+  'macro-growth': { title: '经济与通胀' },
   'macro-risk-appetite': { title: '风险偏好' },
   'gold-flows': { title: '资金面' },
   'gold-rates': { title: '金价驱动分析' },
@@ -66,7 +59,7 @@ const macroSectionOrder = [
 
 const researchSectionOrder: Partial<Record<HedgeCategory, readonly string[]>> = {
   macro: macroSectionOrder,
-  gold: ['gold-market', 'gold-flows', 'gold-rates'],
+  gold: ['gold-market', 'gold-flows', 'gold-derivatives', 'gold-rates'],
   crypto: [
     'crypto-market',
     'crypto-etf',
@@ -94,7 +87,6 @@ const widgetSourceLinks: Partial<Record<string, string>> = {
   'macro-inflation-expectations': 'https://www.newyorkfed.org/microeconomics/sce#/inflexp-1',
   'macro-gdp-now': 'https://www.atlantafed.org/cqer/research/gdpnow',
   'macro-lending-standards': 'https://en.macromicro.me/charts/1241/us-bank-net-percent-tight-loan',
-  'macro-growth-labor': 'https://fred.stlouisfed.org/series/IC4WSA',
   'macro-growth-activity': 'https://fred.stlouisfed.org/series/CFNAI',
   'macro-actual-inflation': 'https://fred.stlouisfed.org/series/CPIAUCSL',
   'macro-upstream-inflation': 'https://fred.stlouisfed.org/series/PPIFIS',
@@ -147,7 +139,6 @@ const marketDetailWidgetKeys = new Set([
 function resolveCategory(routeName: string, routePath: string): HedgeCategory {
   if (routeName === 'HedgeUsBoard' || routePath.endsWith('/us')) return 'us';
   if (routeName === 'HedgeAShareBoard' || routePath.endsWith('/a-share')) return 'aShare';
-  if (routeName === 'HedgeGlobalBoard' || routePath.endsWith('/global')) return 'global';
   if (routeName === 'HedgeGoldBoard' || routePath.endsWith('/gold')) return 'gold';
   if (routeName === 'HedgeCryptoBoard' || routePath.endsWith('/crypto')) return 'crypto';
   return 'macro';
@@ -182,23 +173,13 @@ export function useHedgeBoardPage() {
   const activeCategory = computed<HedgeCategory>(() =>
     resolveCategory(String(route.name ?? ''), route.path),
   );
-  const isTerminalCategory = computed(() =>
-    ['us', 'global', 'aShare'].includes(activeCategory.value),
-  );
-  const activeTerminalConfig = computed(() =>
-    isTerminalCategory.value
-      ? marketTerminalConfigs[activeCategory.value as TerminalMarketId]
-      : null,
-  );
-  const terminalTabs = computed(() => {
-    if (activeCategory.value === 'aShare') {
-      return [{ id: 'aShare' as TerminalMarketId, label: 'A股', path: moduleRoutes.aShare }];
-    }
-    return [
-      { id: 'us' as TerminalMarketId, label: '美股', path: moduleRoutes.us },
-      { id: 'global' as TerminalMarketId, label: '全球', path: moduleRoutes.global },
-    ];
+  const activeTerminalConfig = computed(() => {
+    if (activeCategory.value === 'us') return marketTerminalConfigs.us;
+    if (activeCategory.value === 'macro' && route.query.view === 'global')
+      return marketTerminalConfigs.global;
+    return null;
   });
+  const terminalTabs = [{ id: 'us' as TerminalMarketId, label: '美股', path: moduleRoutes.us }];
   const activeBoardNav = computed(
     () => hedgeBoardNav.find((item) => item.id === activeCategory.value) ?? hedgeBoardNav[0],
   );
@@ -206,23 +187,6 @@ export function useHedgeBoardPage() {
     () =>
       researchModules.find((module) => module.id === activeCategory.value) ?? researchModules[0],
   );
-  const activeTradingToolCatalog = ref<TradingToolCatalogSection | null>(null);
-  let tradingToolCatalogRequestId = 0;
-
-  watch(
-    activeCategory,
-    async (category) => {
-      if (!['macro', 'gold', 'crypto'].includes(category)) {
-        activeTradingToolCatalog.value = null;
-        return;
-      }
-      const requestId = ++tradingToolCatalogRequestId;
-      const catalog = await loadTradingToolBoardCatalog(category as TradingToolBoardCatalogKey);
-      if (requestId === tradingToolCatalogRequestId) activeTradingToolCatalog.value = catalog;
-    },
-    { immediate: true },
-  );
-
   const useUnifiedResearchUi = computed(() => true);
   const visibleSections = computed<ChartSection[]>(() => {
     const sections = activeModule.value.sections;
@@ -291,12 +255,10 @@ export function useHedgeBoardPage() {
     activeCategory,
     activeModule,
     activeTerminalConfig,
-    activeTradingToolCatalog,
     getSectionTitle,
     getWidgetSourceLink,
     getWidgetTitle,
     hedgeBoardTabs,
-    isTerminalCategory,
     jumpToSection,
     pageTitle,
     selectBoardCategory,

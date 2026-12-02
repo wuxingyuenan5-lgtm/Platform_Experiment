@@ -52,10 +52,15 @@ export interface ObservationSnapshot {
     }
   >;
 }
-let cached: { scope: string; expires: number; request: Promise<ObservationSnapshot> } | undefined;
-export function getEtfObservation() {
+type ObservationMode = 'full' | 'flow';
+const cached = new Map<
+  ObservationMode,
+  { scope: string; expires: number; request: Promise<ObservationSnapshot> }
+>();
+export function getEtfObservation(mode: 'full' | 'flow' = 'full') {
   const scope = getUserSystemCsrfToken();
-  if (cached?.scope === scope && Date.now() < cached.expires) return cached.request;
+  const existing = cached.get(mode);
+  if (existing?.scope === scope && Date.now() < existing.expires) return existing.request;
   const entry = {
     scope,
     expires: Infinity,
@@ -63,17 +68,20 @@ export function getEtfObservation() {
   };
   entry.request = researchRequest<ObservationSnapshot>({
     method: 'GET',
-    url: '/research/a-share/etf-observation',
+    url:
+      mode === 'flow'
+        ? '/research/a-share/etf-observation?mode=flow'
+        : '/research/a-share/etf-observation',
   }).then(
     (data) => {
       entry.expires = Date.now() + 1000;
       return data;
     },
     (error) => {
-      if (cached === entry) cached = undefined;
+      if (cached.get(mode) === entry) cached.delete(mode);
       throw error;
     },
   );
-  cached = entry;
+  cached.set(mode, entry);
   return entry.request;
 }

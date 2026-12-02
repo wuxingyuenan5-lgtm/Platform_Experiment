@@ -3,7 +3,7 @@
     <p v-if="error" role="alert"
       >{{ error }} <button type="button" @click="load(true)">重试</button></p
     >
-    <p v-if="loading" role="status">正在读取本地历史…</p>
+    <p v-if="loading && !data" role="status">正在读取本地历史…</p>
     <template v-if="data">
       <template v-if="mode === 'margin'">
         <FinancingChart
@@ -13,11 +13,7 @@
           :lines="marginLines"
           :initial-range="365"
           allow-table
-          :note="
-            marginPeriod === 'day'
-              ? undefined
-              : '取每期最近一个有融资余额的交易日。融资余额变动为相邻两期余额之差，成交额占比和沪深300取同日值。'
-          "
+          :note="marginNote"
         >
           <template #range-controls>
             <label class="margin-level">
@@ -32,7 +28,7 @@
         </FinancingChart>
         <p v-if="!hideMarginSource" class="source"
           >来源：<a href="https://data.eastmoney.com/rzrq/" target="_blank" rel="noreferrer"
-            >沪深两融汇总 ↗</a
+            >市场两融汇总 ↗</a
           >
           · {{ marginRows.at(-1)?.date || '—' }}
           <template v-if="data.marginIndex?.sourceUrl">
@@ -109,7 +105,6 @@
       </template>
     </template>
     <section v-if="mode === 'derivatives'" class="futures-section" aria-label="股指期货席位持仓">
-      <h3>股指期货席位持仓</h3>
       <VisibleChart :height="680"
         ><NationalEtfPanel view="futures" :refresh-key="refreshKey"
       /></VisibleChart>
@@ -136,7 +131,7 @@
       { mode: 'margin' },
     ),
     emit = defineEmits<{ (event: 'ready'): void }>();
-  const { data, error, loading, load } = useDomesticFinancing();
+  const { data, error, loading, load } = useDomesticFinancing(props.mode);
   const family = ref('IF'),
     contract = ref('near'),
     basisMetric = ref('basis');
@@ -171,6 +166,23 @@
   const marginPeriod = ref<keyof typeof marginPeriods>('day');
   const financingBalance = 'cn_margin_financing_balance';
   const financingChange = 'cn_margin_financing_change';
+  const marginNote = computed(() => {
+    const balance = data.value?.margin.find((item) => item.seriesId === financingBalance);
+    const notes: string[] = [];
+    if (balance?.isStale && balance.observationDate) {
+      const reason =
+        balance.qualityFlags?.includes('upstream_missing_latest_session') &&
+        !balance.qualityFlags?.includes('upstream_refresh_failed')
+          ? '最新交易日的汇总待更新'
+          : '两融数据待更新';
+      notes.push(`${reason}，当前数据截至 ${balance.observationDate}。`);
+    }
+    if (marginPeriod.value !== 'day')
+      notes.push(
+        '取每期最近一个有融资余额的交易日。融资余额变动为相邻两期余额之差，成交额占比和沪深300取同日值。',
+      );
+    return notes.join(' ') || undefined;
+  });
   const dailyMarginRows = computed<FinanceRow[]>(() => {
     const rows = new Map<string, FinanceRow>();
     for (const s of data.value?.margin || [])
@@ -229,7 +241,7 @@
     {
       key: financingChange,
       name: `融资余额${marginPeriods[marginPeriod.value]}变化`,
-      color: '#35a47b',
+      color: '#4c7bf3',
       unit: '亿元',
       right: true,
       bar: true,
@@ -382,7 +394,7 @@
 
   .derivative-card {
     height: 100%;
-    padding: 18px;
+    padding: 18px 18px 12px;
     border: 1px solid var(--strategy-border);
     border-radius: 14px;
     background: var(--strategy-surface);
@@ -406,6 +418,10 @@
     font-size: 12px;
     line-height: 1.7;
     overflow-wrap: anywhere;
+  }
+
+  .derivative-card > .source {
+    margin: 6px 0 0;
   }
 
   .basis-summary {
@@ -446,11 +462,7 @@
   }
 
   .futures-section {
-    margin-top: 24px;
-  }
-
-  .futures-section h3 {
-    margin-bottom: 14px;
+    margin-top: 14px;
   }
 
   @media (max-width: 1250px) {
@@ -465,7 +477,7 @@
     }
 
     .derivative-card {
-      padding: 14px;
+      padding: 14px 14px 12px;
     }
   }
 
