@@ -169,9 +169,16 @@ export function useCrossSpreadRecords(activeTab: Ref<string> = ref('positions'))
           { key: 'accountId', label: '账户' },
           { key: 'legStatus', label: '双腿状态' },
           { key: 'failureReason', label: '失败/未知原因' },
+          // The row's action link into the execution-record detail page.
+          { key: 'detail', label: '操作详情' },
           { key: 'executionTime', label: '时间' },
         ],
         rows: batches.value.map((batch) => ({
+          // The detail endpoint resolves a batch id to exactly one record, so the
+          // row links by batch rather than by its displayed label.
+          ...(batch.batchId
+            ? { _key: String(batch.batchId), _recordId: String(batch.batchId) }
+            : {}),
           batchId: String(batch.batchId ?? '--'),
           direction: directionLabel(batch.direction),
           status: statusLabel(batchDisplayStatus(batch)),

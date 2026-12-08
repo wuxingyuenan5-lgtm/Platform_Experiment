@@ -11,6 +11,7 @@ from app.journal import initialize_journal
 from app.models import SubmitOrderCommand
 from app.mt5_live_adapter import Mt5LiveAdapter
 from app.mt5_position_closing_adapter import Mt5PositionClosingAdapter
+from app.mt5_symbol_resolver import clear_mt5_symbol_cache
 from app.strict_live_acceptance_adapters import StrictMt5AcceptanceAdapter
 
 
@@ -537,3 +538,66 @@ def test_mt5_live_adapter_normalizes_ust_currency_to_usdt(tmp_path, monkeypatch)
     balance = adapter.list_balances("account-mt5")[0]
 
     assert balance.currency == "USDT"
+
+
+class BrokerAliasMt5(FakeMt5):
+    """Terminal only exposes ``XAUUSD+`` while configuration names ``XAUUSD.s``."""
+
+    def symbol_info(self, symbol):
+        if str(symbol).upper() != "XAUUSD+":
+            return None
+        return SimpleNamespace(
+            point=0.01,
+            volume_min=0.01,
+            volume_step=0.01,
+            volume_max=100.0,
+            trade_contract_size=100.0,
+            trade_mode=4,
+            filling_mode=1,
+            visible=True,
+            select=True,
+            currency_base="XAU",
+            currency_profit="USD",
+        )
+
+    def symbol_info_tick(self, symbol):
+        if str(symbol).upper() != "XAUUSD+":
+            return None
+        return SimpleNamespace(bid=3769.6, ask=3769.73)
+
+    def symbols_get(self):
+        return [SimpleNamespace(name="XAUUSD+")]
+
+    def symbol_select(self, symbol, enable=True):
+        return str(symbol).upper() == "XAUUSD+"
+
+
+def test_mt5_specification_resolves_broker_alias_before_reading(
+    tmp_path, monkeypatch
+) -> None:
+    """A configured alias that the terminal renamed must still read a specification.
+
+    The quote read already resolves ``XAUUSD.s`` to the terminal's ``XAUUSD+``.
+    The specification read used the raw name, ``symbol_info`` returned None and
+    every pre-flight, sizing and trading-rules read failed with a 503.
+    """
+
+    configure_mt5_secret(monkeypatch)
+    get_settings().journal_path = str(tmp_path / "mt5-spec-alias.db")
+    initialize_journal()
+    clear_mt5_symbol_cache()
+    settings = runtime_settings(write_enabled=False).model_copy(
+        update={"mt5_instrument_map": "XAUUSD.s=instrument-xauusd"}
+    )
+    adapter = StrictMt5AcceptanceAdapter(settings, BrokerAliasMt5())
+
+    specification = adapter.get_instrument_specification(
+        account_id="account-mt5",
+        symbol="XAUUSD.s",
+    )
+
+    assert specification.min_quantity == Decimal("0.01")
+    assert specification.quantity_step == Decimal("0.01")
+    assert specification.contract_size == Decimal("100.0")
+    assert specification.access_checks["resolvedSymbol"] == "XAUUSD+"
+    assert specification.access_checks["symbolMatchedBy"] == "plus"

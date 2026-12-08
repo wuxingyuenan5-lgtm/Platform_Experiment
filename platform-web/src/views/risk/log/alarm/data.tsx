@@ -1,9 +1,7 @@
 import { BasicColumn } from '@/components/Table';
 import { TextTranslate } from '@/components/OptionTranslate';
 import { riskLevelOptions, yesNoOptions } from '@/utils/options/basicOptions';
-import { formatToDateTime, formatToDate, dateUtil } from '@/utils/dateUtil';
-import SliderInput from '@/components/Input/SliderInput.vue';
-import { FormSchema } from '@/components/Form';
+import {formatToDateTime} from '@/utils/dateUtil';
 
 export function getProductColumns(): BasicColumn[] {
   return [

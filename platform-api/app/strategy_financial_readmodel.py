@@ -220,7 +220,7 @@ def get_cross_spread_position_overview(
         ]
         orders = db.execute(
             "SELECT o.*,l.batch_id,l.role,l.quantity AS leg_quantity,"
-            "tc.strategy_instance_id FROM execution_batch_legs l "
+            "tc.strategy_instance_id,tc.status AS command_status FROM execution_batch_legs l "
             "JOIN orders o ON o.id=l.order_id JOIN trade_commands tc ON tc.id=o.command_id "
             f"WHERE l.batch_id IN ({placeholders})",
             batch_ids,
@@ -430,6 +430,15 @@ def _cross_abnormal_orders(plans, incomplete, batches, legs, orders, fills):
         bq, mq = filled(bybit), filled(mt5)
         if bq == ZERO and mq == ZERO:
             continue
+        mt5_order = orders.get(mt5["order_id"]) if mt5 else None
+        mt5_rejected_locally = (
+            mt5 is not None
+            and mt5["status"] == "rejected"
+            and mt5_order is not None
+            and mt5_order["status"] == "rejected"
+            and mt5_order["command_status"] == "rejected"
+            and mt5_order["external_order_id"] is None
+        )
         result.append(
             CrossSpreadAbnormalOrderResponse(
                 batchId=batch["id"],
@@ -443,8 +452,8 @@ def _cross_abnormal_orders(plans, incomplete, batches, legs, orders, fills):
                     and bq > ZERO
                     and mq == ZERO
                     and mt5
-                    and mt5["order_id"] is None
                     and mt5["status"] in {"failed", "rejected", "blocked", "canceled", "pending"}
+                    and (mt5["order_id"] is None or mt5_rejected_locally)
                     and bybit
                     and bybit["status"] == "filled"
                     else "reconcile"

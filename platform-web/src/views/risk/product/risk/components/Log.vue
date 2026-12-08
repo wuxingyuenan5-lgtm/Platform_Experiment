@@ -34,6 +34,7 @@
   import { getLogColumns } from '../data';
   import { Select, RangePicker, Button, Input } from 'ant-design-vue';
   import { nextTick, reactive, watch } from 'vue';
+  import type { Dayjs } from 'dayjs';
   import { getExecutionTasks } from '@/api/risk/execution';
   import { closeLogStatusOptions } from '@/utils/options/basicOptions';
 
@@ -47,7 +48,11 @@
       default: () => ({}),
     },
   });
-  const searchInfo = reactive({
+  const searchInfo = reactive<{
+    symbol?: string;
+    status?: string;
+    timeRange?: [Dayjs, Dayjs];
+  }>({
     symbol: undefined,
     status: undefined,
     timeRange: undefined,
@@ -64,7 +69,7 @@
         productId: props.product?.id,
         accountId: props.account?.accountId,
       };
-      if (searchInfo?.timeRange?.length > 0) {
+      if (searchInfo.timeRange && searchInfo.timeRange.length > 0) {
         _params.startTime = searchInfo?.timeRange?.[0]?.format('YYYY-MM-DD') + ' ' + '00:00:00';
         _params.endTime = searchInfo?.timeRange?.[1]?.format('YYYY-MM-DD') + ' ' + '23:59:59';
       }

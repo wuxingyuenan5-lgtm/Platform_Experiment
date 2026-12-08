@@ -2,14 +2,9 @@
 import { useI18n } from '@/hooks/web/useI18n';
 import { BasicColumn } from '@/components/Table';
 import { FormSchema } from '@/components/Form';
-import {
-  execTypeOptions,
-  categoryTypeOptions,
-  logStatusOptions,
-} from '@/utils/options/basicOptions';
+import {logStatusOptions} from '@/utils/options/basicOptions';
 // import { getMonitorSymbol, getCheckCode } from '@/api/monitor';
 import { formatToDateTime } from '@/utils/dateUtil';
-import { formateNumStr, formatNumberWithCommas } from '@/utils/formate';
 import { TextTranslate } from '@/components/OptionTranslate';
 import { getAccountList } from '@/api/sys/accountDirectory';
 

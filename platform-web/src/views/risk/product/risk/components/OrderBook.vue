@@ -14,7 +14,7 @@
 </template>
 <script lang="ts" setup>
   import { ref, reactive, watch } from 'vue';
-  import { BasicTabs } from '@/components/Tabs/index';
+  
   import Order from './Order.vue';
   import { useWebSocket } from '@vueuse/core';
   import { useProjectConfigStore } from '@/store/modules/projectConfig';

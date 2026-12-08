@@ -113,6 +113,7 @@ export async function getCrossSpreadInstruction(idempotencyKey: string) {
   return {
     instructionId: instruction.instructionId,
     status: instruction.status,
+    failureReason: typeof instruction.failureReason === 'string' ? instruction.failureReason : null,
     executionBatchId:
       typeof instruction.executionBatchId === 'string' ? instruction.executionBatchId : null,
   };

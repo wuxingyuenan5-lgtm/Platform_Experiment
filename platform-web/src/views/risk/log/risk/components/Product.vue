@@ -60,6 +60,7 @@
   import { BasicTable, useTable } from '@/components/Table';
   import { getProductColumns } from '../data';
   import { Select, RangePicker, Button } from 'ant-design-vue';
+  import type { Dayjs } from 'dayjs';
   import { reactive, computed, ref } from 'vue';
   import { getRiskRecords, postRiskRecordsExport } from '@/api/risk/risk';
   import { useUserStore } from '@/store/modules/user';
@@ -74,7 +75,14 @@
   console.log('productOption-----', productOption);
   const loadingExport = ref(false);
 
-  const searchInfo = reactive({
+  const searchInfo = reactive<{
+    productId?: string;
+    accountId?: string;
+    riskType?: string;
+    riskLevel?: string;
+    isProcessed?: string;
+    timeRange?: [Dayjs, Dayjs];
+  }>({
     productId: undefined,
     accountId: undefined,
     riskType: undefined,
@@ -82,7 +90,7 @@
     isProcessed: undefined,
     timeRange: undefined,
   });
-  const [registerTable, { reload, getForm }] = useTable({
+  const [registerTable, { reload }] = useTable({
     useSearchForm: false,
     immediate: true,
     api: getRiskRecords,
@@ -92,7 +100,7 @@
         ...searchInfo,
       };
 
-      if (searchInfo?.timeRange?.length > 0) {
+      if (searchInfo.timeRange && searchInfo.timeRange.length > 0) {
         _params.startTime = searchInfo?.timeRange?.[0]?.format('YYYY-MM-DD') + ' ' + '00:00:00';
         _params.endTime = searchInfo?.timeRange?.[1]?.format('YYYY-MM-DD') + ' ' + '23:59:59';
       }
@@ -106,7 +114,7 @@
     const _params: typeof searchInfo & { startTime?: string; endTime?: string } = {
       ...searchInfo,
     };
-    if (_params.timeRange?.length) {
+    if (_params.timeRange && _params.timeRange.length) {
       _params.startTime = _params.timeRange[0].format('YYYY-MM-DD') + ' ' + '00:00:00';
       _params.endTime = _params.timeRange[1].format('YYYY-MM-DD') + ' ' + '23:59:59';
     }

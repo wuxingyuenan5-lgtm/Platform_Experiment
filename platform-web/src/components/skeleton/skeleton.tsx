@@ -1,5 +1,5 @@
-import { defineComponent, computed, unref } from 'vue';
-import { Skeleton, Empty, Tag } from 'ant-design-vue';
+import {defineComponent, computed} from 'vue';
+import {Skeleton, Empty} from 'ant-design-vue';
 import { baseSkeletonProps } from './props';
 import type { BaseSkeletonProps } from './types/type';
 

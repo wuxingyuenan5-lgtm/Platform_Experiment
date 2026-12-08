@@ -53,6 +53,7 @@
   import { SimpleContainer } from '@/components/Container';
   import { getColumns } from './data';
   import { Select, RangePicker, Button, Input } from 'ant-design-vue';
+  import type { Dayjs } from 'dayjs';
   import { reactive, ref, computed } from 'vue';
   import { getExecutionTasks } from '@/api/risk/execution';
   import DetailModal from './components/detail.vue';
@@ -66,7 +67,12 @@
   const curCreate = ref<any>();
   const detailModal = ref();
 
-  const searchInfo = reactive({
+  const searchInfo = reactive<{
+    productId?: string;
+    symbol?: string;
+    status?: string;
+    timeRange?: [Dayjs, Dayjs];
+  }>({
     productId: undefined,
     symbol: undefined,
     status: undefined,
@@ -81,7 +87,7 @@
         ...params,
         ...searchInfo,
       };
-      if (searchInfo?.timeRange?.length > 0) {
+      if (searchInfo.timeRange && searchInfo.timeRange.length > 0) {
         _params.startTime = searchInfo?.timeRange?.[0]?.format('YYYY-MM-DD') + ' ' + '00:00:00';
         _params.endTime = searchInfo?.timeRange?.[1]?.format('YYYY-MM-DD') + ' ' + '23:59:59';
       }

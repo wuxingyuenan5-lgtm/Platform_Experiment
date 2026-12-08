@@ -45,7 +45,7 @@
   </SimpleContainer>
 </template>
 <script lang="tsx" setup>
-  import { ref, reactive, onMounted, watch, type Ref } from 'vue';
+  import {ref, reactive, watch, type Ref} from 'vue';
   import { SimpleContainer } from '@/components/Container';
   import { useECharts } from '@/hooks/web/useECharts';
   import { Spin, Empty, Select, Segmented } from 'ant-design-vue';

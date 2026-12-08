@@ -102,6 +102,22 @@ def set_kill_switch(
         raise _repository_error(exc) from exc
 
 
+def direction_opens_exposure(direction: str | None) -> bool:
+    """Whether a batch direction adds exposure and must respect kill switches.
+
+    A kill switch pauses *new* risk. It must never block the close of an
+    exposure that already exists -- trapping a position is worse than the event
+    the switch was raised for. Only an explicit close passes: directions are
+    free-form strings (`collect` for funding carry, `open_spread`, ...), so an
+    allowlist on "open" would silently let every other opening direction through
+    a global halt. Anything unrecognised stays conservative and counts as
+    opening.
+    """
+    if direction is None:
+        return True
+    return not direction.strip().lower().startswith("close")
+
+
 def assert_execution_allowed(strategy_instance_id: str, account_ids: list[str]) -> None:
     blocked = repository.first_enabled_kill_switch(strategy_instance_id, account_ids)
     if blocked is None:

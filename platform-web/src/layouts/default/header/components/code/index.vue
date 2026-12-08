@@ -53,7 +53,7 @@
   const { createMessage } = useMessage();
 
   const [register, { closeModal }] = useModalInner();
-  const props = defineProps({
+  defineProps({
     code: {
       type: String,
       default: '',

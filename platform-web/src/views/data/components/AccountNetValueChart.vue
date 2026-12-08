@@ -140,7 +140,7 @@
     setOptions({
       tooltip: {
         trigger: 'axis',
-        formatter: (params: any[]) => {
+        formatter: (params: any) => {
           const row = params?.[0]?.data?.raw as NetValuePoint | undefined;
           if (!row) return '';
           return `

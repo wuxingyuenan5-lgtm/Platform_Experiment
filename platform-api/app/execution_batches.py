@@ -18,6 +18,7 @@ from app.execution_risk import (
     assert_execution_allowed,
     check_leg_deadline,
     complete_batch_risk,
+    direction_opens_exposure,
     handle_batch_failure,
     initialize_batch_risk,
     record_filled_leg,
@@ -56,6 +57,16 @@ UNCERTAIN_EXTERNAL_LEG_STATUSES = (
 LEASE_RELEASED_BATCH_STATUSES = (
     "hedged",
     "completed",
+)
+# Statuses that end a batch's life. Reaching one freezes the execution record,
+# so the record must exist by then even if nobody opens the list page.
+RECORDED_TERMINAL_BATCH_STATUSES = (
+    "hedged",
+    "completed",
+    "failed",
+    "rejected",
+    "manual_intervention",
+    "canceled",
 )
 INSTRUMENT_TYPE_ALIASES = {
     "spot": "crypto_spot",
@@ -209,9 +220,14 @@ def create_execution_batch(
 
     with steps.step(
         "BATCH_RISK_PREFLIGHT",
-        payload={"strategyInstanceId": request.strategy_instance_id},
+        payload={
+            "strategyInstanceId": request.strategy_instance_id,
+            "direction": request.direction,
+            "killSwitchScoped": direction_opens_exposure(request.direction),
+        },
     ):
-        assert_execution_allowed(request.strategy_instance_id, account_ids)
+        if direction_opens_exposure(request.direction):
+            assert_execution_allowed(request.strategy_instance_id, account_ids)
     for account_id in sorted(set(account_ids)):
         with steps.step(
             "BATCH_ACCOUNT_AUTHORIZED",
@@ -221,6 +237,7 @@ def create_execution_batch(
                 account_id,
                 request.strategy_instance_id,
                 recorder=steps,
+                direction=request.direction,
             )
 
     batch_id = str(uuid4())
@@ -406,8 +423,16 @@ def create_execution_batch(
             steps.record("BATCH_LEG_DEADLINE", payload={"legRole": role})
 
         try:
-            with steps.step("BATCH_RISK_PREFLIGHT", payload={"legRole": role}):
-                assert_execution_allowed(request.strategy_instance_id, account_ids)
+            with steps.step(
+                "BATCH_RISK_PREFLIGHT",
+                payload={
+                    "legRole": role,
+                    "direction": request.direction,
+                    "killSwitchScoped": direction_opens_exposure(request.direction),
+                },
+            ):
+                if direction_opens_exposure(request.direction):
+                    assert_execution_allowed(request.strategy_instance_id, account_ids)
         except HTTPException as exc:
             reason = str(exc.detail)
             status = "manual_intervention" if filled_count else "failed"
@@ -1065,6 +1090,17 @@ def _claim_batch_execution_resources(
             account_id=account_id,
             db=db,
         )
+        if (
+            blocking_claim is not None
+            and blocking_claim["owner_type"] == "batch"
+            and _cross_open_rejected_without_fill(db, blocking_claim["owner_id"])
+        ):
+            owner_id = blocking_claim["owner_id"]
+            risk_repository.release_claims_for_owner("batch", owner_id, db=db)
+            risk_repository.release_reservations_for_owner("batch", owner_id, db=db)
+            blocking_claim = risk_repository.active_claim_for_resource(
+                resource_key, account_id=account_id, db=db
+            )
         if blocking_claim is not None:
             raise HTTPException(
                 status_code=409,
@@ -1314,9 +1350,109 @@ def _release_batch_claims_and_reservations_if_safe(batch_id: str, status: str) -
             """,
             (batch_id,),
         ).fetchone()
-        if has_external_orders is None and has_fills is None:
+        if has_fills is not None:
+            return
+        if has_external_orders is None or _cross_open_rejected_without_fill(db, batch_id):
             risk_repository.release_claims_for_owner("batch", batch_id, db=db)
             risk_repository.release_reservations_for_owner("batch", batch_id, db=db)
+            return
+        # Local evidence is inconclusive: a venue may have consumed an order
+        # whose fill report never arrived. Only the venues can settle that, so
+        # release the claim when both legs report a zero net position.
+        if _cross_batch_has_no_venue_exposure(db, batch_id):
+            risk_repository.release_claims_for_owner("batch", batch_id, db=db)
+            risk_repository.release_reservations_for_owner("batch", batch_id, db=db)
+
+
+def _cross_batch_has_no_venue_exposure(db: Connection, batch_id: str) -> bool:
+    """Prove a failed cross-spread batch left nothing open at either venue.
+
+    A missing fill row is not evidence of no exposure: the request may have
+    reached the venue and the fill report may have been lost. When the local
+    record is inconclusive, the venue is the authority -- query each leg's net
+    position and refuse to release while any of them is still non-zero, or
+    while any leg is in an unknown external state.
+    """
+    batch = db.execute(
+        """
+        SELECT strategy_key, status, requires_manual_intervention
+        FROM execution_batches
+        WHERE id = ?
+        """,
+        (batch_id,),
+    ).fetchone()
+    if (
+        batch is None
+        or str(batch["strategy_key"]) != "cross_venue_spread"
+        or str(batch["status"]) != "failed"
+        or int(batch["requires_manual_intervention"] or 0) != 0
+    ):
+        return False
+    legs = db.execute(
+        """
+        SELECT role, account_id, instrument_id, status
+        FROM execution_batch_legs
+        WHERE batch_id = ?
+        """,
+        (batch_id,),
+    ).fetchall()
+    if len(legs) != 2:
+        return False
+    identities: dict[str, str] = {}
+    for leg in legs:
+        if str(leg["status"]) in UNCERTAIN_EXTERNAL_LEG_STATUSES:
+            return False
+        account_id = leg["account_id"]
+        instrument_id = leg["instrument_id"]
+        if not account_id or not instrument_id:
+            return False
+        identities[str(account_id)] = str(instrument_id)
+    try:
+        from app.cross_spread_live_read_client import CrossSpreadLiveReadError, list_positions
+    except Exception:
+        return False
+    for account_id, instrument_id in identities.items():
+        try:
+            positions = list_positions(account_id)
+        except CrossSpreadLiveReadError:
+            return False
+        except Exception:
+            return False
+        for position in positions:
+            if (
+                position.account_id == account_id
+                and position.instrument_id == instrument_id
+                and position.net_quantity != 0
+            ):
+                return False
+    return True
+
+
+def _cross_open_rejected_without_fill(db: Connection, batch_id: str) -> bool:
+    # A local order ID alone does not imply any exposure. Match the finalized
+    # Bybit rejection to its command and prove the MT5 command was never created.
+    row = db.execute(
+        """
+        SELECT 1
+        FROM execution_batches AS b
+        JOIN execution_batch_legs AS first ON first.batch_id = b.id AND first.role = 'bybit_leg'
+        JOIN execution_batch_legs AS hedge ON hedge.batch_id = b.id AND hedge.role = 'mt5_leg'
+        JOIN orders AS o ON o.id = first.order_id
+        JOIN trade_commands AS c ON c.id = o.command_id
+        WHERE b.id = ? AND b.strategy_key = 'cross_venue_spread' AND lower(b.direction) = 'open'
+          AND b.status = 'failed' AND b.requires_manual_intervention = 0
+          AND first.status = 'rejected' AND o.status = 'rejected' AND c.status = 'rejected'
+          AND c.idempotency_key = b.idempotency_key || ':bybit_leg'
+          AND hedge.status = 'pending' AND hedge.order_id IS NULL
+          AND (SELECT COUNT(*) FROM execution_batch_legs WHERE batch_id = b.id) = 2
+          AND NOT EXISTS (SELECT 1 FROM fills WHERE order_id = o.id)
+          AND NOT EXISTS (
+              SELECT 1 FROM trade_commands WHERE idempotency_key = b.idempotency_key || ':mt5_leg'
+          )
+        """,
+        (batch_id,),
+    ).fetchone()
+    return row is not None
 
 
 def _batch_terminal_release_is_safe(
@@ -1628,6 +1764,22 @@ def update_batch_status(
                 ),
             )
     _release_batch_claims_and_reservations_if_safe(batch_id, status)
+    if status in RECORDED_TERMINAL_BATCH_STATUSES:
+        # The funding orchestration drives its own batches and only ever calls
+        # this function, never `_finish_batch`, so its trades reached a terminal
+        # state without an execution record. The list page could project it
+        # later, but until then the record detail answered 404 for a trade that
+        # had already settled on the venue.
+        _project_record_after_terminal(batch_id)
+
+
+def _project_record_after_terminal(batch_id: str) -> None:
+    from app.execution_records import sync_execution_record
+
+    try:
+        sync_execution_record(batch_id)
+    except Exception:  # noqa: BLE001 - bookkeeping must never block a trade
+        logger.exception("terminal execution record projection failed for %s", batch_id)
 
 
 def update_leg_status(

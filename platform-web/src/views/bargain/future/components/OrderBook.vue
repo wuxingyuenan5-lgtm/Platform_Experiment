@@ -24,7 +24,7 @@
   import { useProjectConfigStore } from '@/store/modules/projectConfig';
   // import { findNode, useSymbolFutureSelect, useSymbolRisk } from '@/utils/options/useBasicOptions';
 
-  const props = defineProps({
+  defineProps({
     checkCode: {
       type: String,
       default: '',

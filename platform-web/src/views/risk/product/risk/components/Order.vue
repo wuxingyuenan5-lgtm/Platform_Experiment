@@ -111,7 +111,7 @@
       default: () => [],
     },
   });
-  const record = reactive({
+  const record = reactive<{ buy: any[]; sell: any[]; deal: any[] }>({
     buy: [],
     sell: [],
     deal: [],

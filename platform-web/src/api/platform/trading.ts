@@ -172,12 +172,22 @@ export async function getCrossSpreadSnapshot(): Promise<CrossSpreadSnapshotResul
   return strategyData(response);
 }
 
-export async function getCrossSpreadHistory(limit = 200): Promise<CrossSpreadHistoryPointResult[]> {
+/**
+ * Cross-venue spread history for one chart range. The backend owns the window
+ * and the bucket width, so a range tab changes which samples are read instead
+ * of relabelling the same tail of raw points.
+ */
+export async function getCrossSpreadHistory(
+  limit = 200,
+  range?: CrossSpreadHistoryRange,
+): Promise<CrossSpreadHistoryPointResult[]> {
   const response = await api.GET('/api/v1/trading/cross-spread/history', {
-    params: { query: { limit } },
+    params: { query: range ? { limit, range } : { limit } },
   });
   return strategyData(response);
 }
+
+export type CrossSpreadHistoryRange = '1m' | '5m' | '15m' | '1h' | '4h' | '1D';
 
 export async function submitCrossSpreadMarketCommand(
   input: CrossSpreadMarketCommandInput,

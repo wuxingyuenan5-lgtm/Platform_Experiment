@@ -588,3 +588,42 @@ def test_cross_spread_market_command_still_rejects_live_environment_without_live
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Live cross-spread execution is disabled"
+
+def test_cross_spread_history_buckets_take_the_last_spread_per_window() -> None:
+    from app.market_data import CROSS_SPREAD_HISTORY_RANGES, _bucket_history
+
+    def row(at: str, spread: str | None) -> dict[str, str | None]:
+        return {
+            "observed_at": at,
+            "long_spread": spread,
+            "short_spread": spread,
+            "left_mid": "3700",
+            "right_mid": "3700",
+        }
+
+    rows = [
+        row("2026-11-18T10:00:10+00:00", "-6.10"),
+        row("2026-11-18T10:01:40+00:00", "-6.40"),
+        # A one-sided sample must not erase the last spread actually observed in
+        # the same bucket; otherwise a single missing leg blanks the bucket.
+        row("2026-11-18T10:04:55+00:00", None),
+        # A bucket where every sample is one-sided stays on the axis so a real
+        # coverage gap remains visible instead of disappearing.
+        row("2026-11-18T10:05:10+00:00", None),
+        row("2026-11-18T10:09:59+00:00", None),
+        row("2026-11-18T10:10:00+00:00", "-5.90"),
+    ]
+
+    points = _bucket_history(rows, CROSS_SPREAD_HISTORY_RANGES["5m"][1])
+
+    assert [point.long_spread for point in points] == [Decimal("-6.40"), None, Decimal("-5.90")]
+    assert [point.as_of.minute for point in points] == [1, 9, 10]
+
+
+def test_cross_spread_history_ranges_cover_every_chart_tab() -> None:
+    from app.market_data import CROSS_SPREAD_HISTORY_RANGES
+
+    assert set(CROSS_SPREAD_HISTORY_RANGES) == {"1m", "5m", "15m", "1h", "4h", "1D"}
+    for window, bucket in CROSS_SPREAD_HISTORY_RANGES.values():
+        # A window narrower than its bucket would only ever produce one point.
+        assert window > bucket

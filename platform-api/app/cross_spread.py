@@ -141,8 +141,15 @@ def _join_stale_reason(reason: str | None) -> str | None:
     return stale_hint
 
 
-def get_cross_spread_history(limit: int = 200) -> list[CrossSpreadHistoryPointResponse]:
-    return list_cross_spread_market_history(strategy_key=STRATEGY_KEY, limit=limit)
+def get_cross_spread_history(
+    limit: int = 200,
+    range_key: str | None = None,
+) -> list[CrossSpreadHistoryPointResponse]:
+    return list_cross_spread_market_history(
+        strategy_key=STRATEGY_KEY,
+        limit=limit,
+        range_key=range_key,
+    )
 
 
 def get_cross_spread_trading_rules() -> CrossSpreadTradingRulesResponse:
@@ -323,6 +330,35 @@ def assert_cross_spread_market_executable(*, is_close: bool) -> CrossSpreadSnaps
 def assert_cross_spread_native_trading_rules() -> None:
     """Refresh and validate both authoritative Venue specifications."""
     _load_live_cross_spread_sizing()
+
+
+def cross_spread_open_balances_ready() -> bool:
+    """Check the balance evidence a pending open needs before claiming it."""
+    from app.execution_batches import _latest_available_balance
+
+    bybit_account_id = get_bybit_account_id()
+    mt5_account_id = get_mt5_account_id()
+    with connection() as db:
+        bybit_settlement = db.execute(
+            "SELECT quote_currency FROM instruments WHERE id = ?", (BYBIT_INSTRUMENT_ID,)
+        ).fetchone()
+        # MT5 margin is denominated in the account's reported currency, which
+        # can differ from the catalog's account base or the gold quote currency.
+        mt5_currency = db.execute(
+            "SELECT currency FROM balance_snapshots WHERE account_id = ? "
+            "ORDER BY as_of DESC LIMIT 1",
+            (mt5_account_id,),
+        ).fetchone()
+        return (
+            bybit_settlement is not None
+            and mt5_currency is not None
+            and _latest_available_balance(
+                db, account_id=bybit_account_id, currency=bybit_settlement[0]
+            ) is not None
+            and _latest_available_balance(
+                db, account_id=mt5_account_id, currency=mt5_currency[0]
+            ) is not None
+        )
 
 
 def prepare_cross_spread_market_command(

@@ -110,7 +110,7 @@
                 opacity="0.4"
               />
             </template>
-            <template v-else v-for="(segment, index) in entry.segments" :key="index">
+            <template v-else v-for="segment in entry.segments" :key="segment.points">
               <path
                 v-if="entry.item.type === 'area'"
                 :d="segment.area"

@@ -10,7 +10,7 @@
           class="list-item"
         >
           <div class="w-1/2 truncate">{{ item?.content }}</div>
-          <div class="color-third text-xs">{{ diffTime(item?.createTime) }}</div>
+          <div class="color-third text-xs">{{ diffTime(item?.createTime ?? '') }}</div>
         </div>
       </div>
       <div class="list-footer">

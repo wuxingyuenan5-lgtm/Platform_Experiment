@@ -38,7 +38,7 @@
 <script lang="tsx" setup>
   // import riskElm from '../compo /nents/risk.vue';
   import { Tabs, TabPane, Button } from 'ant-design-vue';
-  import { onMounted, ref, computed, watch } from 'vue';
+  import {onMounted, ref} from 'vue';
   import overviewPane from '../overview/index.vue';
   import riskPane from '../risk/index.vue';
   import configPane from '../config/index.vue';

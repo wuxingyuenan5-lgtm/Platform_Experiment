@@ -9,6 +9,7 @@ from app.config import get_settings
 from app.database import connection, initialize_database
 from app.live_venue_snapshot_sync import _persist_venue_event, _persist_venue_snapshot
 from app.strategy_financial_readmodel import (
+    _cross_abnormal_orders,
     batch_fee_totals,
     funding_spot_cash,
     get_strategy_financials,
@@ -19,6 +20,34 @@ CROSS = "strategy_cross_venue_spread_instance_default"
 ACCOUNT = "bybit-live-main"
 INSTRUMENT = "instrument_xau_usdt_perp"
 NOW = datetime.now(UTC).isoformat()
+
+
+@pytest.mark.parametrize(
+    ("leg_status", "order_status", "command_status", "external_id", "mt5_fills", "action"),
+    [
+        ("rejected", "rejected", "rejected", None, [], "flatten_open"),
+        ("rejected", "rejected", "result_unknown", None, [], "reconcile"),
+        ("rejected", "accepted", "rejected", None, [], "reconcile"),
+        ("rejected", "rejected", "rejected", "mt5-ticket", [], "reconcile"),
+        ("rejected", "rejected", "rejected", None, [{"quantity": "0.01"}], "reconcile"),
+    ],
+)
+def test_abnormal_cross_open_with_linked_mt5_order(
+    leg_status, order_status, command_status, external_id, mt5_fills, action
+):
+    legs = [
+        dict(batch_id="open", role="bybit_leg", order_id="bybit", status="filled", side="buy"),
+        dict(batch_id="open", role="mt5_leg", order_id="mt5", status=leg_status),
+    ]
+    orders = {
+        "bybit": {},
+        "mt5": dict(status=order_status, command_status=command_status, external_order_id=external_id),
+    }
+    rows, _ = _cross_abnormal_orders(
+        [], [{"id": "open", "failure_reason": None}], {}, legs, orders,
+        {"bybit": [{"quantity": "1"}], "mt5": mt5_fills},
+    )
+    assert rows[0].action == action
 
 
 @pytest.fixture(autouse=True)

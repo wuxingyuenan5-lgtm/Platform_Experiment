@@ -1300,6 +1300,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/trading/execution-batches/{batch_id}/release': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Release a manual-intervention batch that provably has no exposure */
+    post: operations['release_execution_batch_api_v1_trading_execution_batches__batch_id__release_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/trading/execution-batches/{batch_id}/risk': {
     parameters: {
       query?: never;
@@ -1515,6 +1532,23 @@ export interface paths {
     };
     /** Funding Positions */
     get: operations['funding_positions_api_v1_trading_funding_positions_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/trading/manual-intervention/batches': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Batches stuck in manual intervention and why they cannot be released */
+    get: operations['manual_intervention_batches_api_v1_trading_manual_intervention_batches_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2980,7 +3014,9 @@ export interface components {
         | 'hedged'
         | 'completed'
         | 'failed'
-        | 'manual_intervention';
+        | 'rejected'
+        | 'manual_intervention'
+        | 'canceled';
       /** Strategyinstanceid */
       strategyInstanceId?: string | null;
       /** Strategykey */
@@ -3666,6 +3702,8 @@ export interface components {
       netSpotAcquired: string | null;
       /** Openinstructionid */
       openInstructionId: string;
+      /** Openedat */
+      openedAt?: string | null;
       /** Pendingclosequantity */
       pendingCloseQuantity: string;
       /** Perpetualrequestedquantity */
@@ -3676,6 +3714,10 @@ export interface components {
       perpetualSymbol: string;
       /** Pnl */
       pnl: string | null;
+      /** Pnldetail */
+      pnlDetail?: {
+        [key: string]: unknown;
+      } | null;
       /** Recoverycloseinstructionid */
       recoveryCloseInstructionId?: string | null;
       /** Recoveryidempotencykey */
@@ -4052,6 +4094,33 @@ export interface components {
       /** Reason */
       reason: string;
     };
+    /** ManualInterventionBatchResponse */
+    ManualInterventionBatchResponse: {
+      /** Accountid */
+      accountId?: string | null;
+      /** Batchid */
+      batchId: string;
+      /** Blockers */
+      blockers: string[];
+      /**
+       * Createdat
+       * Format: date-time
+       */
+      createdAt: string;
+      /** Evidence */
+      evidence: {
+        [key: string]: unknown;
+      };
+      /** Failurereason */
+      failureReason?: string | null;
+      /** Strategykey */
+      strategyKey?: string | null;
+      /**
+       * Updatedat
+       * Format: date-time
+       */
+      updatedAt: string;
+    };
     /** MarketQuoteResponse */
     MarketQuoteResponse: {
       /** Ask */
@@ -4305,6 +4374,48 @@ export interface components {
       rotatedAt: string;
       /** Version */
       version: string;
+    };
+    /** ReleaseManualBatchRequest */
+    ReleaseManualBatchRequest: {
+      /**
+       * Acknowledgevenueunavailable
+       * @default false
+       */
+      acknowledgeVenueUnavailable: boolean;
+      /** Reason */
+      reason: string;
+    };
+    /** ReleaseManualBatchResponse */
+    ReleaseManualBatchResponse: {
+      /**
+       * Alreadyreleased
+       * @default false
+       */
+      alreadyReleased: boolean;
+      /** Batchid */
+      batchId: string;
+      /** Evidence */
+      evidence?: {
+        [key: string]: unknown;
+      } | null;
+      /** Previousstatus */
+      previousStatus?: string | null;
+      /** Released */
+      released: boolean;
+      /**
+       * Releasedclaims
+       * @default 0
+       */
+      releasedClaims: number;
+      /**
+       * Releasedreservations
+       * @default 0
+       */
+      releasedReservations: number;
+      /** Status */
+      status: string;
+      /** Strategyinstructionstatus */
+      strategyInstructionStatus?: string | null;
     };
     /** ResearchData */
     ResearchData: {
@@ -4972,7 +5083,14 @@ export interface components {
        * Status
        * @enum {string}
        */
-      status: 'pending' | 'executing' | 'completed' | 'failed' | 'manual_intervention';
+      status:
+        | 'pending'
+        | 'executing'
+        | 'completed'
+        | 'failed'
+        | 'rejected'
+        | 'manual_intervention'
+        | 'canceled';
       /** Strategyinstanceid */
       strategyInstanceId: string;
       /** Strategykey */
@@ -7432,6 +7550,7 @@ export interface operations {
     parameters: {
       query?: {
         limit?: number;
+        range?: ('1m' | '5m' | '15m' | '1h' | '4h' | '1D') | null;
       };
       header?: never;
       path?: never;
@@ -7786,6 +7905,41 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['ExecutionBatchResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  release_execution_batch_api_v1_trading_execution_batches__batch_id__release_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        batch_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ReleaseManualBatchRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ReleaseManualBatchResponse'];
         };
       };
       /** @description Validation Error */
@@ -8295,6 +8449,26 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  manual_intervention_batches_api_v1_trading_manual_intervention_batches_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ManualInterventionBatchResponse'][];
         };
       };
     };

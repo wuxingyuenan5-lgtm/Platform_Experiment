@@ -34,6 +34,7 @@ from app.models import (
 from app.mt5_connection import initialize_mt5
 from app.mt5_read_coordinator import COORDINATOR
 from app.order_semantics import normalize_mt5_order_status
+from app.research_clock import Mt5ObservedClock, live_mt5_clock
 from app.secret_resolver import inspect_credential_reference, resolve_secret_reference
 
 
@@ -52,6 +53,11 @@ class Mt5LiveAdapter:
         self._connected = False
         self._tick_freshness: dict[tuple[str, str, str, str], TickFreshness] = {}
         self._tick_identity: dict[str, tuple[str, str]] = {}
+        # MT5 stamps ticks with the broker's local clock, so time_msc is an epoch
+        # label offset by a whole number of hours. One calibrator per
+        # account/symbol deduces that offset from advancing ticks; see
+        # app.research_clock.Mt5ObservedClock.
+        self._clock_calibration: dict[tuple[str, str], Mt5ObservedClock] = {}
 
     def capability(self) -> GatewayAdapterCapability:
         missing: list[str] = []
@@ -461,10 +467,10 @@ class Mt5LiveAdapter:
                 }
             )
             tick_time_msc = int(getattr(tick, "time_msc", 0) or 0)
-            source_as_of = (
-                datetime.fromtimestamp(tick_time_msc / 1000, UTC)
-                if tick_time_msc > 0
-                else None
+            source_as_of, native_utc_offset_ms = self._resolve_tick_time(
+                account_id=account_id,
+                symbol=resolution.symbol.upper(),
+                time_msc=tick_time_msc,
             )
             freshness = self._observe_tick(
                 account_id=account_id,
@@ -477,8 +483,11 @@ class Mt5LiveAdapter:
                 {
                     "tickFreshnessTracked": True,
                     "lastTickAdvanceObservedAt": freshness,
+                    "mt5SourceTimeCalibrated": native_utc_offset_ms is not None,
                 }
             )
+            if native_utc_offset_ms is not None:
+                market_metadata["mt5NativeUtcOffsetMs"] = native_utc_offset_ms
             return VenueMarketQuoteSnapshot(
                 source=self.name,
                 accountId=account_id,
@@ -499,6 +508,38 @@ class Mt5LiveAdapter:
             raise
         except Exception as exc:
             raise GatewayResultUnknownError("MT5 market quote result is unknown") from exc
+
+    def _resolve_tick_time(
+        self,
+        *,
+        account_id: str,
+        symbol: str,
+        time_msc: int,
+    ) -> tuple[datetime | None, int | None]:
+        """Decode an MT5 tick label into real UTC.
+
+        MT5 reports ``time_msc`` on the broker's local clock, so decoding it
+        straight as UTC overshoots by the broker's whole-hour offset (UTC+2/+3
+        for Bybit MT5). Until advancing ticks prove that offset we keep the
+        historical decoding and report the quote as uncalibrated; the freshness
+        gate then falls back to locally stamped tick advance, which is
+        timezone independent.
+        """
+        if time_msc <= 0:
+            return None, None
+        key = (account_id, symbol)
+        calibration = self._clock_calibration.get(key)
+        if calibration is None:
+            calibration = Mt5ObservedClock()
+            self._clock_calibration[key] = calibration
+        reference_utc_ms = int(datetime.now(UTC).timestamp() * 1000)
+        evidence = live_mt5_clock(
+            calibration.observe(time_msc, reference_utc_ms, account_id, symbol)
+        )
+        if evidence is None:
+            return datetime.fromtimestamp(time_msc / 1000, UTC), None
+        offset_ms = int(evidence["nativeUtcOffsetMs"])
+        return datetime.fromtimestamp((time_msc - offset_ms) / 1000, UTC), offset_ms
 
     def _observe_tick(
         self,
@@ -534,6 +575,11 @@ class Mt5LiveAdapter:
             key: value for key, value in self._tick_freshness.items() if key[0] != account_id
         }
         self._tick_identity.pop(account_id, None)
+        # A re-login can point at a different broker server, so the deduced
+        # whole-hour label offset must be re-proven from fresh ticks.
+        self._clock_calibration = {
+            key: value for key, value in self._clock_calibration.items() if key[0] != account_id
+        }
 
     def estimate_order_margin(
         self,
@@ -1087,11 +1133,9 @@ class Mt5LiveAdapter:
 def _logical_mt5_symbol(symbol: str) -> str:
     """Strip known broker suffixes (``.s``/``+``/``.a``/``.m``) to the logical name.
 
-    ``XAUUSD.s`` -> ``XAUUSD``; ``XAUUSD+`` -> ``XAUUSD``. Unknown suffixes are
-    kept so an explicit custom name still resolves against the terminal.
+    ``XAUUSD.s`` -> ``XAUUSD``; ``XAUUSD+`` -> ``XAUUSD``. The rule lives in the
+    resolver so the specification read resolves exactly like the quote read.
     """
-    upper = symbol.upper()
-    for suffix in (".S", "+", ".A", ".M", ".A", ".PRO"):
-        if upper.endswith(suffix):
-            return symbol[: -len(suffix)]
-    return symbol
+    from app.mt5_symbol_resolver import strip_mt5_symbol_suffix
+
+    return strip_mt5_symbol_suffix(symbol)

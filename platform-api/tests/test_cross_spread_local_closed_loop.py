@@ -21,6 +21,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -540,6 +541,145 @@ def test_runtime_and_api_restart_after_first_leg_never_repeat_orders(
         assert db.execute("SELECT COUNT(*) FROM fills").fetchone()[0] == (
             2 if interruption == "after_mt5_fill" else 1
         )
+
+
+def test_cross_rejected_first_leg_releases_claims_and_allows_next_open(
+    runtime_url, tmp_path, authorize_funding_ceo, monkeypatch
+):
+    from app import runtime_transport
+
+    settings = get_settings()
+    settings.runtime_base_url = runtime_url
+    settings.live_trading_enabled = True
+    original = runtime_transport.post
+    attempts = []
+
+    def reject_first(url, **kwargs):
+        if url.endswith("/commands/orders"):
+            command = kwargs["json"]
+            attempts.append(command["account_id"])
+            if len(attempts) == 1:
+                return httpx.Response(200, request=httpx.Request("POST", url), json=[{
+                    "command_id": command["command_id"],
+                    "platform_order_id": command["platform_order_id"],
+                    "event_type": "order_rejected",
+                    "reason": "Native Chase ended with zero fills",
+                }])
+        return original(url, **kwargs)
+
+    monkeypatch.setattr(runtime_transport, "post", reject_first)
+    _seed_cross_spread_environment(tmp_path, "zero-fill.db")
+    with TestClient(app) as client:
+        _seed_cross_spread_environment(tmp_path, "zero-fill.db")
+        authorize_funding_ceo(client)
+        payload = {
+            "direction": "LONG_SPREAD", "quantityOz": "1", "executionMode": "market",
+            "idempotencyKey": "zero-fill",
+        }
+        failed = client.post(LIFECYCLE_OPEN_ENDPOINT, json=payload)
+        assert failed.status_code == 200, failed.text
+        batch = failed.json()["executionBatch"]
+        assert batch["status"] == "failed"
+        assert attempts == [BYBIT_ACCOUNT_ID]
+        replay = client.post(LIFECYCLE_OPEN_ENDPOINT, json=payload)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["executionBatch"]["batchId"] == batch["batchId"]
+        assert attempts == [BYBIT_ACCOUNT_ID]
+        with connection() as db:
+            for table in ("execution_resource_claims", "execution_balance_reservations"):
+                assert db.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE owner_id=? AND status='active'",
+                    (batch["batchId"],),
+                ).fetchone()[0] == 0
+                # Reproduce the orphaned claims stored by the previous version.
+                db.execute(f"UPDATE {table} SET status='active' WHERE owner_id=?", (batch["batchId"],))
+            db.execute("UPDATE trade_commands SET status='result_unknown'")
+        blocked = client.post(LIFECYCLE_OPEN_ENDPOINT, json={**payload, "idempotencyKey": "blocked"})
+        assert blocked.status_code == 200, blocked.text
+        blocked_batch = blocked.json()["executionBatch"]
+        assert blocked_batch["status"] == "failed"
+        assert "Active execution resource claim" in blocked_batch["failureReason"]
+        assert attempts == [BYBIT_ACCOUNT_ID]
+        with connection() as db:
+            db.execute("UPDATE trade_commands SET status='rejected'")
+        opened = client.post(LIFECYCLE_OPEN_ENDPOINT, json={**payload, "idempotencyKey": "next-open"})
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["executionBatch"]["status"] == "hedged"
+        assert attempts == [BYBIT_ACCOUNT_ID, BYBIT_ACCOUNT_ID, MT5_ACCOUNT_ID]
+
+
+def test_pending_open_waits_for_balance_and_rechecks_spread_before_dispatch(
+    runtime_url, tmp_path, authorize_funding_ceo, monkeypatch
+):
+    from app import cross_spread_synthetic_service as service
+
+    settings = get_settings()
+    settings.runtime_base_url = runtime_url
+    settings.live_trading_enabled = True
+    settings.cross_spread_acceptance_max_quantity_oz = Decimal("1")
+    _seed_cross_spread_environment(tmp_path, "pending-trigger.db")
+
+    with TestClient(app) as client:
+        _seed_cross_spread_environment(tmp_path, "pending-trigger.db")
+        authorize_funding_ceo(client)
+        good = service.get_cross_spread_snapshot()
+        assert good.bybit.quote and good.mt5.quote
+        target = good.bybit.quote.ask - good.mt5.quote.bid
+        higher_ask = good.bybit.quote.model_copy(update={"ask": good.bybit.quote.ask + 1})
+        not_at_limit = good.model_copy(
+            update={"bybit": good.bybit.model_copy(update={"quote": higher_ask})}
+        )
+        unavailable = good.model_copy(update={"status": "unavailable"})
+        reads = iter((not_at_limit, unavailable, not_at_limit, good))
+        monkeypatch.setattr(service, "get_cross_spread_snapshot", lambda: next(reads))
+        response = client.post(
+            LIFECYCLE_OPEN_ENDPOINT,
+            json={
+                "direction": "LONG_SPREAD", "quantityOz": "1", "executionMode": "limit",
+                "limitStrategy": "post_only_chase", "limitSpread": str(target),
+                "idempotencyKey": "background-trigger",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["pendingTrigger"]["status"] == "pending"
+        with connection() as db:
+            mt5_environment = db.execute(
+                "SELECT environment FROM accounts WHERE id=?", (MT5_ACCOUNT_ID,)
+            ).fetchone()[0]
+            db.execute("UPDATE accounts SET environment='live' WHERE id=?", (MT5_ACCOUNT_ID,))
+        service._evaluate_pending_open_triggers()
+        assert service.list_pending_open_triggers()[0]["idempotency_key"] == "background-trigger"
+        with connection() as db:
+            assert db.execute("SELECT count(*) FROM execution_batches").fetchone()[0] == 0
+            fresh_at = datetime.now(UTC).isoformat()
+            db.execute(
+                """
+                INSERT INTO balance_snapshots
+                    (id, account_id, currency, equity, available_balance, source,
+                     data_quality_state, as_of, created_at)
+                VALUES ('mt5-recovered-usdt', ?, 'USDT', '100000', '100000',
+                        'test_seed', 'complete', ?, ?)
+                """,
+                (MT5_ACCOUNT_ID, fresh_at, fresh_at),
+            )
+        assert service.cross_spread_open_balances_ready()
+        with connection() as db:
+            db.execute(
+                "UPDATE accounts SET environment=? WHERE id=?",
+                (mt5_environment, MT5_ACCOUNT_ID),
+            )
+        service._evaluate_pending_open_triggers()
+        assert service.list_pending_open_triggers()[0]["idempotency_key"] == "background-trigger"
+        service._evaluate_pending_open_triggers()
+        assert service.list_pending_open_triggers()[0]["idempotency_key"] == "background-trigger"
+        service._evaluate_pending_open_triggers()
+        assert service.list_pending_open_triggers() == []
+        with connection() as db:
+            assert [tuple(row) for row in db.execute(
+                "SELECT t.status,b.status FROM cross_spread_open_triggers t "
+                "JOIN execution_batches b ON b.id=t.execution_batch_id"
+            )] == [("completed", "hedged")]
+            assert db.execute("SELECT count(*) FROM fills").fetchone()[0] == 2
 
 
 @pytest.mark.parametrize("terminal_partial", [False, True])

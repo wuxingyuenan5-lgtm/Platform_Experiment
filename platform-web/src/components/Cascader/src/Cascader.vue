@@ -41,7 +41,7 @@
 </template>
 <script lang="tsx" setup>
   import { Dropdown, Empty, Input } from 'ant-design-vue';
-  import { computed, ref, watch, onMounted, onUnmounted, nextTick, reactive } from 'vue';
+  import {ref, watch, onMounted, onUnmounted, nextTick, reactive} from 'vue';
   import Icon from '@/components/Icon/Icon.vue';
   import { SearchOutlined } from '@ant-design/icons-vue';
   import { watchDebounced } from '@vueuse/shared';
@@ -64,7 +64,7 @@
 
   const slotCont = ref();
   const menuStyle = ref();
-  const curValue = ref([]);
+  const curValue = ref<any[]>([]);
   const curOptions = ref([]);
   const dropdownOpen = ref(false);
   const filterOptions = ref([]); // 过滤后的数据
@@ -226,10 +226,11 @@
     window.removeEventListener('resize', menuStyleFn);
   });
   function fundNodeLevel(arr: any[]) {
-    const _level = [];
+    const _level: any[] = [];
     const _selectItem = arr?.find((items) => {
       return items.selected;
     });
+    if (!_selectItem) return _level;
     _level.push(_selectItem.value);
     if (_selectItem?.children?.length > 0) {
       _level.push(...fundNodeLevel(_selectItem?.children));

@@ -151,6 +151,6 @@ def test_cross_guard_uses_cross_bid_ask_direction_and_requires_native_freshness(
         symbol="BTCUSDT",
         instrument_type="crypto_perp",
     )
-    assert adapter._cross_guard_allows(command)
+    assert adapter._cross_guard_block_reason(command) is None
     mt5.source_as_of = None
-    assert not adapter._cross_guard_allows(command)
+    assert adapter._cross_guard_block_reason(command) == "mt5 cannot trade: quote_source_time_missing"

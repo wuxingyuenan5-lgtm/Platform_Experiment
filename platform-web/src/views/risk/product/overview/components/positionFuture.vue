@@ -7,7 +7,7 @@
   import { SimpleContainer } from '@/components/Container';
   import { BasicTable, useTable } from '@/components/Table';
   import { getPositionFutureColumns } from '../data';
-  import { ref, reactive, computed, watch, nextTick } from 'vue';
+  import {ref, watch, nextTick} from 'vue';
   import { getFutureStrategyPosition } from '@/api/future';
 
   const props = defineProps({

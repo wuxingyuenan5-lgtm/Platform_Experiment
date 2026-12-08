@@ -37,16 +37,8 @@ const strategy: AppRouteModule = {
       },
     },
     {
-      path: 'execution-records',
-      name: 'StrategyExecutionRecords',
-      component: () => import('@/views/strategy/execution-history/index.vue'),
-      meta: {
-        title: '交易执行记录',
-        icon: 'ant-design:profile-outlined',
-        roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE],
-      },
-    },
-    {
+      // The record list had no entry of its own once every record links from
+      // the strategy it belongs to; only the detail page stays routable.
       path: 'execution-records/:recordId',
       name: 'StrategyExecutionRecordDetail',
       component: () => import('@/views/strategy/execution-history/detail.vue'),

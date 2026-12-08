@@ -561,16 +561,31 @@ class ResearchCapture:
         from app.research_price_history import (
             DAILY_HISTORY_DAYS,
             DAILY_SPOT_STREAMS,
+            STREAM_HISTORY_DAYS,
             STREAMS,
             capture_prices,
         )
 
         assert self.spool
+        # A symbol the venue does not list rejects every request. Retrying it
+        # every cycle would drown the health surface and slow the streams that
+        # do work, so a repeatedly rejected stream is parked for a cooldown
+        # instead of being dropped for the lifetime of the process.
+        failures: dict[str, int] = {}
+        parked_until: dict[str, float] = {}
+        parking_cooldown_seconds = 1800
         while not self.stop_event.is_set() and not self.spool.error:
             complete = True
             streams = [(c, s, p, "D", DAILY_HISTORY_DAYS) for c, s, p in DAILY_SPOT_STREAMS]
             streams += [
-                (c, s, p, "1", self.settings.research_price_history_days) for c, s, p in STREAMS
+                (
+                    c,
+                    s,
+                    p,
+                    "1",
+                    STREAM_HISTORY_DAYS.get(s, self.settings.research_price_history_days),
+                )
+                for c, s, p in STREAMS
             ]
             for category, symbol, price_type, interval, days in streams:
                 if self.stop_event.is_set():
@@ -578,6 +593,8 @@ class ResearchCapture:
                 key = f"history:{category}:{symbol}:{price_type}" + (
                     ":1d" if interval == "D" else ""
                 )
+                if parked_until.get(key, 0) > monotonic():
+                    continue
                 try:
                     client = self.gateway.bybit._connections.client(
                         self.settings.research_bybit_account_id
@@ -591,6 +608,7 @@ class ResearchCapture:
                         days,
                         interval=interval,
                     )
+                    failures.pop(key, None)
                     complete = complete and state["complete"]
                     self.source_health[key] = {
                         "status": "up_to_date" if state["complete"] else "backfilling",
@@ -599,6 +617,16 @@ class ResearchCapture:
                 except Exception as exc:
                     complete = False
                     self._quality(key, "public", type(exc).__name__)
+                    attempts = failures.get(key, 0) + 1
+                    failures[key] = attempts
+                    if attempts >= 3:
+                        parked_until[key] = monotonic() + parking_cooldown_seconds
+                        failures.pop(key, None)
+                        self.source_health[key] = {
+                            "status": "parked",
+                            "reason": str(exc),
+                            "retryAfterSeconds": parking_cooldown_seconds,
+                        }
                 self.stop_event.wait(0.5)
             self.stop_event.wait(60 if complete else 5)
 

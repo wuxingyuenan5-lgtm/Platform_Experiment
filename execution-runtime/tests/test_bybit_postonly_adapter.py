@@ -181,8 +181,46 @@ def test_native_full_fill_uses_real_execution_average(tmp_path):
         ],
     )
     events = adapter(client).submit_order(command("full"))
+    assert events[0].guard_evidence["executableSpread"] == "2"
     assert events[-1].fill_quantity == Decimal("1")
     assert events[-1].fill_price == Decimal("2500.12")
+
+
+@pytest.mark.parametrize(
+    ("running", "guard_blocks", "reason"),
+    [
+        (False, False, "Bybit returned no child orders or termination reason"),
+        (True, False, "Chase time limit reached"),
+        (True, True, "executable spread 2 is above maximum 1.99"),
+    ],
+)
+def test_native_chase_zero_fill_records_stop_source(tmp_path, running, guard_blocks, reason):
+    prepare(tmp_path)
+    strategy = {
+        "strategyId": "strategy-1",
+        "symbol": "XAUTUSDT",
+        "side": "Buy",
+        "strategyType": "chaseOrder",
+        "category": "UTA_USDT",
+        "size": "1",
+        "executedSize": "0",
+        "status": "3",
+    }
+    pages = [{"list": [strategy]}]
+    if running:
+        pages.insert(0, {"list": [{**strategy, "status": "2"}]})
+    client = NativeClient(pages, [{"list": []}] * len(pages))
+    instance = adapter(client)
+    if guard_blocks:
+        instance.settings.bybit_postonly_chase_ttl_seconds = 15
+        guard_checks = iter((None, reason))
+        instance._cross_guard_block_reason = lambda *_: next(guard_checks)
+    events = instance.submit_order(command("zero-fill"))
+    assert events[-1].event_type == "order_rejected"
+    assert events[-1].external_order_id is None
+    assert events[-1].reason and reason in events[-1].reason
+    assert sum(call["path"].endswith("/strategy/create") for call in client.calls) == 1
+    assert sum(call["path"].endswith("/strategy/stop") for call in client.calls) == int(running)
 
 
 def test_native_partial_after_stop_is_terminal(tmp_path):
@@ -278,14 +316,15 @@ def test_stop_ack_without_child_terminal_never_releases_fill(tmp_path):
 
 
 def test_guard_blocked_or_live_disabled_never_creates(tmp_path):
-    from app.gateway_errors import GatewayConfigurationError, GatewayRequestRejectedError
+    from app.gateway_errors import GatewayConfigurationError
 
     prepare(tmp_path)
     client = NativeClient([], [])
     instance = adapter(client)
     instance.market_quote_reader(account_id="mt5").raw_payload["tradeMode"] = 0
-    with pytest.raises(GatewayRequestRejectedError):
-        instance.submit_order(command("closed"))
+    rejected, = instance.submit_order(command("closed"))
+    assert rejected.event_type == "order_rejected"
+    assert rejected.guard_evidence["blockReason"] == "mt5 cannot trade: mt5_symbol_disabled"
     assert not client.calls
     instance.settings.live_write_enabled = False
     with pytest.raises(GatewayConfigurationError):
@@ -339,19 +378,35 @@ def test_spread_guard_direction_and_close_only_market():
     instance = adapter(NativeClient([], []))
     buy = command("buy")
     buy.cross_spread_guard.max_adverse_spread = Decimal("0")
-    assert instance._cross_guard_allows(buy)  # Ask 102 - Bid 100 == 2
+    assert instance._cross_guard_block_reason(buy) is None  # Ask 102 - Bid 100 == 2
     buy.cross_spread_guard.target_spread = Decimal("1.99")
-    assert not instance._cross_guard_allows(buy)
+    assert instance._cross_guard_block_reason(buy) == "executable spread 2 is above maximum 1.99"
     sell = command("sell").model_copy(update={"side": "sell"})
     sell.cross_spread_guard.target_spread = Decimal("1")
-    assert instance._cross_guard_allows(sell)  # Bid 101 - Ask 101 == 0 >= 1-1
+    assert instance._cross_guard_block_reason(sell) is None  # Bid 101 - Ask 101 == 0 >= 1-1
     sell.cross_spread_guard.max_adverse_spread = Decimal("0.99")
-    assert not instance._cross_guard_allows(sell)
+    assert instance._cross_guard_block_reason(sell) == "executable spread 0 is below minimum 0.01"
     sell.cross_spread_guard.target_spread = Decimal("0")
     instance.market_quote_reader().raw_payload["tradeMode"] = 3
-    assert not instance._cross_guard_allows(sell)
+    assert instance._cross_guard_block_reason(sell) == "mt5 cannot trade: mt5_symbol_not_full_trade"
     sell.cross_spread_guard.mt5_close = True
-    assert instance._cross_guard_allows(sell)
+    assert instance._cross_guard_block_reason(sell) is None
+
+
+def test_native_chase_checks_current_spread_before_create(tmp_path):
+    prepare(tmp_path)
+    client = NativeClient([], [])
+    instance = adapter(client)
+    sell = command("stale-trigger").model_copy(update={"side": "sell"})
+    sell.cross_spread_guard.target_spread = Decimal("1")
+    sell.cross_spread_guard.max_adverse_spread = Decimal("0")
+    rejected, = instance.submit_order(sell)
+    assert rejected.event_type == "order_rejected"
+    assert "spread 0 is below minimum 1" in rejected.reason
+    assert rejected.guard_evidence["bybitBid"] == "101"
+    assert rejected.guard_evidence["mt5Ask"] == "101"
+    assert rejected.guard_evidence["minimumSpread"] == "1"
+    assert not client.calls
 
 
 @pytest.mark.parametrize("side,expected", [("buy", 1), ("sell", 2)])

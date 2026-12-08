@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
@@ -37,6 +38,7 @@ from app.strategies.domain import (
     ExecutionPlan,
     ExecutionPlanLeg,
     ExecutionPolicy,
+    StrategyInstructionAction,
     StrategyInstructionStatus,
 )
 from app.strategy_financial_readmodel import canonical_fills
@@ -46,6 +48,7 @@ from app.venue_identity_repository import canonical_operational_rows, load_order
 
 PERPETUAL_ROLE = "perpetual_leg"
 SPOT_ROLE = "spot_leg"
+LOGGER = logging.getLogger(__name__)
 ACTIVE_ATTEMPT_STATUSES = {
     "declared",
     "acknowledged",
@@ -129,9 +132,15 @@ def execute_funding_instruction(
         if not readiness["ready"]:
             raise HTTPException(status_code=423, detail=PHASE_2_CAPABILITY_MESSAGE)
         if _latest_attempt_number(batch_id) is None:
+            from app.strategies.funding_entry_guard import assert_funding_entry_spread
             from app.strategies.plan_service import validate_funding_plan_markets
 
             validate_funding_plan_markets(plan)
+            if plan.action == StrategyInstructionAction.OPEN:
+                # Capability and market rules were already checked. This asks the
+                # economic question: does the basis still point at this position?
+                # It runs once, before the batch is claimed, and never rewrites it.
+                assert_funding_entry_spread(plan)
 
     _claim_funding_batch(
         instruction_id=instruction_id,
@@ -466,8 +475,9 @@ def _create_attempt(
             INSERT OR IGNORE INTO funding_perpetual_attempts (
                 id, batch_id, attempt_number, idempotency_key, limit_price, requested_quantity,
                 trade_command_id, order_id, status, cancel_requested_at,
-                cancel_terminal_at, failure_reason, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 'declared', NULL, NULL, NULL, ?, ?)
+                cancel_terminal_at, failure_reason, created_at, updated_at,
+                quote_bid, quote_ask, quote_at
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 'declared', NULL, NULL, NULL, ?, ?, ?, ?, ?)
             """,
             (
                 attempt_id,
@@ -477,6 +487,9 @@ def _create_attempt(
                 _decimal_text(limit_price),
                 _decimal_text(requested_quantity),
                 _utc_now(),
+                _utc_now(),
+                _decimal_text(quote["bid"]),
+                _decimal_text(quote["ask"]),
                 _utc_now(),
             ),
         )
@@ -842,7 +855,101 @@ def _submit_spot_release(
         )
 
 
+def _hedge_confirmed_fills_before_stop(*, instruction_id: str, batch_id: str) -> Decimal:
+    """Buy the Spot hedge for fills that already happened, before stopping.
+
+    A venue cancel, an expired TTL or a risk stop used to abandon the fills it
+    had already produced: the perpetual short stayed open while no Spot was
+    bought, so a bounded execution failure became a naked directional position.
+    Covering a fill that definitely happened reduces risk; it is not a new
+    position. Returns the quantity handed to the Spot leg (0 when nothing was
+    owed), and never raises - the caller is already on the failure path.
+
+    FOK is excluded on purpose: a partial FOK fill means the venue broke an
+    all-or-nothing deal, and that breach must stay visible instead of being
+    papered over with a hedge.
+    """
+
+    cumulative = _latest_perpetual_cumulative_fill(batch_id)
+    if cumulative <= 0 or _has_release_side_effect_failure(batch_id):
+        return Decimal("0")
+    with connection() as db:
+        row = db.execute(
+            "SELECT idempotency_key, strategy_instance_id, execution_plan_json "
+            "FROM strategy_runs WHERE id = ?",
+            (instruction_id,),
+        ).fetchone()
+        if row is None or not row["execution_plan_json"]:
+            return Decimal("0")
+        declared = _sum_decimal_rows(
+            db.execute(
+                "SELECT release_quantity FROM funding_spot_release_commands WHERE batch_id = ?",
+                (batch_id,),
+            ).fetchall(),
+            key="release_quantity",
+        )
+    try:
+        plan = ExecutionPlan.model_validate_json(row["execution_plan_json"])
+        legs = {leg.role: leg for leg in plan.legs}
+        perpetual_leg, spot_leg = legs[PERPETUAL_ROLE], legs[SPOT_ROLE]
+        if (
+            perpetual_leg.execution_policy == ExecutionPolicy.FOK
+            and cumulative < perpetual_leg.maximum_quantity
+        ):
+            # A partial FOK fill is a venue breach, not a bounded residual: FOK is
+            # all-or-nothing by contract, so anything short of the maximum means
+            # the venue broke the deal. Buying Spot here would turn a reported
+            # breach into a normal-looking hedged batch and hide the evidence, so
+            # the hedge stays un-released and the operator decides.
+            LOGGER.warning(
+                "Funding FOK partial fill %s of %s on batch %s: hedge left unreleased",
+                cumulative,
+                perpetual_leg.maximum_quantity,
+                batch_id,
+            )
+            return Decimal("0")
+        allowed = _allowed_cumulative_spot(
+            perpetual_cumulative_fill=cumulative,
+            perpetual_maximum_quantity=perpetual_leg.maximum_quantity,
+            spot_leg=spot_leg,
+        )
+        if allowed - declared <= 0:
+            return Decimal("0")
+        claim = _claim_spot_release(
+            batch_id=batch_id,
+            perpetual_leg=perpetual_leg,
+            spot_leg=spot_leg,
+            cumulative_perpetual_fill=cumulative,
+        )
+        if claim is None or claim.status != "claimed":
+            return Decimal("0")
+        _submit_spot_release(
+            instruction_id=instruction_id,
+            batch_id=batch_id,
+            strategy_instance_id=str(row["strategy_instance_id"]),
+            request_idempotency_key=str(row["idempotency_key"]),
+            spot_leg=spot_leg,
+            child_id=claim.child_id,
+            quantity=claim.release_quantity,
+        )
+    except Exception:  # noqa: BLE001 - the stop reason must survive this attempt
+        LOGGER.exception("Funding hedge-before-stop failed for batch %s", batch_id)
+        return Decimal("0")
+    LOGGER.warning(
+        "Funding stop covered %s perpetual fill with a Spot release on batch %s",
+        cumulative,
+        batch_id,
+    )
+    return claim.release_quantity
+
+
 def _manual_intervention(instruction_id: str, batch_id: str, reason: str):
+    # Cover the confirmed fills first. Without this, "stopped" also meant
+    # "one-legged": the operator inherited an unhedged perpetual position that
+    # the strategy itself could still have neutralised.
+    covered = _hedge_confirmed_fills_before_stop(instruction_id=instruction_id, batch_id=batch_id)
+    if covered > 0:
+        reason = f"{reason}（已按已成交数量补现货 {covered} 以对冲）"
     update_batch_status(
         batch_id,
         "manual_intervention",

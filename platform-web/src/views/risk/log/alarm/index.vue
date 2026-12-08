@@ -18,10 +18,6 @@
   </div>
 </template>
 <script lang="tsx" setup>
-  import { ref } from 'vue';
   import ProductPane from './components/Product.vue';
-  import ServerPane from './components/Server.vue';
-  import { Tabs, TabPane } from 'ant-design-vue';
 
-  const activeKey = ref('2');
 </script>

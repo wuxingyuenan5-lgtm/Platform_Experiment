@@ -567,6 +567,68 @@ def test_sync_resets_unrealized_pnl_when_authoritative_position_is_flat(
     assert dict(row) == {"realized_pnl": "2", "trading_pnl": "0", "fees": "0.5"}
 
 
+def test_spot_inventory_becomes_a_position_leg_from_balances(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """Venues report perps only, and briefly report a reverse-signed spot leg
+    while a sell settles. The balance section is the truth for spot inventory."""
+
+    bootstrap(tmp_path)
+    account = "bybit-live-main"
+    snapshot = base_snapshot(account)
+    balances = cast(list[dict[str, Any]], snapshot["balances"])
+    balances.append(
+        {
+            "source": "runtime-test",
+            "externalBalanceId": f"{account}:BTC:1",
+            "accountId": account,
+            "equity": "0.001001",
+            "availableBalance": "0.001001",
+            "currency": "BTC",
+            "asOf": snapshot["asOf"],
+            "dataQualityState": "complete",
+        }
+    )
+    snapshot["positions"] = [
+        {
+            "accountId": account,
+            "instrumentId": "instrument_btc_usdt",
+            "netQuantity": "-0.001001",
+            "averagePrice": "64500",
+            "asOf": snapshot["asOf"],
+        }
+    ]
+    monkeypatch.setattr(
+        "app.live_venue_snapshot_sync.runtime_get", lambda path, params=None: StubResponse(snapshot)
+    )
+    assert sync_venue_snapshots(account).overall_status == "synced"
+    with connection() as db:
+        rows = {
+            str(row["instrument_id"]): dict(row)
+            for row in db.execute(
+                "SELECT instrument_id, net_quantity, average_price FROM positions "
+                "WHERE account_id = ?",
+                (account,),
+            )
+        }
+    assert rows["instrument_btc_usdt"]["net_quantity"] == "0.001001"
+    # Spot inventory has no venue cost basis; the average price must stay empty.
+    assert rows["instrument_btc_usdt"]["average_price"] is None
+
+    balances[1]["equity"] = "0"
+    snapshot["positions"] = []
+    assert sync_venue_snapshots(account).overall_status == "synced"
+    with connection() as db:
+        remaining = [
+            str(row["instrument_id"])
+            for row in db.execute(
+                "SELECT instrument_id FROM positions WHERE account_id = ?", (account,)
+            )
+        ]
+    assert "instrument_btc_usdt" not in remaining
+
+
 def test_sync_persists_unmapped_mt5_monitoring_identity_without_duplicates(
     monkeypatch,
     tmp_path: Path,

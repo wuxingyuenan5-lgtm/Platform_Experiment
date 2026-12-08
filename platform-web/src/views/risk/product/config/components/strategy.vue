@@ -48,7 +48,7 @@
   import { SimpleContainer } from '@/components/Container';
   import { BasicTable, useTable } from '@/components/Table';
   import { getStrategyColumns } from '../data';
-  import { Button } from 'ant-design-vue';
+  
   import EditModal from './strategyEdit.vue';
   import { ref } from 'vue';
   import { getProductConfig, postProductConfig } from '@/api/risk/settings';
@@ -68,7 +68,7 @@
 
   const curCreate = ref<any>();
   const editModal = ref();
-  const [registerTable, { reload, getForm }] = useTable({
+  const [registerTable, {reload}] = useTable({
     useSearchForm: false,
     immediate: true,
     api: getProductConfig,

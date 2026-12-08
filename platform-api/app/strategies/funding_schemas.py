@@ -119,6 +119,7 @@ class FundingPositionGroupResponse(BaseModel):
     openInstructionId: str
     batchId: str
     status: str
+    openedAt: str | None = None
     perpetualSymbol: str
     spotSymbol: str
     perpetualSide: str
@@ -146,5 +147,7 @@ class FundingPositionGroupResponse(BaseModel):
     fundingFees: Decimal | None
     fees: Decimal | None
     pnl: Decimal | None
+    # Why `pnl` is null, plus the basis comparison that explains a non-null one.
+    pnlDetail: dict[str, Any] | None = None
     asOf: str
     workspaceState: dict[str, Any]

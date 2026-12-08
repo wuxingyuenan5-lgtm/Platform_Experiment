@@ -7,7 +7,7 @@ export default defineComponent({
   setup(props) {
     const curClass = ref('');
     const style = computed(() => {
-      const _style = {
+      const _style: Record<string, string> = {
         height: 'inherit',
         display: 'flex',
         alignItems: 'center',

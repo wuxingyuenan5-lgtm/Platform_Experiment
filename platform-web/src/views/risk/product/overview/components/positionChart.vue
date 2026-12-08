@@ -17,7 +17,7 @@
 </template>
 <script lang="tsx" setup>
   import { SimpleContainer } from '@/components/Container';
-  import { nextTick, ref, Ref, watch } from 'vue';
+  import {ref, Ref, watch} from 'vue';
   // import { getExecutionAllPositions } from '@/api/risk/execution';
   import { useECharts } from '@/hooks/web/useECharts';
   import { formateNumStr, formatNumberWithUnit } from '@/utils/formate';
@@ -44,7 +44,7 @@
     },
   });
   const chartRef = ref<HTMLDivElement | null>(null);
-  const { setOptions, getInstance } = useECharts(chartRef as Ref<HTMLDivElement>);
+  const {setOptions} = useECharts(chartRef as Ref<HTMLDivElement>);
   const dataSoure = ref<any>([]);
   // 当前币种
   const currency = ref('CNY');

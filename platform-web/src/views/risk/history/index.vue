@@ -69,6 +69,7 @@
   import { getProductColumns } from './data';
   import { Select, RangePicker, Button, Input } from 'ant-design-vue';
   import { reactive, computed, ref, watch } from 'vue';
+  import type { Dayjs } from 'dayjs';
   import { useUserStore } from '@/store/modules/user';
   import {
     platformOptions,
@@ -92,7 +93,14 @@
   // console.log('productOption-----', productOption);
   const loadingExport = ref(false);
 
-  const searchInfo = reactive({
+  const searchInfo = reactive<{
+    productCode?: string;
+    platform?: string;
+    checkCode?: string;
+    dataType?: string;
+    metricCode?: string;
+    timeRange?: [Dayjs, Dayjs];
+  }>({
     productCode: undefined, // 必传
     platform: undefined, // 非必传
     checkCode: undefined, // 非必传
@@ -100,7 +108,7 @@
     metricCode: undefined,
     timeRange: undefined,
   });
-  const [registerTable, { reload, getForm }] = useTable({
+  const [registerTable, { reload }] = useTable({
     useSearchForm: false,
     immediate: true,
     api: getProductData,
@@ -110,7 +118,7 @@
         ...searchInfo,
       };
 
-      if (searchInfo?.timeRange?.length > 0) {
+      if (searchInfo.timeRange && searchInfo.timeRange.length > 0) {
         _params.startTime = searchInfo?.timeRange?.[0]?.format('YYYY-MM-DD') + ' 00:00:00';
         _params.endTime = searchInfo?.timeRange?.[1]?.format('YYYY-MM-DD') + ' 23:59:59';
       }
@@ -149,7 +157,7 @@
     () => productOption.value,
     (cur) => {
       if (cur?.length > 0) {
-        searchInfo.productCode = cur[0]?.value;
+        searchInfo.productCode = cur[0]?.value as string | undefined;
       }
     },
     { immediate: true, deep: true },

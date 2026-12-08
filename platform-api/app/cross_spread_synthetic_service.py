@@ -10,9 +10,11 @@ from app import cross_spread_exit_service as market_helpers
 from app import monitor_health
 from app.config import get_settings
 from app.cross_spread import (
+    STRATEGY_INSTANCE_ID,
     assert_cross_spread_live_execution_enabled,
     assert_cross_spread_market_executable,
     assert_cross_spread_native_trading_rules,
+    cross_spread_open_balances_ready,
     get_cross_spread_snapshot,
     submit_cross_spread_market_command,
 )
@@ -60,6 +62,7 @@ from app.cross_spread_open_trigger_repository import (
     claim_open_trigger,
     create_open_trigger,
     finish_open_trigger,
+    find_open_trigger_by_idempotency,
     list_pending_open_triggers,
 )
 from app.cross_spread_order_intent import (
@@ -87,7 +90,10 @@ def open_cross_spread_market(request: CrossSpreadMarketOpenRequest) -> CrossSpre
     if (
         intent.execution_type != "MARKET"
         and limit_execution is not None
-        and not limit_execution.currently_executable
+        and (
+            not limit_execution.currently_executable
+            or not cross_spread_open_balances_ready()
+        )
     ):
         key = request.idempotency_key or (
             f"open-trigger:{request.direction}:{request.quantity_oz}:"
@@ -116,25 +122,43 @@ def open_cross_spread_market(request: CrossSpreadMarketOpenRequest) -> CrossSpre
                 createdAt=pending["created_at"],
             ),
         )
+    return _dispatch_open(request, intent, limit_execution)
+
+
+def _dispatch_open(
+    request: CrossSpreadMarketOpenRequest,
+    intent: SyntheticOrderIntent,
+    limit_execution: CrossSpreadFokPrice | None,
+) -> CrossSpreadOpenResult:
     command_request = CrossSpreadMarketCommandRequest(
         action=command_action(intent),
         quantityOz=request.quantity_oz,
     )
-    if intent.execution_type == "MARKET":
-        batch = submit_cross_spread_market_command(
-            command_request,
-            idempotency_key=request.idempotency_key,
-        )
-    else:
-        assert limit_execution is not None
-        batch = _submit_limit_batch(
-            command_request,
-            limit_strategy=request.limit_strategy,
-            bybit_limit_price=limit_execution.bybit_limit_price,
-            max_adverse_spread=request.max_adverse_spread,
-            target_spread=limit_execution.limit_spread,
-            idempotency_key=request.idempotency_key,
-        )
+    try:
+        if intent.execution_type == "MARKET":
+            batch = submit_cross_spread_market_command(
+                command_request,
+                idempotency_key=request.idempotency_key,
+            )
+        else:
+            assert limit_execution is not None
+            batch = _submit_limit_batch(
+                command_request,
+                limit_strategy=request.limit_strategy,
+                bybit_limit_price=limit_execution.bybit_limit_price,
+                max_adverse_spread=request.max_adverse_spread,
+                target_spread=limit_execution.limit_spread,
+                idempotency_key=request.idempotency_key,
+            )
+    except HTTPException as exc:
+        if not request.idempotency_key or not 400 <= exc.status_code < 500:
+            raise
+        batch_id = find_batch_by_idempotency_key(f"instruction:{request.idempotency_key}")
+        if batch_id is None:
+            raise
+        batch = get_execution_batch(batch_id)
+        if batch.status != "failed" or batch.strategy_instance_id != STRATEGY_INSTANCE_ID:
+            raise
 
     return _open_result_from_batch(
         batch,
@@ -380,14 +404,38 @@ def _recover_open_by_idempotency(
 ) -> CrossSpreadOpenResult | None:
     if request.idempotency_key is None:
         return None
-    existing_batch_id = find_batch_by_idempotency_key(request.idempotency_key)
+    trigger = find_open_trigger_by_idempotency(request.idempotency_key)
+    if trigger is not None and trigger["execution_batch_id"] is None:
+        if trigger["status"] == "failed":
+            raise HTTPException(409, trigger["failure_reason"] or "Cross-spread opening failed")
+        return CrossSpreadOpenResult(
+            orderIntent=_intent_response(intent),
+            pendingTrigger=CrossSpreadPendingOpenTriggerResponse(
+                triggerId=trigger["id"],
+                direction=trigger["direction"],
+                quantityOz=trigger["quantity_oz"],
+                limitSpread=trigger["limit_spread"],
+                limitStrategy=trigger["limit_strategy"],
+                status=trigger["status"],
+                createdAt=trigger["created_at"],
+            ),
+        )
+    existing_batch_id = (
+        trigger["execution_batch_id"]
+        if trigger is not None
+        else find_batch_by_idempotency_key(f"instruction:{request.idempotency_key}")
+        or find_batch_by_idempotency_key(request.idempotency_key)
+    )
     if existing_batch_id is None:
         return None
+    batch = get_execution_batch(existing_batch_id)
+    if batch.status not in {"hedged", "completed", "failed"}:
+        raise HTTPException(409, f"Original cross-spread opening is unresolved ({batch.status})")
     return _open_result_from_batch(
-        get_execution_batch(existing_batch_id),
+        batch,
         request=request,
         intent=intent,
-        limit_execution=_prepare_limit_execution(intent, request.limit_spread),
+        limit_execution=None,
     )
 
 
@@ -793,7 +841,15 @@ def _evaluate_pending_open_triggers() -> None:
             intent = build_open_intent(
                 request.direction, request.execution_mode, trigger_reason="STRATEGY"
             )
-            pricing = _prepare_limit_execution(intent, request.limit_spread, allow_unmet=True)
+            if not cross_spread_open_balances_ready():
+                continue
+            try:
+                pricing = _prepare_limit_execution(intent, request.limit_spread, allow_unmet=True)
+            except HTTPException as exc:
+                if exc.status_code == 503:
+                    # No executable snapshot yet; the original trigger is still pending.
+                    continue
+                raise
             if (
                 pricing is None
                 or not pricing.currently_executable
@@ -801,11 +857,13 @@ def _evaluate_pending_open_triggers() -> None:
             ):
                 continue
             try:
-                result = open_cross_spread_market(
-                    request.model_copy(
-                        update={"idempotency_key": f"{row['idempotency_key']}:triggered"}
-                    )
+                triggered_request = request.model_copy(
+                    update={"idempotency_key": f"{row['idempotency_key']}:triggered"}
                 )
+                result = _recover_open_by_idempotency(triggered_request, intent)
+                if result is None:
+                    market_helpers._assert_open_execution_resolved()
+                    result = _dispatch_open(triggered_request, intent, pricing)
                 finish_open_trigger(
                     row["id"],
                     execution_batch_id=(

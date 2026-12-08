@@ -238,10 +238,32 @@ def _persist_balances(db, account_id: str, balances: list[dict[str, object]]) ->
     return written
 
 
+def _spot_instrument_by_currency(db, base_currency: str) -> dict[str, str]:
+    """Map a coin to the spot instrument that holds it on this account.
+
+    Venues report perpetual positions but not spot inventory, so the spot leg has
+    to be rebuilt from the balance section. Only spot instruments quoted in the
+    account currency are eligible: BTCUSDT inventory belongs to a USDT account.
+    """
+
+    rows = db.execute(
+        """
+        SELECT id, base_currency FROM instruments
+        WHERE instrument_type = 'crypto_spot' AND quote_currency = ?
+        """,
+        (base_currency,),
+    ).fetchall()
+    return {str(row["base_currency"]).upper(): str(row["id"]) for row in rows}
+
+
 def _persist_positions(
     db,
     account_id: str,
     positions: list[dict[str, object]],
+    *,
+    balances: list[dict[str, object]] | None = None,
+    base_currency: str | None = None,
+    as_of: str | None = None,
 ) -> tuple[int, dict[str, Decimal]]:
     written = 0
     previously_observed = db.execute(
@@ -255,10 +277,32 @@ def _persist_positions(
     unrealized_by_instrument: dict[str, Decimal] = {
         str(row["instrument_id"]): Decimal("0") for row in previously_observed
     }
+    spot_by_currency = _spot_instrument_by_currency(db, base_currency) if base_currency else {}
+    spot_instrument_ids = set(spot_by_currency.values())
+    # A coin that shows up in the balance section is authoritative for the spot
+    # leg. Venues briefly report a reverse-signed spot "position" while a sell
+    # settles; that phantom is not exposure and must not reach the position table.
+    balanced_coins = {
+        str(balance.get("currency") or "").upper()
+        for balance in (balances or [])
+        if balance.get("currency")
+    }
     db.execute("DELETE FROM positions WHERE account_id = ?", (account_id,))
     grouped: dict[str, list[dict[str, object]]] = {}
     for position in positions:
-        grouped.setdefault(str(position["instrumentId"]), []).append(position)
+        instrument_id = str(position["instrumentId"])
+        if instrument_id in spot_instrument_ids:
+            report_currency = next(
+                (
+                    currency
+                    for currency, mapped in spot_by_currency.items()
+                    if mapped == instrument_id
+                ),
+                None,
+            )
+            if report_currency is not None and report_currency in balanced_coins:
+                continue
+        grouped.setdefault(instrument_id, []).append(position)
     for instrument_id, rows in grouped.items():
         quantities = [_as_decimal(row["netQuantity"]) for row in rows]
         quantity = sum(quantities, Decimal("0"))
@@ -291,6 +335,30 @@ def _persist_positions(
             ),
         )
         written += len(rows)
+    for balance in balances or []:
+        currency = str(balance.get("currency") or "").upper()
+        instrument_id = spot_by_currency.get(currency)
+        if instrument_id is None:
+            continue
+        quantity = _as_decimal(balance.get("equity"))
+        if quantity == 0:
+            continue
+        # Spot inventory carries no venue-supplied cost basis, so the average
+        # price stays empty rather than being guessed from recent fills.
+        db.execute(
+            "INSERT INTO positions "
+            "(account_id,instrument_id,net_quantity,average_price,updated_at) "
+            "VALUES (?,?,?,?,?)",
+            (
+                account_id,
+                instrument_id,
+                str(quantity),
+                None,
+                str(balance.get("asOf") or as_of or _iso_now()),
+            ),
+        )
+        unrealized_by_instrument[instrument_id] = Decimal("0")
+        written += 1
     return written, unrealized_by_instrument
 
 
@@ -856,10 +924,18 @@ def _sync_one_account(account_id: str, *, include_history: bool = True) -> dict[
             ):
                 raise ValueError("Runtime snapshot clock or ordering is invalid")
             balance_count = _persist_balances(db, account_id, list(snapshot.get("balances") or []))
+            account_row = db.execute(
+                "SELECT base_currency FROM accounts WHERE id = ?", (account_id,)
+            ).fetchone()
             position_count, unrealized = _persist_positions(
                 db,
                 account_id,
                 list(snapshot.get("positions") or []),
+                balances=list(snapshot.get("balances") or []),
+                base_currency=(
+                    str(account_row["base_currency"]) if account_row is not None else None
+                ),
+                as_of=str(snapshot.get("asOf") or ""),
             )
             order_count = (
                 _persist_orders(db, account_id, list(snapshot.get("orders") or []))

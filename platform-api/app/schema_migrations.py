@@ -1357,6 +1357,42 @@ PLATFORM_MIGRATIONS += (
             "ALTER TABLE fills ADD COLUMN fee_quality TEXT",
         ),
     ),
+    Migration(
+        version=48,
+        name="funding-attempt-quote-snapshot",
+        statements=(
+            # A chase or FOK attempt is only reviewable against the quote it was
+            # priced from. The quote was read and discarded, so the record could
+            # not prove that the limit price tracked the book instead of drifting.
+            "ALTER TABLE funding_perpetual_attempts ADD COLUMN quote_bid TEXT",
+            "ALTER TABLE funding_perpetual_attempts ADD COLUMN quote_ask TEXT",
+            "ALTER TABLE funding_perpetual_attempts ADD COLUMN quote_at TEXT",
+        ),
+    ),
+    Migration(
+        version=49,
+        name="execution-record-fee-breakdown",
+        statements=(
+            # A spot leg pays its fee in the base asset while the perpetual leg
+            # pays in the quote asset. Only the quote-currency part was summed,
+            # so "手续费合计" understated the cost and disagreed with the legs.
+            # Keep the per-currency breakdown next to the quote-denominated total.
+            "ALTER TABLE execution_records ADD COLUMN fee_breakdown_json TEXT",
+        ),
+    ),
+    Migration(
+        version=50,
+        name="execution-record-books",
+        statements=(
+            # The record could prove a plan was executed but not what it cost:
+            # `pnl` and `fundingFees` were always null and there was no
+            # gross/fee/net/all-in row. Store the bookkeeping snapshot so the
+            # list can sort and filter by realised result without recomputing.
+            "ALTER TABLE execution_records ADD COLUMN realized_pnl TEXT",
+            "ALTER TABLE execution_records ADD COLUMN funding_fees TEXT",
+            "ALTER TABLE execution_records ADD COLUMN accounting_json TEXT",
+        ),
+    ),
 )
 
 

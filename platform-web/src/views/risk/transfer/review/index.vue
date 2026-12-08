@@ -116,7 +116,7 @@
     timeRange: undefined as [Dayjs, Dayjs] | undefined,
   };
   const searchInfo = reactive({ ...searchInfoInit });
-  const [registerTable, { reload, getForm }] = useTable({
+  const [registerTable, {reload}] = useTable({
     useSearchForm: false,
     immediate: true,
     api: getTransferRequests,

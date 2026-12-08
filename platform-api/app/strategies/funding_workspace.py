@@ -730,6 +730,7 @@ def _funding_group_snapshot(
         else "active"
     )
     funding_fees, trading_fees = _funding_fees_for_batch(batch_id)
+    pnl, pnl_detail = _realized_pnl_for_open(instruction_id, batch_id)
     net_spot = None
     fee_adjusted = False
     if spot.get("accountId"):
@@ -830,6 +831,7 @@ def _funding_group_snapshot(
         "instructionId": instruction_id,
         "batchId": batch_id,
         "status": workspace["executionState"],
+        "openedAt": instruction.get("createdAt"),
         "perpetualSymbol": perp["externalSymbol"],
         "spotSymbol": spot["externalSymbol"],
         "perpetualSide": perp["side"],
@@ -859,7 +861,8 @@ def _funding_group_snapshot(
         "lifecycleState": lifecycle_state,
         "fundingFees": _decimal_text(funding_fees),
         "fees": _decimal_text(trading_fees),
-        "pnl": None,
+        "pnl": _decimal_text(pnl),
+        "pnlDetail": pnl_detail,
         "asOf": instruction["updatedAt"],
         "workspaceState": workspace,
     }
@@ -954,6 +957,59 @@ def _funding_fees_for_batch(batch_id: str) -> tuple[Decimal | None, Decimal | No
     from app.strategy_financial_readmodel import batch_fee_totals
 
     return batch_fee_totals(batch_id)
+
+
+def _realized_pnl_for_open(
+    open_instruction_id: str, open_batch_id: str
+) -> tuple[Decimal | None, dict[str, Any] | None]:
+    """Realised result of the round trip, or an explicit reason it is unknown.
+
+    Showing 0 for "no close yet" would read as break-even, so the caller gets a
+    state instead of a number that cannot be trusted. Everything is best-effort:
+    the position snapshot must render even when the books cannot be read.
+    """
+
+    try:
+        return _realized_pnl_for_open_unsafe(open_instruction_id, open_batch_id)
+    except Exception:  # noqa: BLE001 - a bookkeeping gap must not hide the position
+        return None, {"state": "unavailable", "reason": "记账证据暂不可读"}
+
+
+def _realized_pnl_for_open_unsafe(
+    open_instruction_id: str, open_batch_id: str
+) -> tuple[Decimal | None, dict[str, Any] | None]:
+    with connection() as db:
+        row = db.execute(
+            "SELECT execution_batch_id FROM strategy_runs WHERE action = 'close' "
+            "AND execution_batch_id IS NOT NULL "
+            "AND json_extract(requested_parameters_json, '$.targetOpenInstructionId') = ? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (open_instruction_id,),
+        ).fetchone()
+    if row is None or not row["execution_batch_id"]:
+        return None, {"state": "open_only", "reason": "尚未平仓，未实现盈亏不可计"}
+    from app.funding_accounting import batch_book, round_trip
+
+    with connection() as db:
+        opened = batch_book(db, open_batch_id)
+        closed = batch_book(db, str(row["execution_batch_id"]))
+    if opened is None or closed is None:
+        return None, {"state": "incomplete", "reason": "开平仓成交证据不足"}
+    trip = round_trip(opened, closed)
+    result = trip["result"]
+    realized = result["realized"] or result.get("realizedExcludingFunding")
+    return (
+        Decimal(realized) if realized is not None else None,
+        {
+            "state": "complete" if trip["complete"] else "incomplete",
+            "pnlBasis": result.get("pnlBasis"),
+            "closeBatchId": trip["closeBatchId"],
+            "basis": trip["basis"],
+            "result": result,
+            "fundingSource": trip.get("fundingSource"),
+            "missing": trip["missing"],
+        },
+    )
 
 
 def _funding_account_binding() -> dict[str, str]:

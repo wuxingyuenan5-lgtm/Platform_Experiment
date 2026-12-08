@@ -149,6 +149,7 @@
             "
             :tabs="orderProfile.tabs"
             :tables="orderProfile.tables"
+            :desk="activeDesk"
             v-model:activeTab="activeRecordTab"
           />
         </section>
@@ -197,7 +198,11 @@
 
   const route = useRoute();
   const router = useRouter();
-  const activeRecordTab = ref('positions');
+  const activeRecordTab = ref(
+    typeof route.query.recordTab === 'string' && route.query.recordTab
+      ? route.query.recordTab
+      : 'positions',
+  );
 
   const sectionTabs = [
     { key: 'capital', label: '账户资金' },
@@ -617,11 +622,16 @@
       const warnings: string[] = [];
       if (['stalled', 'degraded'].includes(data.accountSync?.status))
         warnings.push('账户后台同步异常，保留最后成功数据');
+      // `crossExit` drives cross-venue spread only. Saying "自动止盈止损" without
+      // naming the strategy read as if the funding desk had stopped too, which
+      // is a different process (`fundingExit`).
       if (['stalled', 'degraded', 'starting'].includes(data.crossExit?.status))
-        warnings.push('止盈止损监控尚未完成有效评估，请核对退出计划');
-      if (data.crossExit?.status === 'disabled') warnings.push('自动止盈止损后台监控进程未启用');
+        warnings.push('跨所价差止盈止损监控尚未完成有效评估，请核对退出计划');
+      if (data.crossExit?.status === 'disabled') warnings.push('跨所价差自动止盈止损监控未启用');
       else if (data.crossExitExecutionEnabled === false)
-        warnings.push('止盈止损监控运行中；实盘执行闸门关闭，仅监控不下单');
+        warnings.push('跨所价差止盈止损监控运行中；实盘执行闸门关闭，仅监控不下单');
+      if (['stalled', 'degraded', 'unavailable'].includes(data.fundingExit?.status))
+        warnings.push('资费自动平仓监控异常，价差止盈止损可能不会触发');
       if (
         ['blocked', 'stalled', 'unavailable', 'degraded', 'recovering'].includes(
           data.watchdog?.status,
@@ -704,6 +714,13 @@
     },
     { immediate: true },
   );
+
+  // Keep the selected record tab in the URL: the execution-record detail page
+  // returns through it, and a reload should land on the same list.
+  watch(activeRecordTab, (tab) => {
+    if (route.query.recordTab === tab) return;
+    void router.replace({ query: { ...route.query, recordTab: tab } });
+  });
 </script>
 
 <style lang="less">

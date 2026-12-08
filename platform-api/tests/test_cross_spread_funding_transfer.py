@@ -93,15 +93,60 @@ def test_quote_uses_decimal_half_difference_and_never_turns_failure_into_zero(
     with TestClient(app) as client:
         unavailable = client.get(QUOTE_URL)
     assert unavailable.status_code == 200
-    assert unavailable.json()["bybitTransferable"]["amount"] is None
-    assert unavailable.json()["bybitTransferable"]["dataQualityState"] == "unavailable"
-    assert unavailable.json()["suggestedAmount"] is None
+    # A closed transfer API must not hide the balances it can still read: the
+    # operator needs both numbers (and the gap) to move funds by hand.
+    assert unavailable.json()["bybitTransferable"]["amount"] == "300"
+    assert unavailable.json()["bybitTransferable"]["dataQualityState"] == "complete"
+    assert unavailable.json()["mt5Withdrawable"]["amount"] == "100"
+    assert unavailable.json()["mt5Withdrawable"]["dataQualityState"] == "complete"
+    assert unavailable.json()["suggestedDirection"] == "bybit_to_mt5"
+    assert unavailable.json()["suggestedAmount"] == "100"
     assert unavailable.json()["mode"] == "unavailable"
+    assert (
+        unavailable.json()["readinessReason"]
+        == "BYBIT_WALLET_ACCOUNT_TRANSFER_PERMISSION_REQUIRED"
+    )
 
     with TestClient(app) as client:
         blocked = client.post(CREATE_URL, json=_payload(key="permission-blocked", amount="10"))
     assert blocked.status_code == 423
     assert "ACCOUNT_TRANSFER_PERMISSION_REQUIRED" in blocked.json()["detail"]
+
+
+def test_quote_reports_unavailable_balances_instead_of_inventing_them(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    get_settings().database_path = str(tmp_path / "funding-transfer-nobalance.db")
+    _configure_quote(monkeypatch)
+
+    def unavailable_readiness(
+        source_account_id: str,
+        destination_account_id: str,
+    ) -> dict[str, object]:
+        return _readiness(source_account_id, destination_account_id, ready=False)
+
+    monkeypatch.setattr(
+        "app.strategies.capital_transfer._runtime_transfer_readiness",
+        unavailable_readiness,
+    )
+
+    def broken_account_risk(account_id: str) -> dict[str, object]:
+        raise ValueError("account risk unavailable")
+
+    monkeypatch.setattr(
+        "app.strategies.capital_transfer._runtime_account_risk",
+        broken_account_risk,
+    )
+    with TestClient(app) as client:
+        quote = client.get(QUOTE_URL)
+    assert quote.status_code == 200
+    body = quote.json()
+    assert body["bybitTransferable"]["amount"] is None
+    assert body["mt5Withdrawable"]["amount"] is None
+    assert body["bybitTransferable"]["dataQualityState"] == "unavailable"
+    assert body["suggestedAmount"] is None
+    assert body["mode"] == "unavailable"
 
 
 @pytest.mark.parametrize(

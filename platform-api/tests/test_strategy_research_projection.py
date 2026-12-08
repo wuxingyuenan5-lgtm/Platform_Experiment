@@ -208,6 +208,59 @@ def test_spread_chart_preserves_exact_prices_and_breaks_gaps():
     ]
 
 
+def test_basis_point_satisfies_the_ohlc_contract():
+    from decimal import Decimal
+
+    from app.strategy_research_projection import basis_point_payload
+
+    payload = basis_point_payload(1795014960000, Decimal("63679.9"), Decimal("63708.6"))
+    assert payload["ohlc"]["midSpread"] == {
+        "open": "-28.7",
+        "high": "-28.7",
+        "low": "-28.7",
+        "close": "-28.7",
+    }
+    # The chart needs the source cadence to tell a real gap from a bucket edge.
+    assert payload["samplingIntervalMs"] == 60000
+    assert payload["basisSource"] == "same_bucket_historical_closes"
+
+
+def test_legacy_close_only_basis_rows_are_completed_on_read():
+    # 545k BTC minutes were projected before the payload carried open/high/low.
+    # Those rows still serve, so the response model must not reject them.
+    from app.strategy_research_projection import normalize_basis_point
+
+    legacy = {
+        "timeMs": "1795014960000",
+        "validDurationMs": 60000,
+        "quality": [],
+        "ohlc": {"midSpread": {"close": "-28.7"}},
+        "basisSource": "same_bucket_historical_closes",
+    }
+    fixed = normalize_basis_point(legacy)
+    assert fixed["ohlc"]["midSpread"] == {
+        "open": "-28.7",
+        "high": "-28.7",
+        "low": "-28.7",
+        "close": "-28.7",
+    }
+    assert fixed["samplingIntervalMs"] == 60000
+    assert legacy["ohlc"]["midSpread"] == {"close": "-28.7"}  # input not mutated
+
+
+def test_resampled_view_has_no_gap_at_each_regular_bucket():
+    from app.strategy_research_projection import spread_chart
+
+    # Rows resampled to 15m keep their source minute cadence (60000), so the
+    # renderer must compare against the requested interval instead.
+    rows = [
+        {"timeMs": str(base), "samplingIntervalMs": 60000, "ohlc": {"midSpread": {"close": "1"}}}
+        for base in (0, 900_000, 1_800_000)
+    ]
+    points = spread_chart(rows, 900_000)[0]["data"]
+    assert [p["value"][1] for p in points] == ["1", "1", "1"]
+
+
 def test_large_shard_projects_every_row_without_decoding_unused_raw_payloads(archive, monkeypatch):
     raw = event(1)
     raw.update(

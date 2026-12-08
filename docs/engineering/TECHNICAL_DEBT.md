@@ -11,10 +11,20 @@ This register contains only unresolved work with a concrete risk and trigger. Co
 
 ## TD-004 — Frontend inherited lint debt
 
-- **Status:** active, contained by no-new-debt checks.
-- **Risk:** untouched template modules still contain warnings.
-- **Trigger:** clean a module only when that module receives real product work.
-- **Protected rule:** no mass-formatting or behavior-changing cleanup PR.
+- **Status:** typecheck cleared (268 → 0 on `vue-tsc --noEmit`). ESLint now resolves and parses every source file: 957 files linted, 0 parse failures, ~1 minute. What remains is the findings themselves.
+- **Fixed — configuration:** the inherited `parserOptions.project: './tsconfig.*?.json'` could not match `tsconfig.json` (shared components are listed only there), so those files failed with "was not found by the project service". It also built several overlapping TypeScript programs (a full run took 14 minutes and still reported 59 parse failures). Type information is unusable here in principle: `tsc` has no `.vue` extension support, so no `.vue` file belongs to any project. No enabled rule needs types (`@typescript-eslint/recommended`, not the type-checked variant), so `project` is now `null`.
+- **Fixed — one real parse failure:** `src/views/strategy/execution-history/detail.vue` used a generic arrow `<T>(…) =>`. The parser enables JSX for every `.vue` script (most use `lang="tsx"`), so it read as a tag. It is now a function declaration, which is not ambiguous in either parse.
+- **Remaining:** 232 errors / 22 warnings — 225 are `prettier/prettier` (the tree was never formatted to this `.prettierrc`; only 19 are line-ending noise), 22 are unused declarations, plus 3 `import/newline-after-import` and a few vue template rules.
+- **Risk:** burning these down means a mass reformat touching ~145 files, so it stays out of scope until the Owner asks for it. Nothing here masks a behavior bug.
+- **Trigger:** adopt lint as a CI gate only after the formatting baseline is accepted and the per-module unused declarations are removed.
+- **Protected rule:** no mass-formatting or behavior-changing cleanup PR. The typecheck cleanup only removed declarations TypeScript had already proven unread (no runtime path touched) and was verified by `vite build`.
+
+## TD-007 — VxeTable component folder excluded from typecheck
+
+- **Status:** accepted.
+- **Risk:** `src/components/VxeTable/**` depends on vxe-table 4.4 type names that no longer exist (`FormItemContentRenderParams`, `RenderEmptyOptions`, `InterceptorClearActivedParams`). The folder is dead code: its only references in `registerGlobComp.ts` and `main.ts` are commented out.
+- **Protected rule:** keep it out of `tsconfig.json` `include` until the component is either adopted or deleted; do not "fix" the types by guessing the new vxe-table API.
+- **Trigger:** someone actually enables VXE tables, or the folder is removed.
 
 ## TD-005 — Progressive Python typing
 

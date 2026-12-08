@@ -62,6 +62,7 @@ class ExecutionEvent(BaseModel):
     fill_quantity: Decimal | None = None
     occurred_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     reason: str | None = None
+    guard_evidence: dict[str, str] | None = None
 
 
 class VenueOrderSnapshot(BaseModel):

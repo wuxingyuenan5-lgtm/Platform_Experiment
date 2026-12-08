@@ -45,17 +45,12 @@
   </SimpleContainer>
 </template>
 <script lang="tsx" setup>
-  import { ref, reactive, onMounted, watch, type Ref } from 'vue';
+  import {ref, watch, type Ref} from 'vue';
   import { SimpleContainer } from '@/components/Container';
   import { useECharts } from '@/hooks/web/useECharts';
-  import { Spin, Empty, Select, Segmented } from 'ant-design-vue';
+  import {Spin, Empty} from 'ant-design-vue';
   import { getProductNavplatformNetValueList } from '@/api/data/product';
-  import {
-    timeOptions3,
-    tradingTimeFilterOptions,
-    netValueTypeOptions,
-  } from '@/utils/options/basicOptions';
-  import { watchDebounced } from '@vueuse/shared';
+  
 
   const loadingContent = ref(false);
   const props = defineProps({
@@ -71,11 +66,6 @@
       type: Object as PropType<any>,
       default: () => ({}),
     },
-  });
-  const searchInfo = reactive({
-    // period: 'D',
-    // tradingTimeFilter: 1,
-    // is_dynamic: 1,
   });
   const chartData = ref([]);
   const chartRef = ref<HTMLDivElement | null>(null);

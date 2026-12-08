@@ -28,7 +28,7 @@
 </template>
 <script lang="tsx" setup>
   import { SimpleContainer } from '@/components/Container';
-  import { ref, Ref, onMounted, computed, watch } from 'vue';
+  import {ref, Ref, computed, watch} from 'vue';
   import { useECharts } from '@/hooks/web/useECharts';
   import { formateNumStr } from '@/utils/formate';
   import { Empty, Spin, Segmented } from 'ant-design-vue';
@@ -42,7 +42,7 @@
   const userStore = useUserStore();
   const userProducts = computed(() => userStore.getUserInfoAccount);
 
-  const props = defineProps({
+  defineProps({
     width: {
       type: String as PropType<string>,
       default: '100%',
@@ -59,7 +59,7 @@
   const { exchange } = usdDataExchange();
   // 当前单位
   const curUnit = ref('USD');
-  const { setOptions, getInstance } = useECharts(chartRef as Ref<HTMLDivElement>);
+  const {setOptions} = useECharts(chartRef as Ref<HTMLDivElement>);
   let list = [];
   function initChart() {
     setOptions({

@@ -36,7 +36,7 @@
     category: '',
     timeRange: [],
   });
-  const [registerTable, { reload, getForm }] = useTable({
+  const [registerTable, {reload}] = useTable({
     useSearchForm: false,
     immediate: false,
     // api: getMt5HistoryOrders,

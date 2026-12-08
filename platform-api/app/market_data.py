@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from threading import Lock
 from uuid import uuid4
@@ -75,11 +75,84 @@ def save_cross_spread_market_snapshot(
         )
 
 
+# Chart ranges for the cross-venue spread. The sampler writes one observation
+# per minute, so a range states two things: how far back to read, and how wide
+# one plotted bucket is. Bucketing here keeps the browser from loading 24 days
+# of rows just to draw 24 points, and it makes every tab show a different
+# series instead of relabelling the same tail of raw samples.
+CROSS_SPREAD_HISTORY_RANGES: dict[str, tuple[timedelta, timedelta]] = {
+    "1m": (timedelta(hours=6), timedelta(minutes=1)),
+    "5m": (timedelta(days=1), timedelta(minutes=5)),
+    "15m": (timedelta(days=3), timedelta(minutes=15)),
+    "1h": (timedelta(days=7), timedelta(hours=1)),
+    "4h": (timedelta(days=24), timedelta(hours=4)),
+    "1D": (timedelta(days=24), timedelta(days=1)),
+}
+
+
+def _history_point(row) -> CrossSpreadHistoryPointResponse:
+    return CrossSpreadHistoryPointResponse(
+        asOf=datetime.fromisoformat(row["observed_at"]),
+        longSpread=_optional_decimal(row["long_spread"]),
+        shortSpread=_optional_decimal(row["short_spread"]),
+        bybitMid=_optional_decimal(row["left_mid"]),
+        mt5Mid=_optional_decimal(row["right_mid"]),
+    )
+
+
+def _bucket_history(
+    rows,
+    bucket: timedelta,
+) -> list[CrossSpreadHistoryPointResponse]:
+    """Collapse raw samples into one close point per bucket."""
+    width = max(1, int(bucket.total_seconds()))
+    buckets: dict[int, dict] = {}
+    for row in rows:
+        observed = datetime.fromisoformat(row["observed_at"])
+        if observed.tzinfo is None:
+            observed = observed.replace(tzinfo=UTC)
+        record = {
+            "asOf": observed,
+            "longSpread": _optional_decimal(row["long_spread"]),
+            "shortSpread": _optional_decimal(row["short_spread"]),
+            "bybitMid": _optional_decimal(row["left_mid"]),
+            "mt5Mid": _optional_decimal(row["right_mid"]),
+        }
+        previous = buckets.get(int(observed.timestamp()) // width)
+        # A bucket closes on its last observation that carries a spread. A
+        # bucket where every sample is one-sided keeps its final row so a real
+        # coverage gap stays visible instead of silently disappearing.
+        if previous is None or record["longSpread"] is not None or previous["longSpread"] is None:
+            buckets[int(observed.timestamp()) // width] = record
+    return [
+        CrossSpreadHistoryPointResponse(**buckets[key])
+        for key in sorted(buckets)
+    ]
+
+
 def list_cross_spread_market_history(
     *,
     strategy_key: str,
     limit: int = 200,
+    range_key: str | None = None,
 ) -> list[CrossSpreadHistoryPointResponse]:
+    if range_key is not None:
+        span = CROSS_SPREAD_HISTORY_RANGES.get(range_key)
+        if span is None:
+            raise ValueError(f"Unsupported cross-spread history range: {range_key}")
+        window, bucket = span
+        since = (datetime.now(UTC) - window).isoformat()
+        with connection() as db:
+            rows = db.execute(
+                """
+                SELECT observed_at, long_spread, short_spread, left_mid, right_mid
+                FROM market_spread_snapshots
+                WHERE strategy_key = ? AND observed_at >= ?
+                ORDER BY observed_at ASC, created_at ASC
+                """,
+                (strategy_key, since),
+            ).fetchall()
+        return _bucket_history(rows, bucket)
     with connection() as db:
         rows = db.execute(
             """
@@ -91,16 +164,7 @@ def list_cross_spread_market_history(
             """,
             (strategy_key, limit),
         ).fetchall()
-    return [
-        CrossSpreadHistoryPointResponse(
-            asOf=datetime.fromisoformat(row["observed_at"]),
-            longSpread=_optional_decimal(row["long_spread"]),
-            shortSpread=_optional_decimal(row["short_spread"]),
-            bybitMid=_optional_decimal(row["left_mid"]),
-            mt5Mid=_optional_decimal(row["right_mid"]),
-        )
-        for row in reversed(rows)
-    ]
+    return [_history_point(row) for row in reversed(rows)]
 
 
 def get_latest_cross_spread_market_snapshot(

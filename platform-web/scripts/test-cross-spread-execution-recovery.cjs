@@ -275,7 +275,25 @@ test('lost response and remount only read the original identity; unknown and abs
   assert.ok(f.reads.every((value) => value === key));
 });
 
-test('only explicit rejection plus authoritative absence releases an unaccepted intent', async () => {
+test('failed open response shows the failure and unlocks the next explicit open', async () => {
+  const f = fixture();
+  f.state.open = async () => ({
+    executionBatch: { status: 'failed', failureReason: 'Bybit Chase ended with zero fills' },
+  });
+  f.execution.prepareOpenDraft('short');
+  await settleAsyncWork();
+  await f.execution.confirmOrder();
+  assert.equal(f.recovery.readExecutionDraft(), null);
+  assert.equal(f.execution.executionMessage.value, 'Bybit Chase ended with zero fills');
+  assert.equal(f.execution.executionMessageTone.value, 'is-error');
+  f.execution.prepareOpenDraft('short');
+  await settleAsyncWork();
+  await f.execution.confirmOrder();
+  assert.equal(f.writes.length, 2);
+  assert.notEqual(f.writes[0].payload.idempotencyKey, f.writes[1].payload.idempotencyKey);
+});
+
+test('explicit rejection plus authoritative absence releases an unaccepted intent', async () => {
   const f = fixture();
   f.state.open = async () => {
     throw rejection();

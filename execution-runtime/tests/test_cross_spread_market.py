@@ -219,8 +219,8 @@ def test_cross_keeps_stale_quotes_for_monitoring_but_blocks_execution():
     result = snapshot(gateway)
     assert result.execution_state == "monitor_only"
     assert result.bybit.quote is not None and result.mt5.quote is not None
-    assert result.bybit.execution_block_reason == "quote_stale"
-    assert result.mt5.execution_block_reason == "quote_stale"
+    assert result.bybit.execution_block_reason == "quote_stale_old"
+    assert result.mt5.execution_block_reason == "quote_stale_old"
 
 
 def test_mt5_close_only_allows_close_but_not_open():

@@ -88,7 +88,7 @@ export function renderChartRangeSelector(options: {
   onStartChange: (value: number) => void;
   onEndChange: (value: number) => void;
 }) {
-  const { labels, values, startIndex, endIndex, minWindowSize, onStartChange, onEndChange } =
+  const {labels, startIndex, endIndex, minWindowSize, onStartChange, onEndChange} =
     options;
   if (labels.length <= 1) return null;
 

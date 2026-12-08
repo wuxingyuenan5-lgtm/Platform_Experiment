@@ -22,9 +22,9 @@
   </PanelContainer>
 </template>
 <script lang="tsx" setup>
-  import { watch, ref, reactive, computed, VNodeChild, toRaw } from 'vue';
+  import {computed, VNodeChild} from 'vue';
 
-  import { SimpleContainer, PanelContainer } from '@/components/Container';
+  import {PanelContainer} from '@/components/Container';
   import { AccountType } from '@/views/account/detail/type';
   import { riskLevelOptions } from '@/utils/options/basicOptions';
   import { formateNumStr } from '@/utils/formate';
@@ -45,14 +45,6 @@
     },
   });
   const riskLevelMap = getRiskLevelMap();
-  const msgImMap: any = {
-    二级: 'IMR超过阈值0.8，请检查！',
-    三级: 'IMR超过阈值1.0，请检查！',
-  };
-  const msgMmMap: any = {
-    二级: 'MMR超过阈值0.7，请勿新增仓位，立即检查！',
-    三级: 'MMR超过阈值0.8，请勿新增仓位，立即检查！',
-  };
   const curRecord = computed(() => {
     const item = props.record;
     if (item?.platform == AccountType.BALANCE) {
@@ -247,27 +239,6 @@
     );
   }
   // 分段式等级
-  function renderRiskLevel(data: any) {
-    const _levelCount = riskLevelOptions.length;
-    const _itemColor = riskLevelMap[data?.riskLevel];
-    const _index = _itemColor?.index || 0;
-    console.log('renderRiskLevel-----', _levelCount);
-
-    return (
-      <div class="flex items-center w-full gap-2">
-        {new Array(_levelCount).fill(0).map((item, index) => {
-          return (
-            <div
-              class="control-bg h-1 flex-1"
-              style={{
-                backgroundColor: index <= _index ? _itemColor?.color : '',
-              }}
-            ></div>
-          );
-        })}
-      </div>
-    );
-  }
   interface ProgressConfig {
     bg?: string;
     strokeColor: string;

@@ -11,8 +11,7 @@ import {
   targetOptions,
   directionOptions,
 } from '@/utils/options/basicOptions';
-import { formatToDateTime, formatToDate, dateUtil } from '@/utils/dateUtil';
-import SliderInput from '@/components/Input/SliderInput.vue';
+import {formatToDateTime} from '@/utils/dateUtil';
 import { formateNumStr, formatNumberWithCommas } from '@/utils/formate';
 import { useSymbolRisk } from '@/utils/options/useBasicOptions';
 import GhostButton from '@/components/Button/src/GhostButton.vue';
@@ -20,7 +19,7 @@ import { FormSchema } from '@/components/Form';
 
 export function getPositionColumns(cb: (data: any) => void): BasicColumn[] {
   // console.log('999----', options);
-  const { options } = useSymbolRisk();
+  const {} = useSymbolRisk();
 
   return [
     {

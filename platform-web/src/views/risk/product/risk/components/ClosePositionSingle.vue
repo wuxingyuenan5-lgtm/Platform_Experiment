@@ -78,7 +78,7 @@
   });
   const [registerEdit, { openModal, getOpen }] = useModal();
 
-  const [registerForm, { validate, resetSchema, resetFields, updateSchema, validateFields }] =
+  const [registerForm, {validate, resetSchema, resetFields, validateFields}] =
     useForm({
       baseColProps: {
         span: 24,

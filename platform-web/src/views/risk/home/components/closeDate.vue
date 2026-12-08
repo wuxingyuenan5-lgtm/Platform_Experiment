@@ -20,7 +20,7 @@
   const userProductsFuture = computed(() => {
     const _arr: any = [];
     userProducts.value?.forEach((itemProduct) => {
-      if (itemProduct?.children?.length > 0) {
+      if ((itemProduct?.children?.length ?? 0) > 0) {
         itemProduct?.children?.forEach((itemChild) => {
           if (itemChild?.platform === AccountType.SHFE) {
             _arr.push(itemChild);
@@ -32,7 +32,7 @@
   });
   // console.log('userProducts-----', userProducts);
 
-  const [registerTable, { reload, getForm }] = useTable({
+  const [registerTable] = useTable({
     useSearchForm: false,
     immediate: true,
     // dataSource: dataSoure,

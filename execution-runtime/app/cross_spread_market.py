@@ -24,6 +24,22 @@ _SNAPSHOT_CACHE: dict[object, tuple[float, CrossSpreadSnapshotResponse]] = {}
 _SNAPSHOT_CACHE_TTL_SECONDS = 1.0
 _SNAPSHOT_LOCK = Lock()
 _MAX_SOURCE_AGE_SECONDS = 30.0
+# A venue timestamp can legitimately look like it came "from the future": the
+# venue stamps the response before it reaches us, and the host clock differs
+# from venue time by tens of milliseconds plus network jitter. A small negative
+# age is transport noise, not staleness. Anything beyond this bound means the
+# host clock is wrong, so it still blocks writes -- but it reports a distinct
+# reason so the operator can tell "fix your clock" from "wait for a quote".
+_MAX_FUTURE_SKEW_SECONDS = 5.0
+
+
+def _quote_age_block_reason(age_seconds: float) -> str | None:
+    """Return a block reason for an implausible quote age, else None."""
+    if age_seconds > _MAX_SOURCE_AGE_SECONDS:
+        return "quote_stale_old"
+    if age_seconds < -_MAX_FUTURE_SKEW_SECONDS:
+        return "quote_stale_future"
+    return None
 
 
 def build_cross_spread_snapshot(
@@ -285,8 +301,9 @@ def _execution_capability(venue: str, quote) -> tuple[bool, bool, str | None]:
     payload = quote.raw_payload
     if venue == "mt5" and payload.get("tickFreshnessTracked") is True:
         quote_age = (now - quote_observed_at).total_seconds()
-        if quote_age < 0 or quote_age > _MAX_SOURCE_AGE_SECONDS:
-            return False, False, "quote_stale"
+        age_reason = _quote_age_block_reason(quote_age)
+        if age_reason is not None:
+            return False, False, age_reason
         observed_raw = payload.get("lastTickAdvanceObservedAt")
         if not isinstance(observed_raw, str):
             return False, False, "quote_stale"
@@ -297,12 +314,14 @@ def _execution_capability(venue: str, quote) -> tuple[bool, bool, str | None]:
         if observed_at.tzinfo is None or observed_at.utcoffset() is None:
             return False, False, "quote_stale"
         advance_age = (now - observed_at).total_seconds()
-        if advance_age < 0 or advance_age > _MAX_SOURCE_AGE_SECONDS:
-            return False, False, "quote_stale"
+        advance_reason = _quote_age_block_reason(advance_age)
+        if advance_reason is not None:
+            return False, False, advance_reason
     else:
         age = (now - source_time).total_seconds()
-        if age < 0 or age > _MAX_SOURCE_AGE_SECONDS:
-            return False, False, "quote_stale"
+        source_reason = _quote_age_block_reason(age)
+        if source_reason is not None:
+            return False, False, source_reason
     if venue == "bybit":
         return True, True, None
     account_allowed = payload.get("accountTradeAllowed")

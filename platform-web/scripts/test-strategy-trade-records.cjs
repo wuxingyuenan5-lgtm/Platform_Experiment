@@ -187,6 +187,44 @@ test('fills outside the loaded order window still group by their own instruction
   assert.equal(data.activity.rows.length, 2);
 });
 
+test('a closed round trip reports its holding duration instead of 持仓中 and keeps the batch for the detail link', () => {
+  const data = records.buildTradeRecords(
+    [
+      order({
+        orderId: 'open-perp',
+        instructionId: 'instruction-open',
+        batchId: 'batch-open',
+        createdAt: '2026-09-10T00:00:00Z',
+      }),
+      order({
+        orderId: 'close-perp',
+        instructionId: 'instruction-close',
+        batchId: 'batch-close',
+        action: 'close',
+        side: 'buy',
+        createdAt: '2026-09-10T04:00:00Z',
+      }),
+    ],
+    [],
+  );
+  const open = data.activity.rows.find((row) => row._action === 'open');
+  const close = data.activity.rows.find((row) => row._action === 'close');
+  assert.equal(open.holdingTime, '4小时0分');
+  assert.doesNotMatch(open.holdingTime, /持仓中/);
+  assert.equal(close.holdingTime, '4小时0分');
+  assert.equal(open._recordId, 'batch-open');
+  assert.equal(close._recordId, 'batch-close');
+});
+
+test('an open lot with no matching close keeps the 持仓中 marker', () => {
+  const data = records.buildTradeRecords(
+    [order({ batchId: 'batch-open', createdAt: '2026-09-10T00:00:00Z' })],
+    [],
+  );
+  assert.match(data.activity.rows[0].holdingTime, /^持仓中 /);
+  assert.equal(data.activity.rows[0]._recordId, 'batch-open');
+});
+
 function component() {
   const filename = path.resolve(
     __dirname,

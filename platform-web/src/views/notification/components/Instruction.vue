@@ -45,7 +45,7 @@
   });
   const emits = defineEmits(['unreadCountChange']);
   const listRef = ref();
-  const dataSource = ref([]);
+  const dataSource = ref<any[]>([]);
   const defaultExpandKeyCur = ref('');
   const loading = ref(false);
   const unreadCount = ref(0);

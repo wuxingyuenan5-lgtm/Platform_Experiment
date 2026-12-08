@@ -52,8 +52,14 @@
             <div
               ><span>下次结算</span><strong>{{ formatTime(context?.nextFundingTime) }}</strong></div
             >
-            <div
-              ><span>期现基差</span><strong>{{ context?.basis ?? '--' }}</strong></div
+            <div class="spread-kpi"
+              ><span>期现基差</span
+              ><strong
+                >{{ context?.basis ?? '--'
+                }}<small class="basis-note" :class="basisVerdict.tone">{{
+                  basisVerdict.short
+                }}</small></strong
+              ></div
             >
             <div class="spread-kpi"
               ><span>开仓可成交价差</span><strong>{{ executableSpreadOpen }}</strong
@@ -382,11 +388,11 @@
 
       <section class="panel history-panel">
         <div class="panel-title"><h3>执行记录</h3></div>
-        <table class="analysis-table">
+        <table class="analysis-table history-table">
           <thead
             ><tr
-              ><th>组合</th><th>已对冲</th><th>已平 / 剩余</th><th>资金费</th><th>手续费</th
-              ><th>状态</th></tr
+              ><th>操作时间</th><th>组合</th><th>已对冲</th><th>已平 / 剩余</th><th>资金费</th
+              ><th>手续费</th><th>状态</th></tr
             ></thead
           >
           <tbody>
@@ -396,25 +402,42 @@
               :class="{ 'row-clickable': !!item.batchId }"
               @click="openRecord(item)"
             >
-              <td>{{ item.perpetualSymbol }} / {{ item.spotSymbol }}</td>
+              <td>
+                <div v-if="item.openedAt" class="cell-stack">
+                  <strong>{{ formatClockDate(item.openedAt) }}</strong>
+                  <small>{{ formatClockTime(item.openedAt) }}</small>
+                </div>
+                <template v-else>--</template>
+              </td>
+              <td>
+                <div class="cell-stack cell-stack--pair">
+                  <strong><span class="leg-tag">永续</span>{{ item.perpetualSymbol }}</strong>
+                  <small><span class="leg-tag">现货</span>{{ item.spotSymbol }}</small>
+                </div>
+              </td>
               <td>{{ item.hedgedQuantity }}</td>
               <td
                 >{{ item.authoritativeClosedQuantity ?? '0' }} /
                 {{ item.remainingClosableQuantity ?? '0' }}</td
               >
               <td>{{ item.fundingFees ?? '--' }}</td>
-              <td>{{ item.fees ?? '--' }}</td>
+              <td>
+                <Tooltip v-if="item.fees != null" :title="feeTitle(item.fees)">
+                  <span class="cell-fee">{{ formatSixDecimals(item.fees) }}</span>
+                </Tooltip>
+                <template v-else>--</template>
+              </td>
               <td>{{ stateLabel(item.status) }}</td>
             </tr>
             <tr v-if="positionsLoading && !executionGroups.length"
-              ><td colspan="6" class="empty-cell"
+              ><td colspan="7" class="empty-cell"
                 ><span class="inline-loading"
                   ><i class="spinner-dot"></i>正在读取执行记录…</span
                 ></td
               ></tr
             >
             <tr v-else-if="!executionGroups.length"
-              ><td colspan="6" class="empty-cell">暂无执行记录</td></tr
+              ><td colspan="7" class="empty-cell">暂无执行记录</td></tr
             >
           </tbody>
         </table>
@@ -569,7 +592,7 @@
   import { computed, ref, watch } from 'vue';
   import { useRouter } from 'vue-router';
   import Decimal from 'decimal.js';
-  import { message } from 'ant-design-vue';
+  import { message, Tooltip } from 'ant-design-vue';
   import { useUserStore } from '@/store/modules/user';
   import FundingBasisPanel from './FundingBasisPanel.vue';
   import FundingExitSettings from './FundingExitSettings.vue';
@@ -794,6 +817,45 @@
       return '--';
     }
   }
+  /**
+   * Fees arrive as full-precision exchange receipts (e.g. 0.1000035526), so the
+   * list shows six decimals for scanning and the tooltip keeps the exact value.
+   */
+  function formatSixDecimals(value: unknown) {
+    if (value == null || value === '') return '--';
+    try {
+      const amount = new Decimal(String(value));
+      return amount.isFinite() ? amount.toFixed(6) : String(value);
+    } catch {
+      return String(value);
+    }
+  }
+  function feeTitle(value: unknown) {
+    return `${String(value)} USDT（完整值）`;
+  }
+  const clockFormatter = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const clockTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  function formatClockDate(value: unknown) {
+    if (!value) return '--';
+    const stamp = new Date(String(value));
+    return Number.isNaN(stamp.getTime()) ? '--' : clockFormatter.format(stamp);
+  }
+  function formatClockTime(value: unknown) {
+    if (!value) return '--';
+    const stamp = new Date(String(value));
+    return Number.isNaN(stamp.getTime()) ? '--' : clockTimeFormatter.format(stamp);
+  }
   const executableSpreadOpen = computed(() =>
     formatFourDecimals(props.context?.executableSpread?.open),
   );
@@ -809,6 +871,20 @@
   const fundingTone = computed(() =>
     fundingRateValue.value !== null && fundingRateValue.value < 0 ? 'red' : 'green',
   );
+  // The strategy buys spot and sells the perpetual, so it earns when the basis
+  // (perpetual minus spot) stays positive and converges. A negative basis means
+  // the carry works against the position from the first fill.
+  const basisVerdict = computed(() => {
+    const raw = props.context?.basis;
+    if (raw === null || raw === undefined || raw === '') {
+      return { label: '基差待更新', short: '待更新', tone: '' };
+    }
+    const value = Number(raw);
+    if (Number.isNaN(value)) return { label: '基差无法解析', short: '待更新', tone: '' };
+    return value > 0
+      ? { label: '永续溢价 · 本方向可开仓', short: '永续溢价', tone: 'is-favorable' }
+      : { label: '永续折价 · 本方向逆风', short: '永续折价', tone: 'is-adverse' };
+  });
   const readinessLabel = computed(() => {
     const state = props.context?.controlledLiveReadiness;
     if (!state) return '正在读取交易状态';
@@ -1165,6 +1241,21 @@
 
   .red {
     color: var(--strategy-danger) !important;
+  }
+
+  .basis-note {
+    margin-left: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+
+    &.is-favorable {
+      color: var(--strategy-danger);
+    }
+
+    &.is-adverse {
+      color: #b45309;
+    }
   }
 
   .data-badge {
@@ -1590,6 +1681,51 @@
 
   .positions-table {
     min-width: 1180px;
+  }
+
+  /* Execution history sits in the narrow right column: tighten cells so the
+     added timestamp column does not push the table past the panel edge. */
+  .history-panel {
+    overflow-x: auto;
+  }
+
+  .history-table th,
+  .history-table td {
+    padding: 10px 8px;
+  }
+
+  .cell-stack {
+    display: grid;
+    gap: 2px;
+    line-height: 1.3;
+  }
+
+  .cell-stack strong {
+    font-weight: 600;
+  }
+
+  .cell-stack small {
+    color: var(--strategy-text-3);
+    font-size: 11px;
+  }
+
+  .cell-stack--pair strong,
+  .cell-stack--pair small {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .leg-tag {
+    margin-right: 4px;
+    color: var(--strategy-text-faint);
+    font-size: 10px;
+    font-weight: 500;
+  }
+
+  .cell-fee {
+    font-variant-numeric: tabular-nums;
+    cursor: help;
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
   }
 
   .empty-cell {

@@ -6,6 +6,7 @@
     TreeItem,
     KeyType,
     CheckKeys,
+    ContextMenuItem,
     TreeActionType,
   } from './types/tree';
 
@@ -151,7 +152,7 @@
             Object.assign(contextMenuOptions, result);
           }
         } else {
-          contextMenuOptions.items = menuList;
+          contextMenuOptions.items = menuList as ContextMenuItem[];
         }
         if (!contextMenuOptions.items?.length) return;
         contextMenuOptions.items = contextMenuOptions.items.filter((item) => !item.hidden);
@@ -282,7 +283,7 @@
       });
 
       onMounted(() => {
-        const level = parseInt(props.defaultExpandLevel);
+        const level = parseInt(String(props.defaultExpandLevel));
         if (level > 0) {
           state.expandedKeys = filterByLevel(level);
         } else if (props.defaultExpandAll) {
@@ -291,15 +292,15 @@
       });
 
       watchEffect(() => {
-        state.expandedKeys = props.expandedKeys;
+        state.expandedKeys = props.expandedKeys as KeyType[];
       });
 
       watchEffect(() => {
-        state.selectedKeys = props.selectedKeys;
+        state.selectedKeys = props.selectedKeys as KeyType[];
       });
 
       watchEffect(() => {
-        state.checkedKeys = props.checkedKeys;
+        state.checkedKeys = props.checkedKeys as CheckKeys;
       });
 
       watch(
@@ -445,7 +446,7 @@
                 title={title}
                 search={search}
                 toolbar={toolbar}
-                helpMessage={helpMessage}
+                helpMessage={helpMessage as string | string[] | undefined}
                 onStrictlyChange={onStrictlyChange}
                 onSearch={handleSearch}
                 searchText={searchState.searchText}

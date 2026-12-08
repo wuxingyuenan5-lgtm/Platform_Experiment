@@ -28,7 +28,7 @@
   let curParams = {};
   const confirmLoading = ref(false);
 
-  const [registerForm, { validate, setFieldsValue, resetFields, updateSchema, validateFields }] =
+  const [registerForm, {validate, setFieldsValue, resetFields}] =
     useForm({
       baseColProps: {
         span: 24,

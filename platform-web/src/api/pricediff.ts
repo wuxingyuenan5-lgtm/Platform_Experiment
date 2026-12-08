@@ -1,5 +1,4 @@
 import { defHttp } from '@/utils/http/axios';
-import { PricediffModel } from './model/pricediffModel';
 
 enum Api {
   STRATEGYLIST = '/pricediff/strategyList/',

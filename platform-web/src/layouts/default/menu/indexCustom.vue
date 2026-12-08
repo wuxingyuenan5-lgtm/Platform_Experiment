@@ -18,7 +18,6 @@
   // import { useDesign } from '@/hooks/web/useDesign';
   import logoSvg from '@/assets/svg/logo.png';
   import { useI18n } from '@/hooks/web/useI18n';
-  import Icon from '@/components/Icon/Icon.vue';
   import { listenerRouteChange } from '@/logics/mitt/routeChange';
   import { REDIRECT_NAME } from '@/router/constant';
   import { getCurrentParentPath } from '@/router/menus';

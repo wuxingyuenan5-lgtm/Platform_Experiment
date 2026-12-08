@@ -36,7 +36,7 @@
 </template>
 <script lang="tsx" setup>
   import { SimpleContainer } from '@/components/Container';
-  import { Button, Select, Segmented } from 'ant-design-vue';
+  import {Select} from 'ant-design-vue';
   import { nextTick, reactive, ref } from 'vue';
   import { categoryTypeOptions } from '@/utils/options/basicOptions';
   import { BasicTable, useTable } from '@/components/Table';
@@ -64,9 +64,9 @@
     category: 'spot',
   });
   // 当前订单数据定时刷新
-  const { start, stop } = useIntervalCustom(reloadTable, { immediate: false, delay: 5000 });
+  const {stop} = useIntervalCustom(reloadTable, { immediate: false, delay: 5000 });
 
-  const [registerTableCurrent, { reload: reloadCurrent, setLoading: setLoadingCurrent }] = useTable(
+  const [registerTableCurrent, { reload: reloadCurrent }] = useTable(
     {
       // api: getExecutionOrder,
       immediate: false,
@@ -93,13 +93,6 @@
   function handleClick(params: any) {
     switch (params.type) {
       case 'cancel':
-        const _params = {
-          action: 'cancel',
-          accountId: props.account?.checkCode,
-          symbol: params.data.symbol,
-          orderId: params.data.orderId,
-          category: currentParame.category,
-        };
         // postExecutionOrderFn(_params);
         break;
     }

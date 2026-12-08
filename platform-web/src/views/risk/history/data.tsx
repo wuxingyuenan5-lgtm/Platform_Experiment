@@ -1,7 +1,7 @@
 import { BasicColumn } from '@/components/Table';
 import { TextTranslate } from '@/components/OptionTranslate';
 import { platformOptions, metricCodeOptions, dataTypeOptions } from '@/utils/options/basicOptions';
-import { formatToDateTime, formatToDate, dateUtil } from '@/utils/dateUtil';
+import {formatToDateTime} from '@/utils/dateUtil';
 
 export function getProductColumns(): BasicColumn[] {
   return [

@@ -208,7 +208,7 @@
 
     <section v-if="eventRows.length" class="report-section">
       <header
-        ><h3>今日关注与未来7天事件</h3><small>{{ report.events.kicker }}</small></header
+        ><h3>今日关注与未来7天事件</h3><small>{{ report.events?.kicker }}</small></header
       >
       <div class="table-wrap"
         ><table

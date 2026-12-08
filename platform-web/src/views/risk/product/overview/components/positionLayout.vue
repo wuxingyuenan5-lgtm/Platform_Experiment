@@ -10,13 +10,10 @@
   </div> -->
 </template>
 <script lang="tsx" setup>
-  import ProductRisk from '@/views/risk/home/components/productRisk.vue';
   import PositionElm from './position.vue';
-  import positionFutureElm from './positionFuture.vue';
-  import { AccountType } from '@/views/account/detail/type';
-  import PositionChartElm from './positionChart.vue';
+  
 
-  const props = defineProps({
+  defineProps({
     product: {
       type: Object as PropType<any>,
       default: () => ({}),

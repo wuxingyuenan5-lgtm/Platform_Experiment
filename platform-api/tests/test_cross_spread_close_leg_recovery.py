@@ -72,7 +72,9 @@ def failed_close(monkeypatch):
         "instruction:close:mt5_leg", reduce_only=True, position_id="ticket:target"
     )
     initialize_batch_risk("close", get_exit_plan("target").strategy_instance_id)
-    monkeypatch.setattr(recovery, "assert_live_account_execution_allowed", lambda *a: None)
+    monkeypatch.setattr(
+        recovery, "assert_live_account_execution_allowed", lambda *a, **k: None
+    )
     monkeypatch.setattr(trade_commands, "validate_trade_command_catalog", lambda *a: None)
     calls = []
 

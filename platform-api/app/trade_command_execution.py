@@ -113,6 +113,7 @@ def submit_order_through_runtime(
             side=request.side,
             order_type=request.order_type,
             command_id=resolved_command_id,
+            direction="close" if reduce_only else None,
             recorder=steps,
         )
     else:
@@ -121,6 +122,7 @@ def submit_order_through_runtime(
             request.instrument_id,
             request.quantity,
             request.price,
+            direction="close" if reduce_only else None,
             recorder=steps,
         )
 
@@ -292,17 +294,36 @@ def submit_order_through_runtime(
             payload={"commandId": resolved_command_id},
         )
         raise
+    for event in events:
+        evidence = event.get("guard_evidence")
+        if isinstance(evidence, dict):
+            reason = evidence.get("blockReason")
+            steps.record(
+                "ORDER_CROSS_SPREAD_GUARD",
+                BLOCKED if reason else PASSED,
+                reason_code="CROSS_SPREAD_GUARD_BLOCKED" if reason else None,
+                reason_detail=reason,
+                payload=evidence,
+            )
     steps.record(
         "ORDER_EVENTS_APPLIED",
         payload={
             "eventCount": len(events),
             "eventTypes": ",".join(
-                sorted({str(event.get("eventType") or event.get("type")) for event in events})
+                sorted({str(event["event_type"]) for event in events})
             ),
         },
     )
     order = get_order_response(order_id)
-    _record_order_final(steps, order, reason_detail=None)
+    rejection_reason = next(
+        (
+            str(event["reason"])
+            for event in reversed(events)
+            if event.get("event_type") == "order_rejected" and event.get("reason")
+        ),
+        None,
+    )
+    _record_order_final(steps, order, reason_detail=rejection_reason)
     return order
 
 

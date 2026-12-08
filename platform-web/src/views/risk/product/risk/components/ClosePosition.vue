@@ -44,7 +44,6 @@
   import { getExecutionPositions, postExecutionPositionsClose } from '@/api/risk/execution';
   import { useApiBasic } from '@/hooks/web/useApi';
   import { AccountType } from '@/views/account/detail/type';
-  import { useSymbolRisk } from '@/utils/options/useBasicOptions';
   import ClosePositionSingleModal from './ClosePositionSingle.vue';
   import GhostButton from '@/components/Button/src/GhostButton.vue';
   import { Empty } from 'ant-design-vue';
@@ -69,31 +68,12 @@
     y: 600,
   };
 
-  const visibleGoogle = ref(false); // google验证码
-  const refGoogle = ref();
   let curParams = {};
   // 单边平仓参数
   const curCreate = ref<any>();
   const closePositionSingleType = ref<any>();
   const closePositionSingleModal = ref<any>();
 
-  // 双边平仓基础配置
-  const imputProps = computed(() => {
-    const _config: any = {
-      placeholder: '请输入平仓数量',
-      precision: undefined,
-    };
-    // if (curSymbol.value && Object.prototype.hasOwnProperty.call(curSymbol.value, 'total')) {
-    //   _config.precision = (curSymbol.value?.total?.toString().split('.')[1] || '').length;
-    // }
-    console.log('双边平仓基础配置', _config, curSymbol);
-    if (curSymbolConfig.value) {
-      _config.precision = (curSymbolConfig.value?.lotSize?.toString().split('.')[1] || '').length;
-      _config.step = curSymbolConfig.value?.lotSize * 1;
-    }
-    return _config;
-  });
-  const { options: symbolOptionsBasic } = useSymbolRisk();
 
   const dataSource = ref([]);
   const [registerTable, { setLoading, setTableData }] = useTable({
@@ -145,11 +125,6 @@
   const curSymbol = computed(() => {
     return symbolOptions.value.find((item) => item.value == searchInfo.symbol);
   });
-  // 双边平仓-标的基本配置信息
-  const curSymbolConfig = computed(() => {
-    return symbolOptionsBasic.value?.find((item) => item.symbol == searchInfo.symbol);
-  });
-
   const useProjectConfig = useProjectConfigStore();
 
   function onSubmit(params: any) {

@@ -50,6 +50,7 @@ STAGE_LABELS: dict[str, str] = {
     "BATCH_RISK_SETTLED": "残余敞口结算",
     "BATCH_FINAL": "批次终态",
     "ORDER_REQUEST_VALIDATED": "订单请求校验",
+    "ORDER_REQUEST_NORMALIZED": "订单请求归一",
     "ORDER_LOCAL_CREATED": "本地建单",
     "GATE_ACCOUNT_LOOKUP": "账户存在性",
     "GATE_ACCOUNT_ELIGIBLE": "账户可交易状态",
@@ -68,6 +69,7 @@ STAGE_LABELS: dict[str, str] = {
     "GATE_RECONCILIATION": "对账差异",
     "ORDER_DISPATCH_STARTED": "提交执行运行时",
     "ORDER_DISPATCH_REJECTED": "运行时拒单",
+    "ORDER_CROSS_SPREAD_GUARD": "跨所行情与价差复检",
     "ORDER_EVENTS_APPLIED": "成交事件回写",
     "ORDER_FINAL": "订单终态",
 }
@@ -94,6 +96,7 @@ REASON_LABELS: dict[str, str] = {
     "EXECUTION_POLICY_REQUIRES_LIMIT": "执行策略要求限价单",
     "RUNTIME_REJECTED": "执行运行时拒绝",
     "RUNTIME_UNAVAILABLE": "执行运行时不可达",
+    "CROSS_SPREAD_GUARD_BLOCKED": "跨所复检未通过",
     "RESULT_UNKNOWN": "执行结果未知",
     "BATCH_BLOCKED_BY_ACTIVE_BATCH": "存在阻塞中的执行批次",
     "LEG_DEADLINE_EXCEEDED": "执行腿超时",
@@ -442,6 +445,7 @@ def list_execution_steps(
     order_id: str | None = None,
     command_ids: Sequence[str] | None = None,
     order_ids: Sequence[str] | None = None,
+    unbound_trace_id: str | None = None,
     limit: int = 500,
 ) -> dict[str, Any]:
     """Return the ordered timeline plus a compact summary of the failure point."""
@@ -457,33 +461,46 @@ def list_execution_steps(
 
     clauses: list[str] = []
     params: list[Any] = []
-    matched_by = "traceId"
     if trace_id:
         clauses.append("trace_id = ?")
         params.append(trace_id)
-    elif batch_id:
-        clauses.append("batch_id = ?")
-        params.append(batch_id)
-        matched_by = "batchId"
-    elif command_scope or order_scope:
-        # A batch is dispatched leg by leg. Each leg opens its own trace, so the
-        # batch timeline has to be the union across the legs. command_id is the
-        # only key present on every dispatched step, so it leads the match.
-        scope_clauses: list[str] = []
-        if command_scope:
-            scope_clauses.append(
-                "command_id IN (" + ",".join("?" for _ in command_scope) + ")"
-            )
-            params.extend(command_scope)
-        if order_scope:
-            scope_clauses.append("order_id IN (" + ",".join("?" for _ in order_scope) + ")")
-            params.extend(order_scope)
-        clauses.append("(" + " OR ".join(scope_clauses) + ")")
-        matched_by = "commandId"
+        matched_by = "traceId"
     else:
-        clauses.append("order_id = ?")
-        params.append(order_id)
-        matched_by = "orderId"
+        # A batch and its legs are one timeline. Batch stages carry no command
+        # id and each leg opens its own trace, so matching on the legs' commands
+        # alone dropped every batch stage from the record detail page. The batch
+        # id, the leg commands and the leg orders are therefore unioned.
+        scopes: list[str] = []
+        names: list[str] = []
+        if batch_id:
+            scopes.append("batch_id = ?")
+            params.append(batch_id)
+            names.append("batchId")
+        if command_scope:
+            scopes.append("command_id IN (" + ",".join("?" for _ in command_scope) + ")")
+            params.extend(command_scope)
+            names.append("commandId")
+        if order_scope:
+            scopes.append("order_id IN (" + ",".join("?" for _ in order_scope) + ")")
+            params.extend(order_scope)
+            names.append("orderId")
+        if order_id:
+            scopes.append("order_id = ?")
+            params.append(order_id)
+            names.append("orderId")
+        if unbound_trace_id:
+            # The stages before resource claim (request validation, risk
+            # preflight, account authorization) run before the batch id exists,
+            # so they are written with the run's trace only. Without them a
+            # cross-spread timeline started at step 16.
+            scopes.append("(trace_id = ? AND batch_id IS NULL)")
+            params.append(unbound_trace_id)
+            names.append("traceId")
+        if not scopes:
+            scopes.append("order_id = ?")
+            params.append(order_id)
+        clauses.append("(" + " OR ".join(scopes) + ")")
+        matched_by = "+".join(dict.fromkeys(names)) or "orderId"
 
     bounded = max(1, min(int(limit), 2000))
     with connection() as db:

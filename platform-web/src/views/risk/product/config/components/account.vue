@@ -39,14 +39,14 @@
   import CurTabs from '@/components/Tabs/src/curTabs.vue';
   import { BasicTable, useTable } from '@/components/Table';
   import { getStrategyColumns } from '../data';
-  import { Button } from 'ant-design-vue';
+  
   import EditModal from './accountEdit.vue';
   import { ref, computed, watch, nextTick } from 'vue';
   import { getAccountConfig, postAccountConfig } from '@/api/risk/settings';
   import { useApiBasic } from '@/hooks/web/useApi';
   import GoogleCode from '@/components/google/GoogleCode.vue';
   import { TypeGoogleCode } from '@/components/google/type';
-  import { useUserStore } from '@/store/modules/user';
+  
 
   const props = defineProps({
     // productId: {
@@ -96,7 +96,7 @@
 
   const curCreate = ref<any>();
   const editModal = ref();
-  const [registerTable, { reload, getForm }] = useTable({
+  const [registerTable, {reload}] = useTable({
     useSearchForm: false,
     immediate: false,
     api: getAccountConfig,

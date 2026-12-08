@@ -27,10 +27,18 @@ from app.execution_batches import (
     get_execution_batch,
     list_execution_batches,
 )
+from app.execution_manual_release import (
+    list_releasable_batches,
+    release_manual_batch,
+)
 from app.execution_records import get_execution_record_detail, list_execution_records
-from app.execution_schemas import FundingMarketCommandRequest
-from app.execution_steps import StepRecorder
-from app.execution_steps import list_execution_steps
+from app.execution_schemas import (
+    FundingMarketCommandRequest,
+    ManualInterventionBatchResponse,
+    ReleaseManualBatchRequest,
+    ReleaseManualBatchResponse,
+)
+from app.execution_steps import StepRecorder, list_execution_steps
 from app.funding import submit_funding_market_command
 from app.schemas import (
     CreateExecutionBatchRequest,
@@ -211,8 +219,11 @@ def create_trading_router(api_prefix: str) -> APIRouter:
     )
     def cross_spread_history(
         limit: int = Query(default=200, ge=1, le=1000),
+        range_key: Literal["1m", "5m", "15m", "1h", "4h", "1D"] | None = Query(
+            default=None, alias="range"
+        ),
     ) -> list[CrossSpreadHistoryPointResponse]:
-        return get_cross_spread_history(limit)
+        return get_cross_spread_history(limit, range_key)
 
     @router.post(
         f"{api_prefix}/trading/cross-spread/preflight",
@@ -335,10 +346,13 @@ def create_trading_router(api_prefix: str) -> APIRouter:
         tags=["trading"],
     )
     def configure_funding_exit_plan(
-        open_instruction_id: str, request: FundingExitPlanRequest, http_request: Request,
+        open_instruction_id: str,
+        request: FundingExitPlanRequest,
+        http_request: Request,
     ) -> FundingExitPlanResponse:
-        return configure_exit(open_instruction_id, request,
-                              actor=require_principal(http_request).user_id)
+        return configure_exit(
+            open_instruction_id, request, actor=require_principal(http_request).user_id
+        )
 
     @router.get(
         f"{api_prefix}/trading/funding/instructions",
@@ -531,5 +545,36 @@ def create_trading_router(api_prefix: str) -> APIRouter:
         if detail is None:
             raise HTTPException(status_code=404, detail="Execution record not found")
         return detail
+
+    @router.get(
+        f"{api_prefix}/trading/manual-intervention/batches",
+        response_model=list[ManualInterventionBatchResponse],
+        tags=["trading"],
+        summary="Batches stuck in manual intervention and why they cannot be released",
+    )
+    def manual_intervention_batches(
+        http_request: Request,
+    ) -> list[dict[str, object]]:
+        require_principal(http_request)
+        return list_releasable_batches()
+
+    @router.post(
+        f"{api_prefix}/trading/execution-batches/{{batch_id}}/release",
+        response_model=ReleaseManualBatchResponse,
+        tags=["trading"],
+        summary="Release a manual-intervention batch that provably has no exposure",
+    )
+    def release_execution_batch(
+        batch_id: str,
+        request: ReleaseManualBatchRequest,
+        http_request: Request,
+    ) -> dict[str, object]:
+        principal = require_principal(http_request)
+        return release_manual_batch(
+            batch_id=batch_id,
+            reason=request.reason,
+            actor=principal.user_id,
+            acknowledge_venue_unavailable=request.acknowledge_venue_unavailable,
+        )
 
     return router

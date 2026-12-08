@@ -1,7 +1,7 @@
-import { BasicColumn, FormSchema, FormProps } from '@/components/Table';
-import { TextTranslate } from '@/components/OptionTranslate';
+import {BasicColumn, FormSchema} from '@/components/Table';
+
 // import { serverStatusOptions } from '@/utils/options/basicOptions';
-import { formatToDateTime, formatToDate, dateUtil } from '@/utils/dateUtil';
+import {formatToDateTime} from '@/utils/dateUtil';
 
 export function getStrategyColumns(): BasicColumn[] {
   return [

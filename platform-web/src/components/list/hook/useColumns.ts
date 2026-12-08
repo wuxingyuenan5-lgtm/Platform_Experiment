@@ -1,6 +1,12 @@
-import type { BasicColumn, BaseTableProps, CellFormat, GetColumnsParams } from '../types/type';
 import type { PaginationProps } from '../types/pagination';
-import type { ComputedRef, computed, type Ref, ref, reactive, toRaw, unref, watch } from 'vue';
+import type { ComputedRef, Ref } from 'vue';
+import { computed, reactive, ref, toRaw, unref, watch } from 'vue';
+import type {
+  BasicColumn,
+  BasicTableProps,
+  CellFormat,
+  GetColumnsParams,
+} from '@/components/Table/src/types/table';
 // import { renderEditCell } from '../components/editable'
 // import { usePermission } from '@/hooks/web/usePermission'
 // import { useI18n } from '@/hooks/web/useI18n'
@@ -38,7 +44,7 @@ function handleChildren(children: BasicColumn[] | undefined, ellipsis: boolean) 
 }
 
 function handleIndexColumn(
-  propsRef: ComputedRef<BaseTableProps>,
+  propsRef: ComputedRef<BasicTableProps>,
   getPaginationRef: ComputedRef<boolean | PaginationProps>,
   columns: BasicColumn[],
 ) {
@@ -85,7 +91,7 @@ function handleIndexColumn(
   });
 }
 
-function handleActionColumn(propsRef: ComputedRef<BaseTableProps>, columns: BasicColumn[]) {
+function handleActionColumn(propsRef: ComputedRef<BasicTableProps>, columns: BasicColumn[]) {
   const { actionColumn } = unref(propsRef);
   if (!actionColumn) return;
 
@@ -101,7 +107,7 @@ function handleActionColumn(propsRef: ComputedRef<BaseTableProps>, columns: Basi
 }
 
 export function useColumns(
-  propsRef: ComputedRef<BaseTableProps>,
+  propsRef: ComputedRef<BasicTableProps>,
   getPaginationRef: ComputedRef<boolean | PaginationProps>,
 ) {
   const columnsRef = ref(unref(propsRef).columns) as unknown as Ref<BasicColumn[]>;
@@ -147,7 +153,7 @@ export function useColumns(
     const viewColumns = sortFixedColumn(unref(getColumnsRef));
 
     const mapFn = (column) => {
-      const { slots, customRender, format, edit, editRow, flag } = column;
+      const { slots, customRender, format, edit, flag } = column;
 
       if (!slots || !slots?.title) {
         column.customTitle = column.title;

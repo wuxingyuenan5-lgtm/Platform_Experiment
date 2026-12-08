@@ -19,6 +19,57 @@ from app.strategy_research_series import quantile, seconds_series, time_ms
 # persisted basis read model the single owner of the supported universe.
 FUNDING_BASIS_SYMBOLS = ("XAUT", "BTC", "ETH", "CRCL", "MSTR")
 
+BASIS_SAMPLING_INTERVAL_MS = 60000
+BASIS_SAMPLING_LABEL = "same_bucket_close_point_not_OHLC"
+
+
+def basis_point_payload(stamp: int, linear_close: Decimal, spot_close: Decimal) -> dict:
+    """One minute of basis built from that minute's two closing prices.
+
+    A close is a point, not a bar: the same value fills open/high/low/close so
+    the row still satisfies the OHLC response contract. ``samplingIntervalMs``
+    is what tells the chart this is a continuous 1-minute series; without it the
+    renderer assumed a 1-second cadence and drew a gap between every candle.
+    """
+    spread = str(linear_close - spot_close)
+    return {
+        "timeMs": str(stamp),
+        "validDurationMs": BASIS_SAMPLING_INTERVAL_MS,
+        "samplingIntervalMs": BASIS_SAMPLING_INTERVAL_MS,
+        "sampling": BASIS_SAMPLING_LABEL,
+        "quality": [],
+        "ohlc": {"midSpread": {"open": spread, "high": spread, "low": spread, "close": spread}},
+        "basisSource": "same_bucket_historical_closes",
+        "linearClose": str(linear_close),
+        "spotClose": str(spot_close),
+    }
+
+
+def normalize_basis_point(row: dict) -> dict:
+    """Complete close-only rows written before ``basis_point_payload`` existed.
+
+    The read model holds rows produced by earlier projectors, and re-projecting
+    545k BTC minutes to widen one field would be a rewrite for no new
+    information. The values are already correct; only the shape is short.
+    """
+    ohlc = row.get("ohlc")
+    mid = (ohlc or {}).get("midSpread") or {}
+    if {"open", "high", "low", "close"} <= set(mid):
+        return row
+    close = mid.get("close")
+    if close is None:
+        return row
+    normalized = dict(row)
+    normalized["ohlc"] = {
+        **(ohlc or {}),
+        "midSpread": {"open": close, "high": close, "low": close, "close": close},
+    }
+    normalized["samplingIntervalMs"] = (
+        row.get("samplingIntervalMs") or row.get("validDurationMs") or 1000
+    )
+    normalized.setdefault("sampling", BASIS_SAMPLING_LABEL)
+    return normalized
+
 
 def read_projection(
     kind, entity=None, start=0, end=9223372036854775807, interval_ms=None, limit=None
@@ -341,15 +392,7 @@ def project_next():
                     "funding_basis",
                     symbol_base,
                     stamp,
-                    {
-                        "timeMs": str(stamp),
-                        "validDurationMs": 60000,
-                        "quality": [],
-                        "ohlc": {"midSpread": {"close": str(linear_close - spot_close)}},
-                        "basisSource": "same_bucket_historical_closes",
-                        "linearClose": str(linear_close),
-                        "spotClose": str(spot_close),
-                    },
+                    basis_point_payload(stamp, linear_close, spot_close),
                 )
     values = [(k, e, t, p) for (k, e, t), p in updates.items()]
     # Bounded short transactions; cursor advances only after every upsert is durable.
@@ -439,15 +482,7 @@ def project_funding_basis_next(batch_size: int = 5000):
             ):
                 continue
             symbol_base = str(linear["symbol"]).removesuffix("USDT")
-            payload = {
-                "timeMs": str(stamp),
-                "validDurationMs": 60000,
-                "quality": [],
-                "ohlc": {"midSpread": {"close": str(linear_close - spot_close)}},
-                "basisSource": "same_bucket_historical_closes",
-                "linearClose": str(linear_close),
-                "spotClose": str(spot_close),
-            }
+            payload = basis_point_payload(stamp, linear_close, spot_close)
             values.append(
                 ("funding_basis", symbol_base, stamp, json.dumps(payload, separators=(",", ":")))
             )
@@ -575,14 +610,22 @@ def history_chart(prices, settlements, broker, display_ms, funding_indications=N
     return chart
 
 
-def spread_chart(rows):
+def spread_chart(rows, interval_ms: int | None = None):
+    """Plot one row per returned bucket, breaking the line only where data is missing.
+
+    `interval_ms` is the cadence the caller asked for. Rows are resampled to it,
+    so a row's own `samplingIntervalMs` (e.g. 60000 for minute candles) says how
+    often the source was sampled, not how far apart the returned buckets are.
+    Comparing against the source cadence marked every bucket boundary in a 15m
+    or 1h view as a gap.
+    """
     series = []
     for key, name in (("midSpread", "中间价差"), ("buySpread", "买价差"), ("sellSpread", "卖价差")):
         points = []
         previous = None
         for row in rows:
             at = int(row["timeMs"])
-            interval = row.get("samplingIntervalMs", 1000)
+            interval = interval_ms or row.get("samplingIntervalMs") or 1000
             bucket = int(row.get("bucketTimeMs", row["timeMs"]))
             if previous is not None and bucket - previous > interval:
                 points.append({"value": [previous + 1000, None]})

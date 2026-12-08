@@ -45,7 +45,7 @@
   import { SimpleContainer } from '@/components/Container';
   import { BasicTable, useTable } from '@/components/Table';
   import { getColumns } from './data';
-  import { Select, Popconfirm, Button, Input } from 'ant-design-vue';
+  import {Popconfirm, Button, Input} from 'ant-design-vue';
   import { reactive, ref } from 'vue';
   import { getStrategyConfig, postStrategyRiskSwitch } from '@/api/future';
 
@@ -59,7 +59,7 @@
     category: '',
     timeRange: [],
   });
-  const [registerTable, { reload, getForm }] = useTable({
+  const [registerTable, {reload}] = useTable({
     useSearchForm: false,
     immediate: true,
     api: getStrategyConfig,

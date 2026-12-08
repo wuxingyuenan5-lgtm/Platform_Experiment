@@ -106,12 +106,11 @@
 
 <script lang="tsx" setup>
   import riskPanel from './riskPanel.vue';
-  import { Row, Col, Slider } from 'ant-design-vue';
+  import {Row, Col} from 'ant-design-vue';
   import { BasicSkeleton } from '@/components/skeleton';
   import { useProductRisk } from '@/views/risk/product/risk/hooks';
   import { computed, onMounted } from 'vue';
   import ProgressLevel from './progressLevel.vue';
-  import StaticSlider from './staticSlider.vue';
 
   const props = defineProps({
     product: {
@@ -137,11 +136,5 @@
 
   onMounted(() => {
     artificialStop.value = !props.isTiming;
-  });
-  const navShfeDrawdownStyle = computed(() => {
-    const _left = `${Math.max(Math.abs(productSource?.navShfeDrawdown * 100), 12)}%`;
-    return {
-      left: _left,
-    };
   });
 </script>

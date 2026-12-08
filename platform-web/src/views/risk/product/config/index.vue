@@ -10,7 +10,7 @@
   import { useRoute } from 'vue-router';
   import { computed } from 'vue';
 
-  const props = defineProps({
+  defineProps({
     showStrategy: {
       type: Boolean,
       default: true,

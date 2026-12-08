@@ -406,11 +406,19 @@ export function buildTradeRecords(
     { key: 'time', label: '记录时间 · 北京时间' },
   ];
   const groups = new Map<string, { orders: typeof orderRows; fills: typeof fillRows }>();
+  // The execution-record detail endpoint accepts either the batch id or the
+  // instruction id, and the batch id resolves to exactly one record, so the
+  // batch is preferred and the instruction is the fallback.
+  const batchByGroup = new Map<string, string>();
+  const instructionByGroup = new Map<string, string>();
   for (const order of orders) {
     const key = order.instructionId || order.batchId || order.orderId;
     const group = groups.get(key) || { orders: [], fills: [] };
     group.orders.push(orderRows.find((row) => row.orderId === order.orderId)!);
     groups.set(key, group);
+    if (order.batchId && !batchByGroup.has(key)) batchByGroup.set(key, order.batchId);
+    if (order.instructionId && !instructionByGroup.has(key))
+      instructionByGroup.set(key, order.instructionId);
   }
   for (const fill of fills) {
     const order = orderById.get(fill.orderId);
@@ -441,7 +449,12 @@ export function buildTradeRecords(
     );
     return (leftTime || 0) - (rightTime || 0);
   });
-  const openQueues = new Map<string, Array<{ key: string; at: number }>>();
+  // One open lot per position key. Its 持仓时间 is only "持仓中" while some leg
+  // is still unmatched by a close: writing the label when the open is first seen
+  // kept closed round trips labelled 持仓中 forever.
+  type OpenLot = { key: string; at: number; open: Set<string>; closed: number[] };
+  const openQueues = new Map<string, OpenLot[]>();
+  const openLots: OpenLot[] = [];
   const holdingByGroup = new Map<string, string>();
   for (const [key, group] of groupEntries) {
     const sourceOrders = group.orders
@@ -460,18 +473,24 @@ export function buildTradeRecords(
     if (!validOrders.length) continue;
     const positionKeys = new Set(validOrders.map((row) => `${row.accountId}@@${row.instrumentId}`));
     if (groupAction === 'open') {
+      const lot: OpenLot = { key, at, open: new Set(positionKeys), closed: [] };
+      openLots.push(lot);
       positionKeys.forEach((positionKey) => {
         const queue = openQueues.get(positionKey) || [];
-        queue.push({ key, at });
+        queue.push(lot);
         openQueues.set(positionKey, queue);
       });
-      holdingByGroup.set(key, formatHoldingTime(Date.now() - at, true));
     } else if (groupAction === 'close') {
       const durations: number[] = [];
       positionKeys.forEach((positionKey) => {
         const queue = openQueues.get(positionKey) || [];
-        const open = queue.shift();
-        if (open) durations.push(Math.max(0, at - open.at));
+        const lot = queue.shift();
+        if (lot) {
+          const duration = Math.max(0, at - lot.at);
+          lot.closed.push(duration);
+          lot.open.delete(positionKey);
+          durations.push(duration);
+        }
         openQueues.set(positionKey, queue);
       });
       if (durations.length) {
@@ -485,6 +504,20 @@ export function buildTradeRecords(
         );
       }
     }
+  }
+  for (const lot of openLots) {
+    if (!lot.closed.length || lot.open.size) {
+      holdingByGroup.set(lot.key, formatHoldingTime(Date.now() - lot.at, true));
+      continue;
+    }
+    const min = Math.min(...lot.closed);
+    const max = Math.max(...lot.closed);
+    holdingByGroup.set(
+      lot.key,
+      min === max
+        ? formatHoldingTime(min)
+        : `${formatHoldingTime(min)} - ${formatHoldingTime(max)}`,
+    );
   }
   const activityDetails: NonNullable<StrategyTableSection['details']> = {};
   const activityRows = Array.from(groups, ([key, group]) => {
@@ -562,6 +595,9 @@ export function buildTradeRecords(
       netPnl: netFinancialAmounts(groupFinancials),
       holdingTime: holdingByGroup.get(key) || '--',
       time: recordTime(timestamps[0]),
+      // Rendered as the row's 详情 link; empty when the group has neither a
+      // batch nor an instruction, because the detail page cannot resolve it.
+      _recordId: batchByGroup.get(key) || instructionByGroup.get(key) || '',
     };
   }).sort((a, b) => (Date.parse(b._timestamp) || 0) - (Date.parse(a._timestamp) || 0));
   return {

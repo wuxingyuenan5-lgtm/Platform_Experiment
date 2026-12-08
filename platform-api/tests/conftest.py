@@ -47,6 +47,23 @@ def isolated_settings(monkeypatch, tmp_path):
     settings = get_settings()
     for name in type(settings).model_fields:
         monkeypatch.setattr(settings, name, getattr(settings, name))
+    # Suites inherit whatever the developer's `.env` holds. When a local
+    # deployment has already switched live trading on, `permission_for_request`
+    # raises every write to LIVE_WRITE assurance, which an anonymous TestClient
+    # can never satisfy (403 live_authentication_required). That is a real
+    # production boundary, not a test expectation: tests that exercise it opt in
+    # explicitly (see test_normal_trading_authorization), so the default here is
+    # the simulation gate and the boundary stays untouched in `app/`.
+    monkeypatch.setattr(settings, "live_trading_enabled", False)
+    # The default board root is a Windows production share. Point research
+    # producers at the sandbox, otherwise their background lock fails with
+    # PermissionError on every cycle and slows unrelated trading tests down.
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path / "hedge-board"))
+    # The research refresh loops fetch external data over the operator's HTTP
+    # proxy with no timeout, so a TestClient that merely starts the lifespan can
+    # block for minutes. Trading tests already switch this off individually;
+    # suites that verify refresh behaviour turn it back on themselves.
+    monkeypatch.setattr(settings, "research_refresh_enabled", False)
     settings.strategy_research_database_path = None
     settings.runtime_base_url = "http://127.0.0.1:1"
     settings.database_path = str(tmp_path / "platform.db")

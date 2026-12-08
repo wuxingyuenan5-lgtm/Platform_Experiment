@@ -92,23 +92,37 @@
           <template v-for="(row, index) in pagedRows" :key="rowKey(row, index)">
             <tr :class="{ 'is-expanded': expanded === rowKey(row, index) }">
               <td v-for="column in currentColumns" :key="column.key">
-                <span
-                  :class="[
-                    cellClass(row[column.key] || '--'),
-                    {
-                      'action-badge': column.key === 'action',
-                      'action-close': column.key === 'action' && row._action === 'close',
-                    },
-                  ]"
-                  >{{ row[column.key] || '--' }}</span
-                >
-                <small
-                  v-if="column.key === 'time' && row.timeLabel"
-                  class="cell-note"
-                  :class="{ 'cell-warning': row.timeWarning }"
-                  >{{ row.timeLabel
-                  }}<template v-if="row.timeWarning"> · {{ row.timeWarning }}</template></small
-                >
+                <template v-if="column.key === 'detail'">
+                  <router-link v-if="row._recordId" class="record-detail-link" :to="recordHref(row)"
+                    >详情</router-link
+                  >
+                  <span v-else class="cell-muted">—</span>
+                </template>
+                <template v-else>
+                  <span
+                    :class="[
+                      cellClass(row[column.key] || '--'),
+                      {
+                        'action-badge': column.key === 'action',
+                        'action-close': column.key === 'action' && row._action === 'close',
+                      },
+                    ]"
+                    >{{ row[column.key] || '--' }}</span
+                  >
+                  <router-link
+                    v-if="column.key === 'quantity' && row._recordId"
+                    class="record-detail-link"
+                    :to="recordHref(row)"
+                    >详情</router-link
+                  >
+                  <small
+                    v-if="column.key === 'time' && row.timeLabel"
+                    class="cell-note"
+                    :class="{ 'cell-warning': row.timeWarning }"
+                    >{{ row.timeLabel
+                    }}<template v-if="row.timeWarning"> · {{ row.timeWarning }}</template></small
+                  >
+                </template>
               </td>
               <td
                 ><button
@@ -211,10 +225,13 @@
   import { computed, ref, watch } from 'vue';
   import type { StrategyTableSection, StrategyTableTab } from '@/data/sample/strategy';
   import { recordMatches } from '../composables/strategyTradeRecords';
+
   const props = defineProps<{
     tabs: StrategyTableTab[];
     activeTab: string;
     tables: Record<string, StrategyTableSection>;
+    /** The desk whose order records are shown; the detail page returns here. */
+    desk: string;
     compact?: boolean;
     loading?: boolean;
     error?: string;
@@ -285,6 +302,15 @@
   );
   const rowKey = (row: Record<string, string>, index: number) =>
     row._key || `${props.activeTab}-${(currentPage.value - 1) * pageSize.value + index}`;
+  function recordHref(row: Record<string, string>) {
+    // Carry the desk and the record tab so the detail page can return to the
+    // exact list this row came from instead of a generic entry page.
+    return {
+      name: 'StrategyExecutionRecordDetail',
+      params: { recordId: row._recordId },
+      query: { desk: props.desk, tab: props.activeTab },
+    };
+  }
   function detailFor(
     row: Record<string, string>,
   ): NonNullable<StrategyTableSection['details']>[string] {
@@ -606,6 +632,16 @@
     color: var(--strategy-accent-strong);
     cursor: pointer;
     padding: 6px 4px;
+  }
+  .record-detail-link {
+    margin-left: 8px;
+    color: var(--strategy-accent-strong);
+    font-weight: 700;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .record-detail-link:hover {
+    text-decoration: underline;
   }
   .records-detail > td {
     padding: 18px !important;

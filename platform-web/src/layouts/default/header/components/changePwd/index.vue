@@ -30,20 +30,20 @@
   import { useMessage } from '@/hooks/web/useMessage';
   import { useUserStore } from '@/store/modules/user';
 
-  const [register, { closeModal }] = useModalInner();
+  const [register, {}] = useModalInner();
   const { createMessage } = useMessage();
   const loading = ref(false);
   const userStore = useUserStore();
   const userInfo = userStore.getUserInfoInfo;
   const time = ref(3);
   let curParams = {};
-  const props = defineProps({
+  defineProps({
     code: {
       type: String,
       default: '',
     },
   });
-  const [registerForm, { validate, resetFields }] = useForm({
+  const [registerForm, {validate}] = useForm({
     // size: 'large',
     baseColProps: { span: 24 },
     labelWidth: 90,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 from time import monotonic, sleep
@@ -25,6 +26,7 @@ from app.live_safety import validate_live_write
 from app.models import ExecutionEvent, SubmitOrderCommand, VenueOrderSnapshot
 
 CROSS_SPREAD_STRATEGY_INSTANCE_ID = "strategy_cross_venue_spread_instance_default"
+logger = logging.getLogger(__name__)
 
 
 class BybitFillConfirmingAdapter(BybitLiveAdapter):
@@ -151,10 +153,6 @@ class BybitFillConfirmingAdapter(BybitLiveAdapter):
         validate_live_write(
             command, adapter=self.name, reference_price=command.price, settings=self.settings
         )
-        if not self._cross_guard_allows(command):
-            raise GatewayRequestRejectedError(
-                "Cross-spread market/price guard blocked Chase before create"
-            )
         from app.live_route_store import get_order_route
 
         if get_order_route(platform_order_id=command.platform_order_id) is not None:
@@ -162,6 +160,22 @@ class BybitFillConfirmingAdapter(BybitLiveAdapter):
                 "Native Chase intent already dispatched; recover without recreating"
             )
         position_idx = self._resolve_native_position_idx(client, command)
+        guard_evidence: dict[str, str] = {"phase": "before_create"}
+        guard_reason = self._cross_guard_block_reason(command, guard_evidence)
+        if guard_reason is not None:
+            guard_evidence["blockReason"] = guard_reason
+            return [
+                ExecutionEvent(
+                    command_id=command.command_id,
+                    platform_order_id=command.platform_order_id,
+                    event_type="order_rejected",
+                    reason=f"Cross-spread Chase blocked before create: {guard_reason}",
+                    guard_evidence=guard_evidence,
+                )
+            ]
+        logger.info(
+            "Cross-spread guard passed command=%s evidence=%s", command.command_id, guard_evidence
+        )
         record_order_route(
             command,
             self.name,
@@ -188,7 +202,7 @@ class BybitFillConfirmingAdapter(BybitLiveAdapter):
                 f"Native strategy {strategy_id} could not be persisted; verify original strategy"
             ) from exc
         deadline = monotonic() + self.settings.bybit_postonly_chase_ttl_seconds
-        stopped = False
+        stop_reason = None
         reconcile_deadline = None
         try:
             while True:
@@ -197,18 +211,31 @@ class BybitFillConfirmingAdapter(BybitLiveAdapter):
                 )
                 terminal = self._native_is_terminal(strategy, rows)
                 if terminal:
-                    return self._native_events(command, strategy_id, rows, quantity, price, at)
+                    return self._native_events(
+                        command,
+                        strategy_id,
+                        rows,
+                        quantity,
+                        price,
+                        at,
+                        stop_reason=stop_reason,
+                        guard_evidence=guard_evidence,
+                    )
                 guard = command.cross_spread_guard
                 lots = quantity / guard.mt5_contract_multiplier
                 hedgeable = lots >= guard.mt5_min_quantity and lots % guard.mt5_quantity_step == 0
-                if not stopped and (
-                    hedgeable or monotonic() >= deadline or not self._cross_guard_allows(command)
-                ):
-                    stopped = True
-                    stop_strategy(client, strategy_id)
-                    reconcile_deadline = (
-                        monotonic() + self.settings.bybit_postonly_chase_rest_reconcile_seconds
-                    )
+                if stop_reason is None:
+                    if hedgeable:
+                        stop_reason = "confirmed quantity reached the MT5 hedge increment"
+                    elif monotonic() >= deadline:
+                        stop_reason = "Chase time limit reached"
+                    else:
+                        stop_reason = self._cross_guard_block_reason(command)
+                    if stop_reason is not None:
+                        stop_strategy(client, strategy_id)
+                        reconcile_deadline = (
+                            monotonic() + self.settings.bybit_postonly_chase_rest_reconcile_seconds
+                        )
                 if reconcile_deadline is not None and monotonic() >= reconcile_deadline:
                     raise GatewayResultUnknownError(
                         "Native Chase stop remains unconfirmed; reconcile original intent"
@@ -217,7 +244,7 @@ class BybitFillConfirmingAdapter(BybitLiveAdapter):
         except Exception as exc:
             # A read failure must not leave a known native strategy chasing.
             # Attempt stop once; no create/repost follows an uncertain result.
-            if not stopped:
+            if stop_reason is None:
                 try:
                     stop_strategy(client, strategy_id)
                 except Exception:
@@ -248,39 +275,78 @@ class BybitFillConfirmingAdapter(BybitLiveAdapter):
         except Exception as exc:
             raise GatewayResultUnknownError("Bybit position mode is unavailable") from exc
 
-    def _cross_guard_allows(self, command: SubmitOrderCommand) -> bool:
+    def _cross_guard_block_reason(
+        self, command: SubmitOrderCommand, evidence: dict[str, str] | None = None
+    ) -> str | None:
         guard = command.cross_spread_guard
         if guard is None or self.market_quote_reader is None:
-            return False
+            return "cross-spread guard or MT5 quote reader missing"
+        trace = evidence if evidence is not None else {}
+        if evidence is not None:
+            trace.update(
+                checkedAt=datetime.now(UTC).isoformat(),
+                bybitSide=command.side,
+                targetSpread=str(guard.target_spread),
+                maxAdverseSpread=str(guard.max_adverse_spread),
+                bybitLimitPrice=str(command.price),
+            )
         try:
             mt5 = self.market_quote_reader(account_id=guard.mt5_account_id, symbol=guard.mt5_symbol)
+        except Exception as exc:
+            return f"MT5 quote read failed ({type(exc).__name__})"
+        try:
             bybit = self.get_market_quote(
                 account_id=command.account_id,
                 symbol=command.symbol,
                 instrument_type=command.instrument_type,
                 category=self._command_category(command),
             )
-            for quote, account, symbol in (
-                (mt5, guard.mt5_account_id, guard.mt5_symbol),
-                (bybit, command.account_id, command.symbol),
-            ):
+        except Exception as exc:
+            return f"Bybit quote read failed ({type(exc).__name__})"
+        try:
+            legs = (
+                ("mt5", mt5, guard.mt5_account_id, guard.mt5_symbol),
+                ("bybit", bybit, command.account_id, command.symbol),
+            )
+            for venue, quote, _, _ in legs:
+                trace[f"{venue}Bid"] = str(quote.bid)
+                trace[f"{venue}Ask"] = str(quote.ask)
+                trace[f"{venue}ObservedAt"] = quote.as_of.isoformat()
+                if quote.source_as_of is not None:
+                    trace[f"{venue}SourceAt"] = quote.source_as_of.isoformat()
+            for venue, quote, account, symbol in legs:
                 if quote.account_id != account or quote.symbol.upper() != symbol.upper():
-                    return False
+                    return f"{venue} quote account or symbol mismatch"
                 if (
                     not quote.bid.is_finite()
                     or not quote.ask.is_finite()
                     or not (0 < quote.bid <= quote.ask)
                 ):
-                    return False
-            mo, mc, _ = _execution_capability("mt5", mt5)
-            bo, bc, _ = _execution_capability("bybit", bybit)
-            if not ((mc and bc) if guard.mt5_close else (mo and bo)):
-                return False
+                    return f"{venue} bid/ask is invalid"
+                open_allowed, close_allowed, reason = _execution_capability(venue, quote)
+                trace[f"{venue}OpenAllowed"] = str(open_allowed).lower()
+                trace[f"{venue}CloseAllowed"] = str(close_allowed).lower()
+                if not (close_allowed if guard.mt5_close else open_allowed):
+                    return f"{venue} cannot trade: {reason or 'execution not allowed'}"
             if command.side == "buy":
-                return bybit.ask - mt5.bid <= guard.target_spread + guard.max_adverse_spread
-            return bybit.bid - mt5.ask >= guard.target_spread - guard.max_adverse_spread
-        except Exception:
-            return False
+                observed = bybit.ask - mt5.bid
+                limit = guard.target_spread + guard.max_adverse_spread
+                trace.update(executableSpread=str(observed), maximumSpread=str(limit))
+                return (
+                    f"executable spread {observed} is above maximum {limit}"
+                    if observed > limit
+                    else None
+                )
+            observed = bybit.bid - mt5.ask
+            limit = guard.target_spread - guard.max_adverse_spread
+            trace.update(executableSpread=str(observed), minimumSpread=str(limit))
+            return (
+                f"executable spread {observed} is below minimum {limit}"
+                if observed < limit
+                else None
+            )
+        except Exception as exc:
+            return f"cross-spread quote evidence is invalid ({type(exc).__name__})"
 
     @staticmethod
     def _native_is_terminal(strategy, rows):
@@ -405,7 +471,9 @@ class BybitFillConfirmingAdapter(BybitLiveAdapter):
                 raise GatewayResultUnknownError("Native execution pagination exceeded bound")
         return list(fills.values())
 
-    def _native_events(self, command, strategy_id, rows, quantity, price, at):
+    def _native_events(
+        self, command, strategy_id, rows, quantity, price, at, *, stop_reason, guard_evidence
+    ):
         from app.live_route_store import get_order_route
 
         route = get_order_route(platform_order_id=command.platform_order_id)
@@ -418,10 +486,16 @@ class BybitFillConfirmingAdapter(BybitLiveAdapter):
             command_id=command.command_id,
             platform_order_id=command.platform_order_id,
             event_type="order_acknowledged",
+            guard_evidence=guard_evidence,
             external_order_id=order_id,
             occurred_at=command.received_at,
         )
         if quantity == 0:
+            reason = "Bybit native Chase ended with zero fills"
+            if stop_reason:
+                reason = f"{reason} after Runtime requested stop: {stop_reason}"
+            elif not rows:
+                reason = f"{reason}; Bybit returned no child orders or termination reason"
             return [
                 ack,
                 ExecutionEvent(
@@ -431,7 +505,7 @@ class BybitFillConfirmingAdapter(BybitLiveAdapter):
                     event_type="order_rejected",
                     external_order_id=order_id,
                     occurred_at=command.received_at,
-                    reason="Native Chase terminated without execution",
+                    reason=reason,
                 ),
             ]
         return [

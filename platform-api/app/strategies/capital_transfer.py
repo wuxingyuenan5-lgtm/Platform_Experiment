@@ -211,12 +211,31 @@ def _readiness_balance(payload: dict[str, object]) -> FundingBalanceQuote:
     )
 
 
+def _account_balance_quote(account_id: str) -> FundingBalanceQuote:
+    """Read the venue account balance without depending on transfer permission.
+
+    A venue can expose account balances while keeping its write/transfer API
+    closed.  Hiding the balance behind the transfer-readiness gate makes the
+    funding screen unreadable exactly when a manual transfer is the only
+    remaining option, so the read path is kept independent from the write path.
+    """
+    quote, _ = _balance_quote(account_id)
+    return quote
+
+
 def get_funding_transfer_quote() -> FundingTransferQuoteResponse:
     bybit_account_id, mt5_account_id = _bound_accounts()
     forward = _runtime_transfer_readiness(bybit_account_id, mt5_account_id)
     reverse = _runtime_transfer_readiness(mt5_account_id, bybit_account_id)
     bybit = _readiness_balance(forward)
     mt5 = _readiness_balance(reverse)
+    # Transfer readiness decides whether the platform may move money, not
+    # whether the operator may see it.  Fall back to the read-only account
+    # balance so the two legs always carry a number to balance against.
+    if bybit.amount is None:
+        bybit = _account_balance_quote(bybit_account_id)
+    if mt5.amount is None:
+        mt5 = _account_balance_quote(mt5_account_id)
     direction: TransferDirection | None = None
     amount: Decimal | None = None
     if bybit.amount is not None and mt5.amount is not None:

@@ -42,7 +42,8 @@
       "fill_quantity",
       "occurred_at",
       "reason",
-      "terminal"
+      "terminal",
+      "guard_evidence"
     ]
   }
 }

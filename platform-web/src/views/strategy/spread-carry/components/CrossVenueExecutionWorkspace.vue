@@ -41,6 +41,7 @@
         v-model:selected-range="selectedRange"
         :ranges="ranges"
         :spread-history="spreadHistory"
+        :status="spreadHistoryStatus"
       />
     </div>
 
@@ -186,6 +187,7 @@
     snapshot,
     snapshotError,
     spreadHistory,
+    spreadHistoryStatus,
     stopLossExecution,
     stopLossLimitStrategy,
     stopLossSpreadInput,

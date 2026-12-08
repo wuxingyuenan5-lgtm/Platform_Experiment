@@ -166,7 +166,7 @@
   import LevelMarket from '@/views/risk/home/components/LevelMarket.vue';
   import riskPanel from '@/views/risk/home/components/riskPanel.vue';
   import { Row, Col, Empty, Spin } from 'ant-design-vue';
-  import { ref, computed, onMounted, watch } from 'vue';
+  import {ref, computed, watch} from 'vue';
   import OrderBook from './components/OrderBook.vue';
   import OrderBookFuture from '@/views/bargain/future/components/OrderBook.vue';
   import ClosePosition from './components/ClosePosition.vue';
@@ -177,7 +177,6 @@
   import CalculatorModal from './components/CalculatorModal.vue';
   import { CalculatorOutlined } from '@ant-design/icons-vue';
   import ProgressLevel from '@/views/risk/home/components/progressLevel.vue';
-  import StaticSlider from '@/views/risk/home/components/staticSlider.vue';
 
   const props = defineProps({
     product: {
@@ -221,7 +220,6 @@
       ) || {}
     );
   });
-  const isFuture = computed(() => account.value?.platform == AccountType.SHFE);
 
   function changeActiveKey(index: number) {
     activeIndex.value = index;
@@ -253,11 +251,4 @@
   //   console.log('productSource----------99999999', props.productSource);
   // });
 
-  const navShfeDrawdownStyle = computed(() => {
-    const _left = `${Math.max(Math.abs(props.productSource?.navShfeDrawdown * 100), 12)}%`;
-    return {
-      // left: `${Math.abs(productSource?.navShfeDrawdown * 100)}%`,
-      left: _left,
-    };
-  });
 </script>

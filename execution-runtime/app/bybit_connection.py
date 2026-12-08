@@ -195,7 +195,10 @@ class BybitConnections:
             return server_ms - after
         except Exception as exc:
             raise GatewayConfigurationError(
-                f"Bybit server-time synchronization failed: {type(exc).__name__}"
+                "BYBIT_SERVER_TIME_UNAVAILABLE: the venue clock could not be read "
+                f"({type(exc).__name__}), so signed requests cannot carry a trusted "
+                "timestamp. This account cannot place or cancel live orders until the "
+                "Bybit clock is reachable; check the proxy/egress path and retry."
             ) from exc
 
     @classmethod

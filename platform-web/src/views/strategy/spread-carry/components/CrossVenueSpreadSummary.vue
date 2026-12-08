@@ -93,7 +93,6 @@
   .summary-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
     overflow: hidden;
     border: 1px solid #e9edf2;
     border-radius: 16px;

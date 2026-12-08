@@ -6,10 +6,8 @@ import {
   closeTypeOptions,
   positionSideOptions,
 } from '@/utils/options/basicOptions';
-import { formatToDateTime, formatToDate, dateUtil } from '@/utils/dateUtil';
-import SliderInput from '@/components/Input/SliderInput.vue';
-import { FormSchema } from '@/components/Form';
-import { Popover } from 'ant-design-vue';
+import {formatToDateTime} from '@/utils/dateUtil';
+
 import { useSymbolRisk } from '@/utils/options/useBasicOptions';
 import { formateNumStr } from '@/utils/formate';
 

@@ -40,7 +40,6 @@
 </template>
 <script lang="tsx" setup>
   import {
-    defineProps,
     toRefs,
     unref,
     computed,

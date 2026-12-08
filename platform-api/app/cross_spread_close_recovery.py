@@ -101,7 +101,9 @@ def prepare_unsubmitted_mt5_close(plan: CrossSpreadExitPlanResponse, quantity: D
     ):
         raise HTTPException(409, "Recovery must finish the original close quantity and MT5 Ticket")
     for account_id in {bybit.account_id, mt5.account_id}:
-        assert_live_account_execution_allowed(account_id, plan.strategy_instance_id)
+        assert_live_account_execution_allowed(
+            account_id, plan.strategy_instance_id, direction="close"
+        )
     _verify_ticket(mt5, plan.quantity_oz)
     request = CreateTradeCommandRequest(
         idempotencyKey=key,

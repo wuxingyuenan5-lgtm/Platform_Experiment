@@ -12,7 +12,7 @@
   import LevelMarket from './LevelMarket.vue';
   import productRisk from './productRisk.vue';
 
-  const props = defineProps({
+  defineProps({
     title: {
       type: String,
       default: '产品概览',

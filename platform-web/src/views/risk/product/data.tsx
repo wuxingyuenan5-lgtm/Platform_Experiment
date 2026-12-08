@@ -1,8 +1,7 @@
 import { BasicColumn } from '@/components/Table';
 import { TextTranslate } from '@/components/OptionTranslate';
 import { riskLevelOptions } from '@/utils/options/basicOptions';
-import { formatToDateTime, formatToDate, dateUtil } from '@/utils/dateUtil';
-import { Popover } from 'ant-design-vue';
+import {formatToDateTime} from '@/utils/dateUtil';
 
 export function getBasicColumns(cb?: Function): BasicColumn[] {
   return [

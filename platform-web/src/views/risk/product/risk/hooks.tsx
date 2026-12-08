@@ -10,7 +10,7 @@ import { ref, computed, reactive, nextTick, watch, onMounted, type Ref } from 'v
 import { AccountType } from '@/views/account/detail/type';
 import { useIntervalCustom } from '@/hooks/event/useIntervalCustom';
 import { usdDataExchange } from '@/hooks/core/useUsd2Cny';
-import { getProductNavDrawdown, getProductNavShfeDrawdown } from '@/api/data/product';
+import {getProductNavShfeDrawdown} from '@/api/data/product';
 import { getProductConfig, getAccountConfig } from '@/api/risk/settings';
 import { watchDebounced } from '@vueuse/shared';
 
@@ -25,7 +25,7 @@ const defaultConfig: useRiskConfig = {
   showLoading: true,
 };
 export function useProductRisk(productId: any, config: useRiskConfig = defaultConfig) {
-  const { start, stop, artificialStop } = useIntervalCustom(initData, {
+  const {start, artificialStop} = useIntervalCustom(initData, {
     immediate: false,
     delay: 60000,
   });
@@ -305,7 +305,7 @@ interface AccountConfig {
   platform: AccountType;
 }
 export function useAccountRisk(params: Ref<AccountConfig>, config: useRiskConfig = defaultConfig) {
-  const { start, stop, artificialStop } = useIntervalCustom(initData, {
+  const {start, artificialStop} = useIntervalCustom(initData, {
     immediate: false,
     delay: 6000,
   });

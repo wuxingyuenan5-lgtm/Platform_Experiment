@@ -1,6 +1,6 @@
 <template>
   <div :class="[prefixCls, getAlign]" @click="onCellClick">
-    <template v-for="(action, index) in getActions" :key="`${index}-${action.label}`">
+    <template v-for="action in getActions" :key="action.label ?? action.icon">
       <Tooltip v-if="action.tooltip" v-bind="getTooltip(action.tooltip)">
         <PopConfirmButton v-bind="action">
           <Icon

@@ -27,6 +27,7 @@ def test_background_exit_survives_browser_end_and_application_restart(
 ):
     configure_platform(tmp_path)
     settings = get_settings()
+    monkeypatch.setattr(settings, "research_refresh_enabled", False)
     with TestClient(app):
         insert_batch_with_fills("browser-independent-open")
         plan = create_exit_plan(
@@ -58,8 +59,8 @@ def test_background_exit_survives_browser_end_and_application_restart(
         assert get_exit_plan(plan.plan_id).model_dump() == plan.model_dump()
 
     # New application lifespan, with no browser cookie or authenticated request.
-    # Only the final trading boundary is replaced; the real monitor reads and
-    # atomically claims the plan from the same isolated on-disk SQLite database.
+    # Stub the venue boundaries and let the real monitor read and atomically
+    # claim the plan from the same isolated on-disk SQLite database.
     attempted = []
     reached = Event()
 
@@ -68,6 +69,7 @@ def test_background_exit_survives_browser_end_and_application_restart(
         reached.set()
 
     monkeypatch.setattr(service, "get_cross_spread_snapshot", available_snapshot)
+    monkeypatch.setattr(service, "assert_cross_spread_native_trading_rules", lambda: None)
     monkeypatch.setattr(service, "_close_claimed_plan_for_trigger", record_close)
     monkeypatch.setattr(settings, "cross_spread_exit_monitor_enabled", True)
     monkeypatch.setattr(settings, "cross_spread_exit_monitor_interval_seconds", 0.01)

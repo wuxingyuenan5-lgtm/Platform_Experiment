@@ -76,6 +76,7 @@ class RuntimeExecutionEventV1(BaseModel):
     occurred_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     reason: str | None = None
     terminal: bool = False
+    guard_evidence: dict[str, str] | None = None
 
 
 def runtime_contract_signature() -> dict[str, dict[str, object]]:

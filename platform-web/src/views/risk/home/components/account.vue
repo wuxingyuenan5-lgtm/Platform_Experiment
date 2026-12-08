@@ -21,10 +21,10 @@
   import LevelMarket from './LevelMarket.vue';
   // import productRisk from './productRisk.vue';
   import riskPanel from './riskPanel.vue';
-  import { Row, Col, Slider } from 'ant-design-vue';
+  import {Row, Col} from 'ant-design-vue';
   import { BasicSkeleton } from '@/components/skeleton';
 
-  const props = defineProps({
+  defineProps({
     title: {
       type: String,
       default: '产品概览',

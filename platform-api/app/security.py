@@ -103,6 +103,7 @@ def enforce_order_safety(
     side: str | None = None,
     order_type: str | None = None,
     command_id: str | None = None,
+    direction: str | None = None,
     recorder: StepRecorder | None = None,
 ) -> None:
     """Every gate records one timeline row, including the rejecting one.
@@ -258,6 +259,7 @@ def enforce_order_safety(
         account_id,
         str(strategy_instance_id),
         recorder=steps,
+        direction=direction,
     )
 
 
@@ -266,6 +268,7 @@ def assert_live_account_execution_allowed(
     strategy_instance_id: str,
     *,
     recorder: StepRecorder | None = None,
+    direction: str | None = None,
 ) -> None:
     """Shared batch preflight and last-moment per-order live account checks."""
 
@@ -282,15 +285,20 @@ def assert_live_account_execution_allowed(
     with steps.step("GATE_LIVE_SWITCH_FINAL", payload={"phase": "live_preflight"}):
         if not get_settings().live_trading_enabled:
             raise HTTPException(403, "Live trading is disabled by global safety switch")
-    from app.execution_risk import assert_execution_allowed
+    from app.execution_risk import assert_execution_allowed, direction_opens_exposure
     from app.venue_reconciliation_repository import effective_venue_event
     from app.venue_reconciliation_repository import ensure_schema as ensure_reconciliation_schema
 
     with steps.step(
         "GATE_RESIDUAL_EXPOSURE",
-        payload={"strategyInstanceId": strategy_instance_id, "accountId": account_id},
+        payload={
+            "strategyInstanceId": strategy_instance_id,
+            "accountId": account_id,
+            "direction": direction,
+        },
     ):
-        assert_execution_allowed(str(strategy_instance_id), [account_id])
+        if direction_opens_exposure(direction):
+            assert_execution_allowed(str(strategy_instance_id), [account_id])
 
     ensure_reconciliation_schema()
     with connection() as db:

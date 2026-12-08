@@ -61,7 +61,7 @@
   import { SimpleContainer } from '@/components/Container';
   import { BasicTable, useTable } from '@/components/Table';
   import { getProductColumns } from '../data';
-  import { Select, RangePicker, Button } from 'ant-design-vue';
+  import {Select, Button} from 'ant-design-vue';
   import { reactive, computed, nextTick, ref } from 'vue';
   import { getNtification, postNtification } from '@/api/notifications';
   import { useUserStore } from '@/store/modules/user';
@@ -81,11 +81,11 @@
     riskLevel: undefined,
     timeRange: undefined,
   });
-  const expandedRowKeys = ref([]);
+  const expandedRowKeys = ref<any[]>([]);
 
   const [
     registerTable,
-    { reload, setTableData, updateTableData, updateTableDataRecord, getDataSource },
+    {reload, updateTableDataRecord},
   ] = useTable({
     useSearchForm: false,
     immediate: false,

@@ -18,7 +18,6 @@
   import { postAccountConfig } from '@/api/risk/settings';
   import { useApiBasic } from '@/hooks/web/useApi';
 
-  const labelCol = { style: { width: '100px' } };
   const emit = defineEmits(['success']);
   const props = defineProps({
     record: { type: Object as PropType<any>, default: null },
@@ -37,7 +36,7 @@
   const confirmLoading = ref(false);
   let curParams: any = {};
 
-  const [registerForm, { validate, setFieldsValue, resetFields, updateSchema, validateFields }] =
+  const [registerForm, {validate, setFieldsValue, resetFields}] =
     useForm({
       baseColProps: {
         span: 24,

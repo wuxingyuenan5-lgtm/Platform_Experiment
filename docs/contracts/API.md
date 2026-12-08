@@ -154,6 +154,8 @@ Live Command 依次通过 Authentication、RBAC/CEO 权限、Catalog 与账户�
 
 发往 Runtime V1 的订单命令由 Platform 从合约目录补入 `instrument_type`，客户端不能自行覆盖。Runtime 将它与原命令一同持久化，保证同名现货和永续的提交及后续原生读取始终使用正确市场；旧 V1 命令省略该可空字段仍可读取。双端字段及序列化样例由 `runtime-v1.json`、`runtime-v1-golden.json` 共同约束，具体 Bybit 行为见 [Venue Adapter](VENUE_ADAPTERS.md)。
 
+Runtime V1 订单事件可携带 `guard_evidence`。Cross Chase 创建前的复检证据通过此可空字段进入同一订单的执行时间线；旧事件可省略该字段，复检证据不参与成交或记账。
+
 ## 8. ExecutionBatch 与风险
 
 ```http
@@ -177,6 +179,9 @@ GET /api/v1/trading/execution-steps?traceId=... | ?batchId=... | ?orderId=...
 
 - 调用方提交时可带 `X-Execution-Trace-Id`；响应头同名字段回显。未带时服务端生成，一次请求共用一个 trace，多条 Leg 共享同一 trace 并按 `sequence` 交错。
 - 返回 `summary`（`outcome`、`blockedStage`、`blockedReasonCode`、`totalDurationMs`）与按 `sequence` 排序的 `steps`。
+- 选择器是 `traceId` / `batchId` / `orderId`；`batchId` 与 `orderId` 同时给出时按并集匹配，`matchedBy` 用 `+` 连接。批次阶段只带 `batch_id`，腿阶段带 `command_id` 且各腿自开 trace，因此执行记录详情在内部补上腿的 `command_id` 走并集，只有并集为空时才回退到记录自身的 trace。
+- 批次成立前写入的阶段（请求校验、风险预检、账户授权）还没有 `batch_id`，只有本次运行的 trace。执行记录详情把该 trace 下 `batch_id` 仍为空的步骤并入时间线，因此批次从第 1 步开始；否则时间线会从资源占用那一步开始。
+- `sequence` 是同一 trace 内的写入序号，每条腿各自从 1 开始。页面按合并后的时间线顺序重新编号 1…N，不直接展示存储序号。
 - `status` 取值 `passed | blocked | failed | info`；`reasonCode` 稳定可聚合，`reasonDetail` 保留上游原始文案。
 - 阶段名（`stage`）与中文标签（`stageLabel`）由服务端给出，前端不维护副本。
 - 写入 fail-open：时间线写失败绝不影响下单结果，只记一条告警日志。
@@ -191,10 +196,23 @@ GET /api/v1/trading/execution-records/{recordId}
 `execution_records` 是批次级投影：一次开仓或一次平仓一行，覆盖资金套利（`funding_arbitrage`）与跨所价差（`cross_venue_spread`）两条策略线。字段包含策略、动作、方向、状态、主腿标的/成交数量/均价、名义金额、手续费合计与币种、两腿完成度、开始/结束时间与耗时、关联的开平仓记录 ID。
 
 - 列表接口按 `started_at` 倒序，支持策略线、动作、状态、标的模糊匹配与时间范围过滤；`limit` 上限 200。查询时会先补齐尚未投影或已过期的批次，保证刚完成的交易也能立即出现在列表里。
-- 详情接口接受 `recordId` 或 `batchId`，并实时重算：返回 `record`、`batch`、`instruction`（含 `requestedParameters` / `executionPlan`）、`legs`、`orders`、`fills`、`accountSnapshots`、`timeline`（与执行步骤时间线同结构）以及 `relatedRecord`（开仓↔平仓互指）。
+- 详情接口接受 `recordId`、`batchId` 或 `instructionId`，并实时重算：返回 `record`、`batch`、`instruction`（含 `requestedParameters` / `executionPlan`）、`legs`、`orders`、`fills`、`accountSnapshots`、`timeline`（与执行步骤时间线同结构）以及 `relatedRecord`（开仓↔平仓互指）。若该批次尚未投影（资费编排直接写批次状态，不经过 `_finish_batch`），详情接口会先补投影再返回，不再对已成交的批次回 404。
+- `relatedRecord` 只按 `requestedParameters.targetOpenInstructionId` 解析：平仓记录指向它要平的开启指令，开仓记录指向「以它为目标的最近一次平仓」，并在平仓写入时反向回填开仓行；不再用「同策略任意一条有关系的老记录」猜测。
+- 详情接口另返回四个执行证据块，用于证明「冻结计划是否被严格执行」。`planLegs` 是计划中每条腿冻结的执行参数（`executionPolicy`、`maximumQuantity`、`limitPrice`、`reduceOnly`、`quantityStep`、`priceTick`、`minimumQuantity`、`ttlSeconds`、`checkIntervalSeconds`、`maxMutations`、`releaseCondition`、`releaseRatio`、`releaseCap`）。`attempts` 是永续腿每一次提交（`attemptNumber`、`limitPrice`、`requestedQuantity`、`filledQuantity`、`averagePrice`、`status`、`cancelRequestedAt`、`cancelTerminalAt`、`quoteBid`/`quoteAsk`、`orderId`）；挂单追价改单后只保留最后一单写入 `execution_batch_legs`，因此 `orders`/`fills` 现在合并腿表、尝试表与释放表三处订单号，历史挂单不会丢失。`spotReleases` 是每条现货释放子指令（`cumulativePerpetualFill`、`releaseQuantity`、`cumulativeSpotQuantity`、实际成交与状态）。`compliance` 用冻结参数逐项比对证据，状态取 `pass` / `fail` / `unverified` / `not_applicable`，覆盖计划冻结、委托次数上限、追价 TTL、改单间隔、每次改价 tick、累计数量上限、FOK 精确全成交、平仓只减仓、现货释放比例、现货释放覆盖已核实成交、永续先行、腿间延迟、残余敞口上限、行情质量与盘口快照共十五项；`unverified` 只表示证据缺失（例如早于报价快照落库的历史委托），不表示违规。非资费策略的该块 `applicable` 为 `false`。
+- 报价快照自 `schema_migrations` v48 起随每次永续委托写入 `funding_perpetual_attempts.quote_bid/quote_ask/quote_at`，用于核对挂单价是否跟随当刻盘口；此前创建的委托该三项为空。
 - 投影与快照写入均 fail-open：记账失败只写日志，绝不改变下单结果。
 - `accountSnapshots` 记录 `pre_submit` 与 `final` 两个时点的账户状态（可用、权益、持仓数量、数据质量）。快照取自平台已同步的交易所账户快照，不额外发起网络调用，`qualityState` 表明该快照的新鲜度。若该批次没有过程快照（旧批次或钩子未触发），接口回退到 `balance_snapshots` 时间序列：取批次开始前最近一条与结束后最近一条，并以 `derivedFrom: "balance_snapshots"` 标注，`positionCount` 为 `null`（余额序列不含持仓明细）。
-- 手续费口径：运行时成交确认只带价格与数量，`fee` 由账户历史同步写入的交易所原生回执（`venue_account_events.event_type = 'trade_fill'` 中的 `execFee`）按「平台订单号 + 最近成交时间」回填，`fee_quality = 'reported'`；只回填空值，不覆盖已有原生值。因为现货买入手续费以基础币计，`totalFees` / `feeCurrency` 只汇总计价币（优先 USDT），每腿另给 `feeCurrency` 与 `feeBreakdown`，混币种相加会失真。
+- 手续费口径：运行时成交确认只带价格与数量，`fee` 由账户历史同步写入的交易所原生回执（`venue_account_events.event_type = 'trade_fill'` 中的 `execFee`）按「平台订单号 + 最近成交时间」回填，`fee_quality = 'reported'`；只回填空值，不覆盖已有原生值。现货买入手续费以基础币计，因此每条腿的非计价币手续费按「该笔成交价 × 手续费数量」折算成计价币，`totalFees` 恒等于各腿 `fees` 之和，记录级与腿级都带 `feeBreakdown`（`currency`、`amount` 原生回执、`quoteAmount` 折算值、`estimated` 是否折算）。折算值只是记账口径，对账仍以 `amount` 原生回执为准。
+- 手续费明细自 `schema_migrations` v49 起持久化到 `execution_records.fee_breakdown_json`。
+- 记账自 `schema_migrations` v50 起随记录持久化（`realized_pnl`、`funding_fees`、`accounting_json`），详情接口实时重算同一块并返回 `accounting`：
+  - `perpetual` / `spot` 两条腿的经济摘要：`grossQuantity`（场馆成交量）、`averagePrice`、`grossNotional`、`quoteFee`（结算币手续费）、`baseFee`（基础币手续费，现货买入以币计）、`netQuantity`（扣基础币手续费后真正到账的数量）、`cashFlow`（只含结算币手续费的真实现金流，买入为负、卖出为正）、`allInUnitPrice`（`|cashFlow| / netQuantity`，即每净得一币的现金成本）、`feeComplete`（是否每条成交都有手续费回执）。
+  - `funding`：本批次实测资金费，`source` 表明来源 —— `financial_fact`（显式带 batchId 的财务事实）、`venue_event`（同标的、同批次时间窗内唯一一条场馆资金费事件）、`unsettled`（尚未结算）、`ambiguous`（同窗口多条无法拆分）、`mixed_currency`、`unavailable`。**未结算一律为 `null`，不按费率估算**。
+  - `ledger`：逐条现金移动（阶段、腿、方向、数量、均价、名义、结算费、基础币费、净数量、现金流、全成本单价）。一次开平往返共四行。
+  - `roundTrip`（仅当对手记录存在时）：`basis.open`（现货买均价 − 永续卖均价）、`basis.close`（现货卖均价 − 永续买均价）、`basis.convergence`（开仓基差 − 平仓基差）、`basis.convergenceNotional`（收敛值 × 永续数量），以及 `result`：`spotLeg`、`perpetualLeg`、`tradingFees`（结算币口径）、`feesInBaseAsset`（基础币手续费数量与折算值，仅作参考，已体现在净数量中、不重复计入盈亏）、`funding`、`dustQuantity`/`dustValue`（买卖数量差形成的步长内尾差，按平仓价估值）、`realized`、`realizedExcludingFunding`、`pnlBasis`（`complete` / `excludes_funding` / `structural_gap`）。**`convergence` 是过程量，不是盈亏**：本方向（买现货 / 卖永续）的价格盈亏 = −`convergenceNotional`，只有开仓基差为负（永续高于现货）时收敛才等于盈利；基差为正时收敛同样记为正数但价格上是亏损，因此 `convergence` / `convergenceNotional` 不参与红绿着色，颜色只跟随两腿盈亏与 `realized`。
+  - 口径约束：`realized = spotLeg + perpetualLeg + dustValue + funding`，其中 `spotLeg`/`perpetualLeg` 已含结算币手续费；基础币手续费通过 `netQuantity` 减少影响结果，因此不再单独从盈亏中扣减。`missing` 列出无法核实的字段名，`complete` 仅在结构完整且资金费已结算时为 `true`。
+- 记录级 `realizedPnl` 取 `roundTrip.result.realized`（资金费未结算时取 `realizedExcludingFunding`），`fundingFees` 取 `funding.amount`。一轮往返的开仓与平仓两条记录共享同一 `realizedPnl`；开仓在平仓投影时会被回填刷新，因此列表不会把已平仓的开仓记为「开仓中」。
+- 合规校验口径（v50 起修正）：`fok_full_fill` 只有三种结果 —— 恰好全成交为 `pass`；零成交且未释放任何现货为 `pass`（场馆接受但不成交是合法结果，附「合规收摊」说明）；部分成交为 `fail`。`residual` 只按数值与上限比较，行情质量不足不再直接判 `fail`，而是由单独的 `data_quality` 项标记 `unverified`（外部条件缺失不等于执行违规）。`release_covers_fill` 校验现货释放是否覆盖已核实成交：计划缺 `releaseCap` 为 `unverified`，成交不足一个现货步长为 `not_applicable`，否则释放量小于应释放量即 `fail`（裸敞口可被单独证明）。`chase_ttl` 按最后一次改单的创建时间计算，不含终态核对耗时。
+- 交易路径约束：任何进入人工处置（`manual_intervention`）的批次，都会在收摊前先按已核实的永续成交增量补一次现货对冲，再写终态；补对冲失败只记日志，不覆盖原始失败原因。因此「归零」不再意味着「单腿裸奔」。**例外是 FOK 部分成交**：FOK 按契约是全成或全不成，少于委托量即视为场馆违约，此时不补现货——补了会把一次已识别的违约包装成正常的对冲完成，证据随之消失；该情形保持现货未释放并交人工处置（对应 `release_covers_fill=fail`）。
 
 ## 9. Order、Fill 与未知结果
 
@@ -272,6 +290,9 @@ GET /api/v1/trading/cross-spread/observability?historyHours=24&limit=20
 `GET /api/v1/trading/cross-spread/snapshot` 的 `positionOverview` 返回当前活动组的剩余浮盈亏：`groups` 按 `planId`、`planUpdatedAt` 与 `quantityOz` 关联 Exit Plan，包含双腿入场价、`bybitPnlUsdt`、`mt5PnlUsdt`、`totalPnlUsdt`、`openTime`、质量及缺失原因；总览携带同名汇总、质量和 `asOf`。金额为精确 Decimal 字符串或 null。费用、已实现及结算不混入该字段，计算边界由 [Cross 合同](CROSS_SPREAD_EXECUTION.md) 维护。Snapshot 的 Venue Position 保留 `accountId`、`currency` 与 `asOf`，用于核对原生票据、币种及新鲜度。
 
 `GET /api/v1/trading/cross-spread/trading-rules` 返回当前绑定 Bybit/MT5 账户的两腿合约规格和会话状态。MT5 规则额外返回 `marketStatus`（`open`、`closed`、`buffer`、`unknown`）、`tradingHours`、`tradingTimezone`、`automaticExitAllowed`、`automaticExitBlockReason` 和 `automaticExitGuardMinutes`。`buffer` 只表示后台自动 TP/SL 暂停，人工开平仍由 `openAllowed`/`closeAllowed` 单独控制；`closed` 或 `unknown` 时正常双腿执行 fail-closed。MT5 周期性维护和节假日日期覆盖由 Runtime 配置维护，不能在前端生成或写死。
+
+`GET /api/v1/trading/cross-spread/history` 取价差走势点。不带 `range` 时按 `limit` 返回最近 N 条原始采样，保持旧调用兼容。带 `range`（`1m`、`5m`、`15m`、`1h`、`4h`、`1D`，其他值 422）时返回该时间周期的聚合序列：Backend 决定回看窗口与分桶宽度（`1m`→6 小时、`5m`→1 天、`15m`→3 天、`1h`→7 天、`4h`→24 天、`1D`→24 天），每桶取该桶内最后一个带价差的观测为收盘值，全为单边报价的桶保留最后一行以便缺口可见。图表的时间 tab 必须改变 `range` 并重新请求，不能只改标签后复用已加载的点；采样器每分钟写一条，因此低于一分钟的刷新精度没有数据支撑。
+
 
 `positionOverview.unattributedPositions` 保留没有归属的 MT5 Ticket 和 Bybit 净仓差额，返回 Venue、账户、Symbol、原生有符号数量及可证明的原生字段，不生成虚构组合或交易操作。Exit Plan 的可选 `originLabel` 来自恢复审计，供持仓和退出入口识别恢复的误单。
 
@@ -441,6 +462,18 @@ Funding 持仓返回 `isAbnormal`、`abnormalReason`、`abnormalAction`、`remai
 开仓与指定组合的部分/全部平仓共用该请求及原执行主链。永续市价和 FOK 只尝试一次；FOK 使用原生全成全撤并要求精确全成交后才释放现货，非 FOK 延续按已证明成交增量释放现货的合同。平仓永续为 reduce-only，现货按净到账及步长量化。
 
 Funding 的报价、执行上下文及计划采用同一活动绑定，实盘 primary、模拟 local_test，校验账户环境和写权限。实盘计划冻结对应账户、symbol、Spot/Perpetual 类别的原生合约规格；缺失、类别不符、数量或价格不符合精度时创建失败。
+
+开仓在首次派单前多一道经济准入（`funding_entry_guard`），只作用于非模拟交易，且不重写计划或批次：读两侧盘口各一次，`basis = 永续中间价 − 现货中间价`，方向必须 `basis ≥ 门槛`（默认门槛为 0，即永续不低于现货），否则以 409 拒绝并把两侧报价、基差与百分比写进拒绝原因，批次标记 `failed`、指令标记 `rejected`，不留等待后续开闸的休眠指令；行情不可用时以 503 fail closed。可成交价差（永续买一 − 现货卖一）与往返成本（现货 taker + 永续 taker/maker 各两侧，另加 0.02% 缓冲；市价约 0.33%，挂单追价约 0.26%）只做告警，不阻断——刻意跑一次不划算的机制验证仍然合法。门槛由 `VG_FUNDING_ENTRY_MIN_BASIS_RATE` 覆盖，`VG_FUNDING_ENTRY_GUARD_ENFORCEMENT=warn` 或 `off` 时同一判定只记录不拒绝。
+
+`manual_intervention` 属于全局租约状态：它会持续占用账户/标的资源与余额预留，阻塞同账户同标的的后续批次，直到人工确认收摊。
+
+批次与指令状态取值：`pending` / `executing` / `partially_executed` / `hedged` / `completed` / `failed` / `rejected` / `manual_intervention` / `canceled`。`rejected` 与 `canceled` 是终态，投影后不再推进；响应模型必须接受全部取值，任何一处枚举缺失都会让整个批次列表与执行记录读取失败。
+
+`GET /api/v1/trading/manual-intervention/batches` 列出所有人工处置批次，并给出当前阻断项（`exposure_not_flat`、`orders_still_working`、`spot_release_pending`、`exposure_unverified`）。列表只读本地证据，不做场馆网络核对，因此 `venueChecked=false` 且不产生场馆类阻断项。
+
+`POST /api/v1/trading/execution-batches/{batchId}/release` 以**正面证据**解除占用，不接受操作人声明。请求体 `reason`（≥4 字符）为必填审计说明，`acknowledgeVenueUnavailable` 用于显式承担「场馆不可达」的风险。放行条件全部满足才生效：敞口快照 `quality=complete`、残余敞口不超过各腿一个数量步长按该腿成交价折算的容差、无未终态订单、无未完成现货释放、场馆永续净持仓为 0。任一不满足返回 409 并在 `detail.problems` 给出机器可读原因与完整 `evidence`，**批次状态与资源占用保持不变**；场馆不可达且未显式承认返回 `venue_unverified`。生效后状态转 `canceled`、关联指令转 `failed`、释放全部租约与余额预留，并写入 `execution_batch_manual_released` 审计事件（含 actor、原因、勘验证据与释放条数）。对已解除批次重复调用返回 `released=false, alreadyReleased=true`，不再改动任何状态。
+
+有任一成交且未被对冲的批次必须走对冲与对账路径，不得按此解除——累积成交量会让残余敞口超出步长容差，端点会自行拒绝。
 
 `GET /api/v1/trading/funding/instructions/{instructionId}` 及按 `idempotencyKey` 查询把持久化 `rejected` 映射为终态 `failed`。零敞口拒单仅进入历史，不占活动持仓。前端在超时或未知时只查询原指令；明确拒绝且查询确认无指令后才能解除旧草稿。原生终态零成交须检查所有本地订单、成交及现货释放证据后才能释放预约。
 

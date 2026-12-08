@@ -381,6 +381,10 @@ export function useCrossSpreadExecution(options: UseCrossSpreadExecutionOptions)
   }
 
   function prepareOpenDraft(direction: 'long' | 'short') {
+    if (readExecutionDraft()?.kind === 'OPEN' && !pendingDraftAbsent.value) {
+      void resumePendingExecution();
+      return;
+    }
     if (!canStartIntent()) return;
     pendingAction.value = {
       kind: 'OPEN',
@@ -405,8 +409,8 @@ export function useCrossSpreadExecution(options: UseCrossSpreadExecutionOptions)
     }
     const draft = readExecutionDraft();
     if (!draft) return;
-    // Only a completed, explicit server rejection followed by an authoritative
-    // absent instruction releases this intent. Timeouts and failed reads do not.
+    // Explicit rejection permits checking for absence or a definitive result.
+    // Timeouts and failed reads still retain the original identity.
     try {
       const keys =
         draft.kind === 'CLOSE_ALL'
@@ -414,10 +418,21 @@ export function useCrossSpreadExecution(options: UseCrossSpreadExecutionOptions)
               .filter((plan) => plan.submitted !== false)
               .map((plan) => plan.idempotencyKey)
           : [draft.idempotencyKey];
-      const instructions = await Promise.all(keys.map(getCrossSpreadInstruction));
-      if (
-        instructions.every((item) => item === null || ['completed', 'failed'].includes(item.status))
-      ) {
+      const resolved = await Promise.all(
+        keys.map(async (key) => {
+          const instruction = await getCrossSpreadInstruction(key);
+          if (instruction === null) return true;
+          if (instruction.executionBatchId === null)
+            return ['completed', 'failed', 'rejected'].includes(instruction.status);
+          const batch = await getExecutionBatch(instruction.executionBatchId);
+          return (
+            batch.batchId === instruction.executionBatchId &&
+            batch.strategyInstanceId === 'strategy_cross_venue_spread_instance_default' &&
+            isTerminalBatchStatus(batch.status)
+          );
+        }),
+      );
+      if (resolved.every(Boolean) && sameDraft(readExecutionDraft(), draft)) {
         clearExecutionDraft();
       }
     } catch {
@@ -475,9 +490,11 @@ export function useCrossSpreadExecution(options: UseCrossSpreadExecutionOptions)
         }
         limitEvidence.value = result.limitExecution ?? null;
         if (result.pendingTrigger?.status === 'pending') {
-          setExecutionMessage('限价价差指令已挂起，达到目标价差后才会执行', 'is-warn');
+          setExecutionMessage('限价价差指令已挂起，余额有效且价差达到目标后尝试执行', 'is-warn');
         } else if (result.executionBatch?.status === 'hedged') {
           setExecutionMessage('开仓成功，双边已对冲', 'is-success');
+        } else if (result.executionBatch?.status === 'failed') {
+          setExecutionMessage(result.executionBatch.failureReason || '开仓失败', 'is-error');
         } else {
           setExecutionMessage(
             `开仓提交完成，批次状态：${result.executionBatch?.status ?? '未知'}`,
@@ -616,6 +633,7 @@ export function useCrossSpreadExecution(options: UseCrossSpreadExecutionOptions)
       let allTerminal = true;
       let allReceived = true;
       let allAbsent = keys.length > 0;
+      let failed = false;
       for (const key of keys) {
         const instruction = await getCrossSpreadInstruction(key);
         if (instruction === null) {
@@ -631,8 +649,9 @@ export function useCrossSpreadExecution(options: UseCrossSpreadExecutionOptions)
         allAbsent = false;
         if (instruction.executionBatchId === null) {
           allReceived = allReceived && ['failed', 'rejected'].includes(instruction.status);
-          allTerminal = allTerminal && instruction.status === 'failed';
-          statuses.push(instruction.status);
+          allTerminal = allTerminal && ['failed', 'rejected'].includes(instruction.status);
+          failed ||= ['failed', 'rejected'].includes(instruction.status);
+          statuses.push(instruction.failureReason || instruction.status);
           continue;
         }
         const batch = await getExecutionBatch(instruction.executionBatchId);
@@ -644,9 +663,10 @@ export function useCrossSpreadExecution(options: UseCrossSpreadExecutionOptions)
         allTerminal = allTerminal && isTerminalBatchStatus(batch.status);
         allReceived =
           allReceived && (isTerminalBatchStatus(batch.status) || canHandOffAbnormalBatch(batch));
-        statuses.push(batch.status);
+        failed ||= batch.status === 'failed';
+        statuses.push(batch.failureReason || batch.status);
       }
-      if (allReceived) clearExecutionDraft();
+      if (allReceived && sameDraft(readExecutionDraft(), draft)) clearExecutionDraft();
       if (allAbsent && sameDraft(readExecutionDraft(), draft)) {
         await new Promise((resolve) => setTimeout(resolve, 1200));
         if (sameDraft(readExecutionDraft(), draft)) {
@@ -662,7 +682,7 @@ export function useCrossSpreadExecution(options: UseCrossSpreadExecutionOptions)
       } else {
         setExecutionMessage(
           `已恢复指令状态：${statuses.join('；') || '没有已提交指令'}`,
-          allTerminal ? 'is-success' : 'is-warn',
+          failed ? 'is-error' : allTerminal ? 'is-success' : 'is-warn',
         );
       }
       await refreshExecutionViews();

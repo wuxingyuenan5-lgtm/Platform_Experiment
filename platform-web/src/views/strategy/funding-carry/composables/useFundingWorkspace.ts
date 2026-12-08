@@ -199,7 +199,11 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
   const contextQuery = useQuery(
     {
       queryKey: computed(() => strategyQueryKey('funding', 'context', debouncedInputs.value)),
-      queryFn: ({ signal }) => getFundingExecutionContext(debouncedInputs.value, signal),
+      // No AbortSignal on purpose: this is a 3-second poll whose key changes as
+      // soon as the default symbols arrive. Passing the signal let the previous
+      // request be aborted the moment a new key took over, so the network panel
+      // filled up with "已取消" even though the quote had been fetched fine.
+      queryFn: () => getFundingExecutionContext(debouncedInputs.value),
       enabled: computed(
         () =>
           mounted.value &&
@@ -251,7 +255,7 @@ export function useFundingWorkspace(executionVisible: Ref<boolean> = ref(true)) 
   const positionsQuery = useQuery(
     {
       queryKey: computed(() => strategyQueryKey('funding', 'positions', 'all')),
-      queryFn: ({ signal }) => getFundingPositionGroups('all', signal),
+      queryFn: () => getFundingPositionGroups('all'),
       enabled: computed(
         () =>
           mounted.value &&

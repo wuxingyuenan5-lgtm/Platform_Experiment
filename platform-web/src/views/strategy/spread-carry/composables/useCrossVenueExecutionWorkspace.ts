@@ -6,6 +6,7 @@ import {
   getCrossSpreadSnapshot,
   getInstruments,
 } from '@/api/platform/trading';
+import type { CrossSpreadHistoryRange } from '@/api/platform/trading';
 import { getCrossSpreadTradingRules } from '@/api/platform/crossSpreadLifecycle';
 import type {
   CrossSpreadSnapshotResult,
@@ -45,6 +46,23 @@ function requestErrorMessage(error: unknown, fallback: string) {
   const detail = candidate.response?.data?.detail;
   if (typeof detail === 'string' && detail) return detail;
   return typeof candidate.message === 'string' && candidate.message ? candidate.message : fallback;
+}
+
+/**
+ * Buckets can be a minute wide or a day wide, so the axis label has to carry
+ * as much date as the range needs and no more. A `1D` axis labelled `HH:MM:SS`
+ * would repeat one timestamp 24 times and read as broken data.
+ */
+function formatHistoryLabel(asOf: string, range: CrossSpreadHistoryRange): string {
+  const at = new Date(asOf);
+  if (Number.isNaN(at.getTime())) return asOf;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const clock = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  if (range === '1D') return `${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  if (range === '1h' || range === '4h') {
+    return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${clock}`;
+  }
+  return clock;
 }
 
 export function useCrossVenueExecutionWorkspace() {
@@ -89,8 +107,11 @@ export function useCrossVenueExecutionWorkspace() {
   const snapshotError = ref('');
   const { observability, observabilityError, refreshObservability } = useCrossSpreadObservability();
   const spreadHistory = ref<{ label: string; value: number }[]>([]);
+  const spreadHistoryStatus = ref<'loading' | 'ready' | 'error'>('loading');
+  let historyRequest = 0;
   let snapshotTimer: number | undefined;
   let tradingRulePolls = 0;
+  let historyPolls = 0;
   let workspaceActive = false;
 
   const bybitQuote = computed<MarketQuoteResult | null>(() => snapshot.value?.bybit.quote || null);
@@ -305,19 +326,11 @@ export function useCrossVenueExecutionWorkspace() {
       const nextSnapshot = await getCrossSpreadSnapshot();
       snapshot.value = nextSnapshot;
       snapshotError.value = '';
-      const nextSpread = parseOptionalNumber(nextSnapshot.longSpread);
-      if (nextSpread !== null) {
-        spreadHistory.value = [
-          ...spreadHistory.value.slice(-59),
-          {
-            label: new Date(nextSnapshot.asOf).toLocaleTimeString('zh-CN', { hour12: false }),
-            value: nextSpread,
-          },
-        ];
-      }
     } catch (error: unknown) {
       snapshotError.value = requestErrorMessage(error, '跨所行情接口异常');
-      if (snapshot.value) snapshot.value = { ...snapshot.value, positionOverview: null };
+      if (snapshot.value) {
+        snapshot.value = { ...snapshot.value, positionOverview: null };
+      }
     } finally {
       snapshotLoading.value = false;
     }
@@ -334,20 +347,26 @@ export function useCrossVenueExecutionWorkspace() {
   }
 
   async function refreshHistory() {
+    const range = selectedRange.value as CrossSpreadHistoryRange;
+    const request = ++historyRequest;
     try {
-      const points = await getCrossSpreadHistory(200);
+      const points = await getCrossSpreadHistory(1000, range);
+      if (request !== historyRequest || range !== selectedRange.value) return;
       spreadHistory.value = points
         .map((point) => {
           const value = parseOptionalNumber(point.longSpread);
           if (value === null) return null;
           return {
-            label: new Date(point.asOf).toLocaleTimeString('zh-CN', { hour12: false }),
+            label: formatHistoryLabel(point.asOf, range),
             value,
           };
         })
         .filter((item): item is { label: string; value: number } => item !== null);
+      spreadHistoryStatus.value = 'ready';
     } catch {
+      if (request !== historyRequest || range !== selectedRange.value) return;
       spreadHistory.value = [];
+      spreadHistoryStatus.value = 'error';
     }
   }
 
@@ -372,6 +391,14 @@ export function useCrossVenueExecutionWorkspace() {
       void refreshSnapshot();
       void refreshObservability();
       void refreshExitPlans();
+      // The sampler writes one observation per minute, so re-reading the chart
+      // every tick would only refetch identical buckets. Fifteen seconds keeps
+      // the last bucket current without rebuilding the series each poll.
+      historyPolls += 1;
+      if (historyPolls >= 5) {
+        historyPolls = 0;
+        void refreshHistory();
+      }
       tradingRulePolls += 1;
       if (tradingRulePolls >= 10) {
         tradingRulePolls = 0;
@@ -499,6 +526,15 @@ export function useCrossVenueExecutionWorkspace() {
     else deactivateWorkspace();
   });
 
+  // Selecting a range tab changes which window the backend reads, so the chart
+  // must be re-queried rather than re-rendered from the already loaded points.
+  watch(selectedRange, () => {
+    spreadHistory.value = [];
+    spreadHistoryStatus.value = 'loading';
+    if (!workspaceActive || !pageActive.value) return;
+    void refreshHistory();
+  });
+
   onUnmounted(() => {
     deactivateWorkspace();
   });
@@ -553,6 +589,7 @@ export function useCrossVenueExecutionWorkspace() {
     snapshot,
     snapshotError,
     spreadHistory,
+    spreadHistoryStatus,
     stopLossExecution,
     stopLossLimitStrategy,
     stopLossSpreadInput,

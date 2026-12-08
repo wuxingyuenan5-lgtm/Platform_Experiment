@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from fastapi import APIRouter, BackgroundTasks, Query, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 
 from app.account_read_service import get_pnl as read_pnl
 from app.account_read_service import get_position as read_position
@@ -165,7 +165,28 @@ def create_catalog_router(api_prefix: str) -> APIRouter:
     def strategy_instruction_by_idempotency(
         strategy_instance_id: str, idempotency_key: str
     ) -> dict[str, object]:
-        return get_instruction_by_idempotency(strategy_instance_id, idempotency_key)
+        try:
+            return get_instruction_by_idempotency(strategy_instance_id, idempotency_key)
+        except HTTPException as exc:
+            if (
+                exc.status_code != 404
+                or strategy_instance_id != "strategy_cross_venue_spread_instance_default"
+            ):
+                raise
+            from app.cross_spread_open_trigger_repository import find_open_trigger_by_idempotency
+
+            trigger = find_open_trigger_by_idempotency(idempotency_key)
+            if trigger is None:
+                raise
+            return {
+                "instructionId": trigger["id"],
+                "strategyInstanceId": strategy_instance_id,
+                "idempotencyKey": idempotency_key,
+                "action": "open",
+                "status": trigger["status"],
+                "executionBatchId": trigger["execution_batch_id"],
+                "failureReason": trigger["failure_reason"],
+            }
 
     @router.get(f"{api_prefix}/strategy-instructions/{{instruction_id}}", tags=["strategies"])
     def strategy_instruction(instruction_id: str) -> dict[str, object]:

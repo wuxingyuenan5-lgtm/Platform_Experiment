@@ -1,43 +1,50 @@
 <template>
   <section class="cross-card cross-card--chart">
-    <div class="card-head card-head--between">
-      <div>
-        <h3>做多价差走势</h3>
-        <span>(BY Ask - MT5 Bid)</span>
-      </div>
-      <div class="range-tabs">
-        <button
-          v-for="range in ranges"
-          :key="range"
-          :class="{ active: selectedRange === range }"
-          @click="$emit('update:selectedRange', range)"
-        >
-          {{ range }}
-        </button>
-        <a
-          class="tradingview-template-btn"
-          href="https://cn.tradingview.com/chart/BFtpYPL6/"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          TradingView 模板
-        </a>
-        <button class="gear-btn gear-btn--mini" type="button">⤢</button>
-      </div>
+    <div class="card-head">
+      <h3>做多价差走势</h3>
+      <span>(BY Ask - MT5 Bid)</span>
+    </div>
+    <div class="range-tabs">
+      <button
+        v-for="range in ranges"
+        :key="range"
+        :class="{ active: selectedRange === range }"
+        @click="$emit('update:selectedRange', range)"
+      >
+        {{ range }}
+      </button>
+      <a
+        class="tradingview-template-btn"
+        href="https://cn.tradingview.com/chart/BFtpYPL6/"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        TradingView 模板
+      </a>
+      <button class="gear-btn gear-btn--mini" type="button">⤢</button>
     </div>
 
-    <div ref="chartRef" class="spread-chart"></div>
+    <div class="spread-chart-container">
+      <div ref="chartRef" class="spread-chart" :class="{ 'spread-chart--hidden': singleton }"></div>
+      <p v-if="!spreadHistory.length" class="spread-chart-empty" role="status">{{ emptyMessage }}</p>
+      <div v-else-if="singleton" class="spread-chart-singleton">
+        <span class="spread-chart-point" aria-hidden="true"></span>
+        <strong>{{ singleton.value.toFixed(2) }} USDT</strong>
+        <span>{{ singleton.label }}</span>
+      </div>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
-  import { nextTick, onMounted, ref, watch, type Ref } from 'vue';
+  import { computed, nextTick, onMounted, ref, watch, type Ref } from 'vue';
   import { useECharts } from '@/hooks/web/useECharts';
 
   const props = defineProps<{
     ranges: readonly string[];
     selectedRange: string;
     spreadHistory: Array<{ label: string; value: number }>;
+    status: 'loading' | 'ready' | 'error';
   }>();
 
   defineEmits<{
@@ -46,6 +53,12 @@
 
   const chartRef = ref<HTMLDivElement | null>(null);
   const chart = useECharts(chartRef as Ref<HTMLDivElement>);
+  const singleton = computed(() => props.spreadHistory.length === 1 ? props.spreadHistory[0] : null);
+  const emptyMessage = computed(() => {
+    if (props.status === 'loading') return '正在加载价差历史…';
+    if (props.status === 'error') return '价差历史读取失败';
+    return '此周期暂无有效价差数据';
+  });
 
   function renderChart() {
     const chartSeries = props.spreadHistory.map((item) => item.value);
@@ -118,6 +131,40 @@
 </script>
 
 <style scoped lang="less">
+  .spread-chart-container {
+    position: relative;
+  }
+
+  .spread-chart--hidden {
+    visibility: hidden;
+  }
+
+  .spread-chart-singleton {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 6px;
+    color: var(--strategy-text-1);
+  }
+
+  .spread-chart-point {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ff3535;
+  }
+
+  .spread-chart-empty {
+    position: absolute;
+    top: 45%;
+    inset-inline: 0;
+    text-align: center;
+    color: var(--strategy-text-faint);
+    pointer-events: none;
+  }
+
   .cross-card {
     padding: 16px 18px 18px;
     border: 1px solid #e7ebf0;
@@ -126,20 +173,16 @@
     box-shadow: 0 10px 22px rgba(94, 109, 133, 0.04);
   }
 
-  .card-head,
-  .card-head--between {
+  .card-head {
     display: flex;
-    justify-content: space-between;
+    flex-direction: column;
     align-items: flex-start;
-    margin-bottom: 12px;
-  }
-
-  .card-head--between {
-    align-items: center;
+    margin-bottom: 10px;
   }
 
   .card-head h3 {
     margin: 0;
+    white-space: nowrap;
     font-family: var(--strategy-font-heading);
     font-size: 21px;
     font-weight: 800;
@@ -157,7 +200,9 @@
 
   .range-tabs {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
+    margin-bottom: 12px;
   }
 
   .range-tabs button {

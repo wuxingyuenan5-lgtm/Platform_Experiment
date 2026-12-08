@@ -12,7 +12,6 @@ import { ComponentType } from './componentType';
 import { VueNode } from '@/utils/propTypes';
 import { RoleEnum } from '@/enums/roleEnum';
 import { FixedType } from 'ant-design-vue/es/vc-table/interface';
-import { is } from '@/utils/is';
 
 export declare type SortOrder = 'ascend' | 'descend';
 

@@ -4059,7 +4059,9 @@
               "hedged",
               "completed",
               "failed",
-              "manual_intervention"
+              "rejected",
+              "manual_intervention",
+              "canceled"
             ],
             "title": "Status",
             "type": "string"
@@ -6194,6 +6196,17 @@
             "title": "Openinstructionid",
             "type": "string"
           },
+          "openedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openedat"
+          },
           "pendingCloseQuantity": {
             "title": "Pendingclosequantity",
             "type": "string"
@@ -6220,6 +6233,18 @@
               }
             ],
             "title": "Pnl"
+          },
+          "pnlDetail": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pnldetail"
           },
           "recoveryCloseInstructionId": {
             "anyOf": [
@@ -7291,6 +7316,78 @@
         "title": "LiveTradingSessionRevocationRequest",
         "type": "object"
       },
+      "ManualInterventionBatchResponse": {
+        "properties": {
+          "accountId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accountid"
+          },
+          "batchId": {
+            "title": "Batchid",
+            "type": "string"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "evidence": {
+            "additionalProperties": true,
+            "title": "Evidence",
+            "type": "object"
+          },
+          "failureReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failurereason"
+          },
+          "strategyKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategykey"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "title": "Updatedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "batchId",
+          "createdAt",
+          "updatedAt",
+          "blockers",
+          "evidence"
+        ],
+        "title": "ManualInterventionBatchResponse",
+        "type": "object"
+      },
       "MarketQuoteResponse": {
         "properties": {
           "ask": {
@@ -8097,6 +8194,98 @@
           "reason"
         ],
         "title": "RecordCredentialRotationRequest",
+        "type": "object"
+      },
+      "ReleaseManualBatchRequest": {
+        "properties": {
+          "acknowledgeVenueUnavailable": {
+            "default": false,
+            "title": "Acknowledgevenueunavailable",
+            "type": "boolean"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 4,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "ReleaseManualBatchRequest",
+        "type": "object"
+      },
+      "ReleaseManualBatchResponse": {
+        "properties": {
+          "alreadyReleased": {
+            "default": false,
+            "title": "Alreadyreleased",
+            "type": "boolean"
+          },
+          "batchId": {
+            "title": "Batchid",
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "previousStatus": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousstatus"
+          },
+          "released": {
+            "title": "Released",
+            "type": "boolean"
+          },
+          "releasedClaims": {
+            "default": 0,
+            "title": "Releasedclaims",
+            "type": "integer"
+          },
+          "releasedReservations": {
+            "default": 0,
+            "title": "Releasedreservations",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "strategyInstructionStatus": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategyinstructionstatus"
+          }
+        },
+        "required": [
+          "batchId",
+          "released",
+          "status"
+        ],
+        "title": "ReleaseManualBatchResponse",
         "type": "object"
       },
       "ResearchData": {
@@ -10309,7 +10498,9 @@
               "executing",
               "completed",
               "failed",
-              "manual_intervention"
+              "rejected",
+              "manual_intervention",
+              "canceled"
             ],
             "title": "Status",
             "type": "string"
@@ -14698,6 +14889,30 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "1m",
+                    "5m",
+                    "15m",
+                    "1h",
+                    "4h",
+                    "1D"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Range"
+            }
           }
         ],
         "responses": {
@@ -15182,6 +15397,58 @@
           }
         },
         "summary": "Get Batch",
+        "tags": [
+          "trading"
+        ]
+      }
+    },
+    "/api/v1/trading/execution-batches/{batch_id}/release": {
+      "post": {
+        "operationId": "release_execution_batch_api_v1_trading_execution_batches__batch_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "title": "Batch Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseManualBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseManualBatchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Release a manual-intervention batch that provably has no exposure",
         "tags": [
           "trading"
         ]
@@ -16086,6 +16353,31 @@
           }
         },
         "summary": "Funding Positions",
+        "tags": [
+          "trading"
+        ]
+      }
+    },
+    "/api/v1/trading/manual-intervention/batches": {
+      "get": {
+        "operationId": "manual_intervention_batches_api_v1_trading_manual_intervention_batches_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ManualInterventionBatchResponse"
+                  },
+                  "title": "Response Manual Intervention Batches Api V1 Trading Manual Intervention Batches Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Batches stuck in manual intervention and why they cannot be released",
         "tags": [
           "trading"
         ]

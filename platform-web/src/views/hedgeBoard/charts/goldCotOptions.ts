@@ -57,7 +57,7 @@ export function cotChangeOptions(first: PositionRow, last: PositionRow): ECharts
       (key): BarSeriesOption => ({
         type: 'bar',
         name: key === 'long' ? '多头变动' : '空头变动',
-        data: rows.map((r) => r[key]),
+        data: rows.map((r) => r[key]) as BarSeriesOption['data'],
         barMaxWidth: 24,
       }),
     ),
@@ -109,7 +109,10 @@ export function cotHistoryOptions(
         yAxisIndex: 0,
         showSymbol: false,
         connectNulls: false,
-        data: prices.map((p) => [`${p.date}T00:00:00Z`, p.value == null ? null : Number(p.value)]),
+        data: prices.map((p) => [
+          `${p.date}T00:00:00Z`,
+          p.value == null ? null : Number(p.value),
+        ]) as LineSeriesOption['data'],
       },
       ...(['long', 'short'] as const).map(
         (key): LineSeriesOption => ({

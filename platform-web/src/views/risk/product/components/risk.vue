@@ -59,7 +59,7 @@
   import GoogleCode from '@/components/google/GoogleCode.vue';
   import { TypeGoogleCode } from '@/components/google/type';
   import { Popover, Textarea, Button, Input, ConfigProvider, Empty } from 'ant-design-vue';
-  import { nextTick, onMounted, ref, reactive } from 'vue';
+  import {onMounted, ref, reactive} from 'vue';
   import { getRiskRecords, postRiskRecords } from '@/api/risk/risk';
   import { useRoute } from 'vue-router';
   import { BasicTable, useTable } from '@/components/Table';

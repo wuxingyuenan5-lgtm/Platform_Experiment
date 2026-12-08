@@ -178,10 +178,28 @@ class Mt5AcceptanceAdapter(Mt5PositionClosingAdapter):
         if instrument_id is None:
             raise GatewayConfigurationError("MT5 symbol is not mapped to a Platform instrument")
         mt5 = self._connect()
-        info = mt5.symbol_info(symbol)
         account = mt5.account_info()
         terminal = mt5.terminal_info()
-        if info is None or account is None or terminal is None:
+        if account is None or terminal is None:
+            raise GatewayResultUnknownError(f"MT5 specification query failed: {mt5.last_error()}")
+        # The configured name is a broker-specific alias (XAUUSD.s) while the
+        # terminal may expose another one (XAUUSD+). Quotes already resolve it;
+        # reading the specification from the raw name returned None and blocked
+        # every pre-flight and sizing check.
+        from app.mt5_symbol_resolver import resolve_mt5_symbol, strip_mt5_symbol_suffix
+
+        resolution = resolve_mt5_symbol(
+            mt5_module=mt5,
+            base_symbol=strip_mt5_symbol_suffix(symbol),
+            preferred=symbol,
+            cache_key=(
+                str(getattr(account, "login", "") or ""),
+                str(getattr(account, "server", "") or ""),
+            ),
+        )
+        resolved_symbol = resolution.symbol if resolution is not None else symbol
+        info = mt5.symbol_info(resolved_symbol)
+        if info is None:
             raise GatewayResultUnknownError(f"MT5 specification query failed: {mt5.last_error()}")
         actual_login = str(getattr(account, "login", ""))
         secret = self._secret_for_account(account_id)
@@ -208,6 +226,8 @@ class Mt5AcceptanceAdapter(Mt5PositionClosingAdapter):
                 "accountExpertTradeAllowed": bool(getattr(account, "trade_expert", False)),
                 "pythonTradeAllowed": getattr(terminal, "tradeapi_disabled", None) is False,
                 "symbolVisible": bool(getattr(info, "visible", False)),
+                "resolvedSymbol": resolved_symbol,
+                "symbolMatchedBy": resolution.matched_by if resolution is not None else "requested",
             },
             asOf=datetime.now(UTC),
             baseCurrency=str(getattr(info, "currency_base", "") or "") or None,

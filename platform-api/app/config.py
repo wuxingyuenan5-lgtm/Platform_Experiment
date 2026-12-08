@@ -37,6 +37,14 @@ class Settings(BaseSettings):
     cross_spread_market_snapshot_interval_seconds: float = 60.0
     cross_spread_preferred_account_environment: str = "simulation"
 
+    # Funding carry openings are admitted on economics, not only on capability.
+    # `enforce` refuses an opening whose basis points against the position;
+    # `warn` records the same verdict but lets a deliberate evidence run through.
+    funding_entry_guard_enforcement: str = "enforce"
+    # Floor for the entry basis rate, defined as (perpetual mid - spot mid) / spot mid.
+    # Empty means "only require the direction to be positive".
+    funding_entry_min_basis_rate: str | None = None
+
     # A-share research is refreshed out-of-band and persisted before the page reads it.
     # Disable only for isolated tests or an explicitly paused local environment.
     strategy_research_enabled: bool = False

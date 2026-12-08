@@ -14,7 +14,7 @@ import type { BaseListProps, FetchParams } from '../types/type';
 import type { PaginationProps } from '../types/pagination';
 import { useTimeoutFn } from '@vueuse/core';
 import { isFunction, isBoolean } from '@/utils/is';
-import { listSetting } from '../const';
+import { FETCH_SETTING, listSetting } from '../const';
 import { buildUUID } from '@/utils/uuid';
 import { get, cloneDeep, merge } from 'lodash-es';
 import { filterEmptyKey } from '@/utils';
@@ -69,7 +69,7 @@ export function useDataSource(
     filters: Partial<Recordable<string[]>>,
     sorter: any,
   ) {
-    const { clearSelectOnPageChange, sortFn, filterFn } = unref(propsRef);
+    const { sortFn, filterFn } = unref(propsRef);
     // if (clearSelectOnPageChange) {
     //   clearSelectedRowKeys();
     // }
@@ -146,7 +146,11 @@ export function useDataSource(
     if (!api || !isFunction(api)) return;
     try {
       showLoading && setLoading?.(true);
-      const { pageField, sizeField, listField, totalField } = Object.assign({}, fetchSetting);
+      const { pageField, sizeField, listField, totalField } = Object.assign(
+        {},
+        FETCH_SETTING,
+        fetchSetting,
+      );
       let pageParams: Recordable = {};
 
       const { current = 1, pageSize = listSetting.defaultPageSize } = unref(

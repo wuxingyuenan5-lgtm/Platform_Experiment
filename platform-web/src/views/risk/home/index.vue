@@ -19,7 +19,7 @@
   </div>
 </template>
 <script lang="tsx" setup>
-  import { ref, computed } from 'vue';
+  import {computed} from 'vue';
   import riskElm from './components/risk.vue';
   import productElm from './components/product.vue';
   import fundElm from './components/fund.vue';

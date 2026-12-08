@@ -138,6 +138,26 @@ test('CEO leverage uses session client, confirms once and retains form while rea
   await expect(input).toHaveValue('12.5');
 });
 
+test('Cross history renders single observations and explains an empty window', async ({ page }) => {
+  await page.route('**/api/v1/trading/cross-spread/history?*', async (route) => {
+    const range = new URL(route.request().url()).searchParams.get('range');
+    const longSpread = range === '5m' ? '-8.96' : range === '15m' ? '-9.25' : null;
+    await route.fulfill({ json: longSpread ? [{ asOf: '2026-11-23T15:11:00Z', longSpread }] : [] });
+  });
+  await login(page);
+  await page.goto('/#/strategy/platform?desk=crossSpread&section=execution');
+  const chart = page.locator('section').filter({
+    has: page.getByRole('heading', { name: '做多价差走势', exact: true }),
+  }).last();
+  await chart.getByRole('button', { name: '5m', exact: true }).click();
+  await expect(chart.locator('.spread-chart-point')).toBeVisible();
+  await expect(chart.getByText('-8.96 USDT', { exact: true })).toBeVisible();
+  await chart.getByRole('button', { name: '15m', exact: true }).click();
+  await expect(chart.getByText('-9.25 USDT', { exact: true })).toBeVisible();
+  await chart.getByRole('button', { name: '1m', exact: true }).click();
+  await expect(chart.getByRole('status')).toHaveText('此周期暂无有效价差数据');
+});
+
 test('CEO Cross confirmation is frozen, cancellation is safe and simulation closes through the UI', async ({
   page,
 }) => {

@@ -437,21 +437,28 @@
       <div class="funding-shell">
         <div class="funding-balance-grid">
           <article class="funding-balance-card">
-            <span>Bybit 所内真实可调拨余额</span>
+            <span>Bybit 账户可用余额</span>
             <strong>
               {{ fundingBalanceText(bybitAmount, quote?.bybitTransferable.currency) }}
             </strong>
             <small v-if="quote?.bybitTransferable.dataQualityState === 'unavailable'">
               {{ quote.bybitTransferable.reason || '数据暂不可用' }}
             </small>
+            <small v-else class="funding-balance-note">统一保证金口径，非划转专用余额</small>
           </article>
           <article class="funding-balance-card">
-            <span>MT5 真实可转出余额</span>
+            <span>MT5 账户可用资金</span>
             <strong>{{ fundingBalanceText(mt5Amount, quote?.mt5Withdrawable.currency) }}</strong>
             <small v-if="quote?.mt5Withdrawable.dataQualityState === 'unavailable'">
               {{ quote.mt5Withdrawable.reason || '数据暂不可用' }}
             </small>
+            <small v-else class="funding-balance-note">已扣除占用保证金</small>
           </article>
+        </div>
+
+        <div v-if="balanceGap" class="funding-gap">
+          <span>按可用余额配平</span>
+          <strong>{{ balanceGap.text }}</strong>
         </div>
 
         <div class="funding-form-grid">
@@ -524,6 +531,9 @@
         <div v-if="quote?.mode === 'unavailable'" class="funding-unavailable">
           <strong>自动划转暂不可用</strong>
           <span>{{ readinessMessage }}</span>
+          <span v-if="balanceGap"
+            >上面的差额与建议金额仅供人工划转时参照；完成后用“刷新并核对两边余额”确认是否回平。</span
+          >
         </div>
 
         <div class="funding-actions">
@@ -665,6 +675,22 @@
     transfer,
     updateAmount,
   } = useCrossSpreadFundingTransfer();
+
+  // The transfer API is closed, so the only honest guidance is how far the two
+  // legs have drifted and how much a single manual move would rebalance them.
+  const balanceGap = computed(() => {
+    if (bybitAmount.value === null || mt5Amount.value === null) return null;
+    const bybit = Number(bybitAmount.value);
+    const mt5 = Number(mt5Amount.value);
+    if (!Number.isFinite(bybit) || !Number.isFinite(mt5)) return null;
+    const diff = bybit - mt5;
+    const half = Math.abs(diff) / 2;
+    if (half < 0.01) return { text: '两侧已基本持平，无需调拨' };
+    const route = diff > 0 ? 'Bybit → MT5' : 'MT5 → Bybit';
+    return {
+      text: `当前差 ${Math.abs(diff).toFixed(2)}；向 ${route} 调拨约 ${half.toFixed(2)} 即接近持平`,
+    };
+  });
 
   function beginPartialClose(position: CloseOrder) {
     partialClosePlanId.value = position.id;
@@ -1269,6 +1295,28 @@
     display: block;
     margin-top: 8px;
     color: var(--strategy-danger, #ef3232);
+  }
+
+  .funding-balance-card small.funding-balance-note {
+    color: #7b8ca3;
+  }
+
+  .funding-gap {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    padding: 12px 14px;
+    border: 1px solid #dfe7f1;
+    border-radius: 12px;
+    background: #f6f9fd;
+    color: #47617f;
+    font-size: 13px;
+  }
+
+  .funding-gap strong {
+    color: #172947;
+    font-family: var(--strategy-font-data);
+    font-size: 14px;
   }
 
   .funding-form-grid {

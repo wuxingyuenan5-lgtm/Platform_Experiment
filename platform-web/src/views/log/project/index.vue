@@ -9,8 +9,8 @@
           <Empty :image="Empty.PRESENTED_IMAGE_SIMPLE" />
         </div>
         <pre v-else class="whitespace-pre-wrap p-1"><template 
-        v-for="(line, index) in formatLogData(dataSource?.str)" 
-        :key="index"><div :class="['text-xs leading-5 mb-1', getLineClass(line)]">{{ line }}</div></template>
+        v-for="line in formatLogData(dataSource?.str)" 
+        :key="line"><div :class="['text-xs leading-5 mb-1', getLineClass(line)]">{{ line }}</div></template>
         </pre>
       </Spin>
     </div>

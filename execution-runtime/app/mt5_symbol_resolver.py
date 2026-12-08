@@ -72,6 +72,19 @@ def _has_live_tick(mt5_module: Any, symbol: str) -> bool:
         return False
 
 
+def strip_mt5_symbol_suffix(symbol: str) -> str:
+    """Strip known broker suffixes (``.s``/``+``/``.a``/``.m``) to the logical name.
+
+    ``XAUUSD.s`` -> ``XAUUSD``; ``XAUUSD+`` -> ``XAUUSD``. Unknown suffixes are
+    kept so an explicit custom name still resolves against the terminal.
+    """
+    upper = symbol.upper()
+    for suffix in (".S", "+", ".A", ".M", ".A", ".PRO"):
+        if upper.endswith(suffix):
+            return symbol[: -len(suffix)]
+    return symbol
+
+
 def resolve_mt5_symbol(
     *,
     mt5_module: Any,

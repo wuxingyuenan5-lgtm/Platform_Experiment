@@ -266,6 +266,9 @@ def test_market_open_uses_normalized_intent_without_changing_legacy_action(
 
 
 def test_market_open_reuses_existing_batch_by_client_idempotency_key(monkeypatch) -> None:
+    from app.database import initialize_database
+
+    initialize_database()
     plan = exit_plan()
     existing_batch = batch_response("open-batch-1", direction="OPEN_LONG")
 
@@ -573,6 +576,7 @@ def test_close_exception_retains_only_its_exact_persisted_batch(monkeypatch, mod
 
 
 def test_limit_open_routes_only_to_fok_executor(monkeypatch) -> None:
+    monkeypatch.setattr(synthetic_service, "cross_spread_open_balances_ready", lambda: True)
     captured = {}
     plan = exit_plan()
     pricing = fok_price()

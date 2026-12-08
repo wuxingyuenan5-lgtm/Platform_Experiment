@@ -71,8 +71,8 @@
 </template>
 <script lang="tsx" setup>
   import { ref, reactive, watch, computed } from 'vue';
-  import { BasicTabs } from '@/components/Tabs/index';
-  import { Select, Empty } from 'ant-design-vue';
+  
+  import {Empty} from 'ant-design-vue';
   import { isEmpty } from 'lodash-es';
   import { formatToTime } from '@/utils/dateUtil';
 
@@ -86,7 +86,7 @@
     BUY = 'buy',
     SELL = 'sell',
   }
-  const emit = defineEmits(['change']);
+  defineEmits(['change']);
   const props = defineProps({
     type: {
       type: String,
@@ -105,7 +105,7 @@
       default: () => [],
     },
   });
-  const record = reactive({
+  const record = reactive<{ buy: any[]; sell: any[]; deal: any[] }>({
     buy: [],
     sell: [],
     deal: [],
@@ -169,20 +169,6 @@
     { immediate: true },
   );
 
-  const tabsOptions = [
-    {
-      value: TabType.BUYSELL,
-      label: '买卖盘',
-    },
-    {
-      value: TabType.SELL,
-      label: '买盘',
-    },
-    {
-      value: TabType.BUY,
-      label: '卖盘',
-    },
-  ];
 
   function renderItem(type: OrderType, data: any) {
     let _first = data[0],
@@ -198,9 +184,6 @@
         {!isOrder.value && <div class="text-right flex-1">{_third || '--'}</div>}
       </div>
     );
-  }
-  function change(value: any) {
-    emit('change', value);
   }
 </script>
 <style lang="less" scoped>

@@ -13,9 +13,20 @@ STREAMS = (
     ("linear", "BTCUSDT", "trade"),
     ("spot", "BTCUSDT", "trade"),
     ("linear", "XAUTUSDT", "trade"),
+    ("spot", "XAUTUSDT", "trade"),
+    ("linear", "ETHUSDT", "trade"),
+    ("spot", "ETHUSDT", "trade"),
     ("linear", "BTCUSDT", "mark"),
     ("linear", "XAUTUSDT", "mark"),
 )
+
+# A paired basis needs the same symbol on both a spot and a derivative leg, so a
+# single-leg stream produces nothing on its own. Newly paired symbols start with
+# a bounded depth: the widest chart window is 30 days, and pulling a full year
+# first would only delay the first readable point. Existing streams keep the
+# operator-configured depth; the cursor only ever extends backwards when the
+# requested floor moves earlier.
+STREAM_HISTORY_DAYS = {"ETHUSDT": 35, "XAUTUSDT": 35}
 
 
 def checkpoint(path, state):

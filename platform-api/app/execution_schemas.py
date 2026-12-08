@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -94,13 +94,43 @@ class ExecutionBatchResponse(BaseModel):
         "hedged",
         "completed",
         "failed",
+        "rejected",
         "manual_intervention",
+        "canceled",
     ]
     requires_manual_intervention: bool = Field(alias="requiresManualIntervention")
     failure_reason: str | None = Field(default=None, alias="failureReason")
     legs: list[BatchLegResponse]
     created_at: datetime = Field(alias="createdAt")
     updated_at: datetime = Field(alias="updatedAt")
+
+
+class ReleaseManualBatchRequest(BaseModel):
+    reason: str = Field(min_length=4, max_length=500)
+    acknowledge_venue_unavailable: bool = Field(default=False, alias="acknowledgeVenueUnavailable")
+
+
+class ReleaseManualBatchResponse(BaseModel):
+    batch_id: str = Field(alias="batchId")
+    released: bool
+    already_released: bool = Field(default=False, alias="alreadyReleased")
+    previous_status: str | None = Field(default=None, alias="previousStatus")
+    status: str
+    strategy_instruction_status: str | None = Field(default=None, alias="strategyInstructionStatus")
+    released_claims: int = Field(default=0, alias="releasedClaims")
+    released_reservations: int = Field(default=0, alias="releasedReservations")
+    evidence: dict[str, Any] | None = None
+
+
+class ManualInterventionBatchResponse(BaseModel):
+    batch_id: str = Field(alias="batchId")
+    strategy_key: str | None = Field(default=None, alias="strategyKey")
+    account_id: str | None = Field(default=None, alias="accountId")
+    failure_reason: str | None = Field(default=None, alias="failureReason")
+    created_at: datetime = Field(alias="createdAt")
+    updated_at: datetime = Field(alias="updatedAt")
+    blockers: list[str]
+    evidence: dict[str, Any]
 
 
 class CreateStrategyRunRequest(BaseModel):
@@ -125,7 +155,15 @@ class StrategyRunResponse(BaseModel):
     strategy_instance_id: str = Field(alias="strategyInstanceId")
     strategy_key: str = Field(alias="strategyKey")
     direction: str
-    status: Literal["pending", "executing", "completed", "failed", "manual_intervention"]
+    status: Literal[
+        "pending",
+        "executing",
+        "completed",
+        "failed",
+        "rejected",
+        "manual_intervention",
+        "canceled",
+    ]
     execution_batch_id: str | None = Field(default=None, alias="executionBatchId")
     execution_batch: ExecutionBatchResponse | None = Field(default=None, alias="executionBatch")
     reason: str | None = None

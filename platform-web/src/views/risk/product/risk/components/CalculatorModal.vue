@@ -13,7 +13,7 @@
   >
     <div class="h-60">
       <BasicForm class="small-margin" @register="registerForm">
-        <template #directionSlot="{ model, field }">
+        <template #directionSlot>
           <FormItem>
             <div class="flex gap-2 items-center">
               <div class="flex-1">
@@ -41,7 +41,7 @@
             </div>
           </FormItem>
         </template>
-        <template #qtySlot="{ model, field }">
+        <template #qtySlot>
           <FormItem label="数量">
             <div class="flex gap-2 items-center">
               <div class="flex-1">
@@ -63,7 +63,7 @@
 </template>
 <script lang="tsx" setup>
   import { BasicModal, useModal } from '@/components/Modal';
-  import { watch, reactive, ref, nextTick, computed } from 'vue';
+  import {watch, reactive, ref, computed} from 'vue';
   import { BasicForm, useForm } from '@/components/Form';
   import { getCalculatorColumns } from '../data';
   import { getConverter } from '@/api/risk/execution';
@@ -72,9 +72,8 @@
   import { directionOptions } from '@/utils/options/basicOptions';
   import { watchDebounced } from '@vueuse/shared';
 
-  const [registerEdit, { openModal, getOpen }] = useModal();
+  const [registerEdit, {openModal}] = useModal();
   const confirmLoading = ref(false);
-  const dataSoure = ref();
   const convertedQty = ref();
   const formState = reactive({
     direction1: 'futures_to_mt5',

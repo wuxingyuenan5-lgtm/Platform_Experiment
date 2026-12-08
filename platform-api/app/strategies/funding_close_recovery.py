@@ -259,7 +259,9 @@ def recover_funding_close(instruction_id: str, idempotency_key: str, actor: str)
         binding = funding_account_binding(db, row["strategy_instance_id"])
     if binding["account_id"] != spot.account_id:
         raise HTTPException(409, "原平仓账户与当前绑定不一致")
-    assert_live_account_execution_allowed(spot.account_id, row["strategy_instance_id"])
+    assert_live_account_execution_allowed(
+        spot.account_id, row["strategy_instance_id"], direction="close"
+    )
     validate_funding_plan_markets(plan)
     for item in details["proof"]:
         if confirmed_native_rejection(item["orderId"]):
