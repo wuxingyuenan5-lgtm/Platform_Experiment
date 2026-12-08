@@ -40,6 +40,14 @@ export interface ThemeMember {
   code: string;
   name: string;
   segment: string;
+  role?: string;
+  defense?: {
+    cashYield12m: EquityValue;
+    cashYieldDate: string | null;
+    downsideExcessAvg: EquityValue;
+    drawdown60: EquityValue;
+    downsideSamples: number;
+  };
   returnPct: EquityValue;
   return5?: EquityValue;
   return20?: EquityValue;
@@ -48,6 +56,9 @@ export interface ThemeMember {
   themeCount: number;
   themes?: string[];
   industry?: string | null;
+  industryCode?: string | null;
+  industryName?: string | null;
+  industryAsOf?: string | null;
   region?: string | null;
   source?: string;
   sourceUrl?: string;
@@ -62,6 +73,7 @@ export interface EquityTheme extends ThemeMetrics {
   members: ThemeMember[];
   overlaps?: Array<{ name: string; count: number }>;
   related?: string[];
+  relatedStocks?: Array<{ code: string; name: string; role: string }>;
   references?: Array<{
     code: string;
     name: string;
@@ -78,6 +90,12 @@ export interface EquityThemes {
   styles?: {
     items: EquityStyle[];
     pairs: EquityStylePair[];
+    defense?: Array<{
+      code: string;
+      drawdown60: EquityValue;
+      downsideExcessAvg: EquityValue;
+      downsideSamples: number;
+    }>;
   };
   date: string;
   version?: string;
@@ -180,10 +198,18 @@ export interface IndexValuationChart {
     source?: string;
     sourceUrl?: string;
     status: string;
+    description?: string;
+    rankFrequency?: 'week' | 'month';
+    prices?: Array<{ date: string; value: EquityValue }>;
     history: Array<{ date: string; value: EquityValue }>;
   }>;
 }
 export interface ThemeCrowdingBasket {
+  concentration?: {
+    date: string;
+    sharePct: EquityValue;
+    leaders: Array<{ code: string; name?: string | null; amountYuan: EquityValue }>;
+  } | null;
   name: string;
   expected: number;
   priceBaseDate: string | null;
@@ -242,6 +268,17 @@ export interface EquityObservatory {
   generatedAt: string | null;
   sourceFetchedAt?: string;
   themes?: EquityThemes | null;
+  industryStrength?: {
+    date: string | null;
+    expected: number | null;
+    rows: Array<{
+      code: string;
+      name: string;
+      return1: EquityValue;
+      return5?: EquityValue;
+      return20: EquityValue;
+    }> | null;
+  };
   structure?: {
     date: string;
     closed: boolean;
@@ -299,12 +336,26 @@ export interface EquityObservatory {
     value: EquityValue;
     history: EquityPoint[];
     indices?: Array<{
+      id: string;
       name: string;
       date: string;
       value: EquityValue;
       returnPct: EquityValue;
+      return5?: EquityValue;
+      return20?: EquityValue;
+      deviation20?: EquityValue;
+      drawdown252?: EquityValue;
+      status?: string;
+      sourceUrl?: string;
       history: EquityPoint[];
     }>;
+    benchmark?: {
+      name: string;
+      date?: string | null;
+      sourceUrl?: string;
+      status: string;
+      history: EquityPoint[];
+    };
     components: Array<{
       id: string;
       name: string;
@@ -328,9 +379,15 @@ export interface EquityObservatory {
   }>;
 }
 
-export const getEquityObservatory = (market: 'cn' | 'us', signal?: AbortSignal) =>
+export const getEquityObservatory = (
+  market: 'cn' | 'us',
+  signal?: AbortSignal,
+  view?: string,
+  theme?: string,
+) =>
   researchRequest<EquityObservatory>({
     method: 'GET',
     url: `/research/equity-observatory/${market}`,
+    params: view ? { view, theme } : undefined,
     signal,
   });

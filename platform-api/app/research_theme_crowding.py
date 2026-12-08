@@ -2,9 +2,11 @@
 
 from decimal import Decimal
 
-from app.research_equity_catalog import CATALOG_EFFECTIVE_FROM, CATALOG_VERSION, CN_THEMES
+from app.research_equity_catalog import CN_CATALOG_EFFECTIVE_FROM, CN_CATALOG_VERSION, CN_THEMES
 from app.research_equity_metrics import number
 from app.research_equity_themes import price_map
+
+THEME_HISTORY_LIMIT = 1500
 
 
 def close_amount_points(stocks, date_key, *, closed):
@@ -26,7 +28,7 @@ def close_amount_points(stocks, date_key, *, closed):
     ]
 
 
-def build_theme_crowding(histories, amount_points, sessions, end):
+def build_theme_crowding(histories, amount_points, sessions, end, *, names=None):
     prices = {
         code: price_map([{"date": str(p.observed_at), "value": p.close} for p in points], end)
         for code, points in histories.items()
@@ -38,7 +40,9 @@ def build_theme_crowding(histories, amount_points, sessions, end):
             if value is not None and value >= 0:
                 amounts.setdefault(day, {})[code] = value
     first = min([d for points in prices.values() for d in points] + list(amounts), default="")
-    days = sorted(set(d for d in sessions if first <= d <= (end or "")) | set(amounts))[-1500:]
+    days = sorted(set(d for d in sessions if first <= d <= (end or "")) | set(amounts))[
+        -THEME_HISTORY_LIMIT:
+    ]
 
     def basket(name, codes):
         codes = sorted(set(codes))
@@ -80,16 +84,31 @@ def build_theme_crowding(histories, amount_points, sessions, end):
             (i for i, r in enumerate(rows) if r["sharePct"] is not None or r["price"] is not None),
             max(0, len(rows) - 1),
         )
+        concentration = None
+        latest_amounts = amounts.get(end, {})
+        if codes and all(c in latest_amounts for c in codes):
+            total = sum((latest_amounts[c] for c in codes), Decimal(0))
+            if total > 0:
+                leaders = sorted(codes, key=lambda c: (-latest_amounts[c], c))[:3]
+                concentration = {
+                    "date": end,
+                    "sharePct": sum(latest_amounts[c] for c in leaders) / total * 100,
+                    "leaders": [
+                        {"code": c, "name": (names or {}).get(c), "amountYuan": latest_amounts[c]}
+                        for c in leaders
+                    ],
+                }
         return {
             "name": name,
+            "concentration": concentration,
             "expected": expected,
             "priceBaseDate": base,
             "history": rows[first_valid:],
         }
 
     return {
-        "version": CATALOG_VERSION,
-        "effectiveFrom": CATALOG_EFFECTIVE_FROM,
+        "version": CN_CATALOG_VERSION,
+        "effectiveFrom": CN_CATALOG_EFFECTIVE_FROM,
         "date": end,
         "items": [
             {

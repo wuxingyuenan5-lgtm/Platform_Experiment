@@ -1,110 +1,82 @@
 <template>
-  <div class="fedwatch-panel">
-    <div v-if="loading" class="fedwatch-panel__state">加载中…</div>
-    <div v-else-if="error" class="fedwatch-panel__state fedwatch-panel__state--error">
-      {{ error }}
-    </div>
-    <div v-else-if="meetings.length === 0" class="fedwatch-panel__state"> 暂无 FedWatch 数据 </div>
-    <div v-else class="fedwatch-panel__body">
-      <!-- 顶部 header：标题 + 更新时间 | 右上次会议 + 当前目标 -->
-      <header class="fedwatch-panel__header">
-        <span class="fedwatch-panel__updated">更新 {{ updatedTime }}</span>
-        <span class="fedwatch-panel__headline-meta">
-          下次会议 {{ nextMeetingLabel }} · 当前 {{ currentTarget ?? '—' }}
-        </span>
-      </header>
-
-      <!-- 3 段汇总卡：降息 Ease / 维持 No Change / 加息 Hike（首场会议口径） -->
-      <section class="fedwatch-panel__summary">
-        <div class="fedwatch-panel__metric fedwatch-panel__metric--ease">
-          <span class="fedwatch-panel__metric-label">降息 Ease</span>
-          <strong class="fedwatch-panel__metric-value">{{ formatPct(nextSummary.ease) }}</strong>
-        </div>
-        <div
-          class="fedwatch-panel__metric fedwatch-panel__metric--no-change"
-          :class="{ 'fedwatch-panel__metric--leader': leader === 'no_change' }"
+  <div class="fedwatch-panel object-workspace">
+    <p v-if="loading" class="object-source" role="status">正在读取会议概率…</p>
+    <p v-else-if="error" class="object-source" role="alert">{{ error }}</p>
+    <p v-else-if="!meetings.length" class="object-source" role="status">暂无会议概率</p>
+    <template v-else>
+      <div class="fomc-meta object-controls">
+        <strong>下次会议 {{ nextMeetingLabel }}</strong>
+        <span>目标利率 {{ currentTarget ?? '—' }}</span>
+        <span v-if="data?.quoteAsOf">期货结算 {{ data.quoteAsOf }}</span>
+      </div>
+      <div class="object-summary probability-summary" aria-label="下次会议概率">
+        <article
+          v-for="item in outcomes"
+          :key="item.key"
+          :class="{ 'probability-leader': item.key === leader }"
         >
-          <span class="fedwatch-panel__metric-label">维持 No Change</span>
-          <strong class="fedwatch-panel__metric-value">{{
-            formatPct(nextSummary.noChange)
-          }}</strong>
-        </div>
-        <div
-          class="fedwatch-panel__metric fedwatch-panel__metric--hike"
-          :class="{ 'fedwatch-panel__metric--leader': leader === 'hike' }"
+          <span>{{ item.label }}</span>
+          <strong :class="item.key">{{ formatProbability(nextSummary[item.key]) }}</strong>
+        </article>
+      </div>
+      <div
+        class="object-table probability-table"
+        tabindex="0"
+        role="region"
+        aria-label="各次会议的目标利率区间概率"
+      >
+        <table>
+          <thead>
+            <tr
+              ><th scope="col">会议日期</th>
+              <th v-for="range in ranges" :key="range" scope="col">{{ displayRange(range) }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(meeting, index) in meetings" :key="meeting.date">
+              <th scope="row">{{ meeting.date }} <small v-if="index === 0">下次</small></th>
+              <td v-for="range in ranges" :key="range" :class="cellClass(meeting, range)">
+                {{ formatProbability(meeting.probabilities[range]) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="fomc-footer object-controls">
+        <span class="object-source"
+          >{{
+            data?.methodology === 'cme_aggregated_v1' ? '按 CME 口径由期货结算价推算' : '历史口径'
+          }}<template v-if="settlementSource"> · {{ settlementSource }}</template></span
         >
-          <span class="fedwatch-panel__metric-label">加息 Hike</span>
-          <strong class="fedwatch-panel__metric-value">{{ formatPct(nextSummary.hike) }}</strong>
-        </div>
-      </section>
-
-      <div v-if="data?.zqPricing?.length" class="fedwatch-panel__table-wrap">
-        <table class="fedwatch-panel__table"
-          ><caption>FED FUND FUTURES</caption
-          ><thead
-            ><tr
-              ><th v-for="quote in data.zqPricing" :key="quote.code">{{ quote.code }}</th></tr
-            ></thead
-          ><tbody
-            ><tr
-              ><td v-for="quote in data.zqPricing" :key="quote.code">{{
-                quote.settle == null ? '—' : quote.settle.toFixed(5).replace(/0$/, '')
-              }}</td></tr
-            ></tbody
-          ></table
+        <span v-if="updatedTime" class="object-source">更新 {{ updatedTime }} 北京时间</span>
+        <span v-if="data?.missingMeetings?.length" class="object-source"
+          >{{ data.missingMeetings.length }} 场远期会议待计算</span
         >
       </div>
-      <!-- 矩阵：行=会议日期，列=8 个目标利率区间，单元格高亮每行 maxProb -->
-      <section class="fedwatch-panel__matrix">
-        <div class="fedwatch-panel__table-wrap">
-          <table class="fedwatch-panel__table">
-            <caption>CME FEDWATCH TOOL · AGGREGATED MEETING PROBABILITIES</caption>
-            <thead>
-              <tr>
-                <th class="fedwatch-panel__corner">会议日期</th>
-                <th v-for="range in ranges" :key="range" class="fedwatch-panel__range-head">
-                  {{ range }}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="(meeting, idx) in meetings"
-                :key="meeting.date"
-                :class="{ 'fedwatch-panel__row--official': idx === 0 }"
-              >
-                <th class="fedwatch-panel__meeting-cell">
-                  {{ formatMeetingDate(meeting.date) }}
-                  <span v-if="idx === 0" class="fedwatch-panel__today">下次</span>
-                </th>
-                <td
-                  v-for="range in ranges"
-                  :key="range + '|' + meeting.date"
-                  class="fedwatch-panel__cell"
-                  :class="cellClass(meeting, range)"
-                >
-                  {{ formatProbability(meeting.probabilities[range]) }}
-                </td>
-              </tr>
-            </tbody>
+      <details v-if="data?.zqPricing?.length">
+        <summary>联邦基金期货结算价</summary>
+        <div class="object-table" tabindex="0" role="region" aria-label="联邦基金期货结算价">
+          <table>
+            <thead
+              ><tr
+                ><th scope="col">合约</th
+                ><th v-for="quote in data.zqPricing" :key="quote.code" scope="col">{{
+                  quote.code
+                }}</th></tr
+              ></thead
+            >
+            <tbody
+              ><tr
+                ><th scope="row">结算价</th
+                ><td v-for="quote in data.zqPricing" :key="quote.code">{{
+                  quote.settle == null ? '—' : quote.settle.toFixed(5).replace(/0$/, '')
+                }}</td></tr
+              ></tbody
+            >
           </table>
         </div>
-      </section>
-
-      <!-- 底部说明 -->
-      <p class="fedwatch-panel__footnote">
-        {{
-          data?.methodology === 'cme_aggregated_v1'
-            ? '按 CME Aggregated 口径估算，非 CME 官方实时概率'
-            : '历史口径结果，待重新计算'
-        }}；行情源：{{ settlementSource ?? '—' }}。
-        <template v-if="data?.quoteAsOf"> 行情截至 {{ data.quoteAsOf }}。 </template>
-        <template v-if="observedAt"> 数据抓取于 {{ observedAt }}。 </template>
-        <template v-if="data?.missingMeetings?.length">
-          部分远期会议缺少定价锚点，暂未计算。
-        </template>
-      </p>
-    </div>
+      </details>
+    </template>
   </div>
 </template>
 
@@ -122,25 +94,18 @@
   const observedAt = computed(() => data.value?.observedAt ?? null);
   const settlementSource = computed(() => data.value?.settlementSource ?? null);
 
-  // 显示在 header 右上的下次会议日期（MM/DD/YY）
-  const nextMeetingLabel = computed(() => {
-    const m = meetings.value[0];
-    if (!m) return '—';
-    return formatMeetingDate(m.date);
-  });
-
-  // 显示更新时间（小时级采集时间，按浏览器本地时区展示）
+  const nextMeetingLabel = computed(() => meetings.value[0]?.date || '—');
+  const outcomes = [
+    { key: 'ease', label: '降息' },
+    { key: 'noChange', label: '维持' },
+    { key: 'hike', label: '加息' },
+  ] as const;
   const updatedTime = computed(() => {
-    const ts = observedAt.value;
-    if (!ts) {
-      const d = new Date();
-      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    }
-    const d = new Date(ts.includes('T') ? ts : `${ts}T00:00:00`);
-    if (Number.isNaN(d.getTime())) return '—';
-    return `${d.toLocaleDateString('zh-CN')} ${String(d.getHours()).padStart(2, '0')}:${String(
-      d.getMinutes(),
-    ).padStart(2, '0')}`;
+    if (!observedAt.value) return '';
+    const value = new Date(observedAt.value);
+    return Number.isFinite(value.getTime())
+      ? value.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+      : '';
   });
 
   /** 当前目标利率下限（bps，整数），用于判断 ease/no_change/hike */
@@ -156,7 +121,7 @@
   const nextSummary = computed(() => {
     const m = meetings.value[0];
     const lower = currentTargetLowerBps.value;
-    if (!m || lower == null) return { ease: 0, noChange: 0, hike: 0 };
+    if (!m || lower == null) return { ease: null, noChange: null, hike: null };
     let ease = 0;
     let noChange = 0;
     let hike = 0;
@@ -176,11 +141,17 @@
   });
 
   /** 首场会议中哪段最大（用于 leader 高亮） */
-  const leader = computed<'ease' | 'no_change' | 'hike' | null>(() => {
+  const leader = computed<'ease' | 'noChange' | 'hike' | null>(() => {
     const s = nextSummary.value;
-    if (s.noChange + s.ease + s.hike < 0.5) return null;
+    if (
+      s.noChange == null ||
+      s.ease == null ||
+      s.hike == null ||
+      s.noChange + s.ease + s.hike < 0.5
+    )
+      return null;
     if (s.hike >= s.noChange && s.hike >= s.ease) return 'hike';
-    if (s.noChange >= s.ease) return 'no_change';
+    if (s.noChange >= s.ease) return 'noChange';
     return 'ease';
   });
 
@@ -201,19 +172,18 @@
     return raw < 20 ? Math.round(raw * 100) : raw;
   }
 
-  function formatMeetingDate(iso: string): string {
-    // iso = YYYY-MM-DD -> MM/DD/YY
-    const [y, m, d] = iso.split('-');
-    return `${m}/${d}/${y.slice(2)}`;
+  function displayRange(range: string) {
+    const endpoints = range.split('-');
+    if (endpoints.length !== 2 || endpoints.some((part) => !/^\d+(?:\.\d+)?%?$/.test(part)))
+      return range;
+    const unit = range.includes('%') || range.includes('.') ? 1 : 100;
+    return (
+      endpoints.map((part) => (Number(part.replace('%', '')) / unit).toFixed(2)).join('–') + '%'
+    );
   }
 
-  function formatProbability(value: number | undefined): string {
-    if (value == null) return '0.00%';
-    return `${normalizeProbability(value).toFixed(2)}%`;
-  }
-
-  function formatPct(value: number): string {
-    return `${normalizeProbability(value).toFixed(2)}%`;
+  function formatProbability(value: number | undefined | null): string {
+    return value == null ? '—' : normalizeProbability(value).toFixed(2) + '%';
   }
 
   function normalizeProbability(value: number | undefined): number {
@@ -223,22 +193,16 @@
     return Math.min(parsed, 100);
   }
 
-  /**
-   * 矩阵单元格样式（对齐 data.rtatrade.xyz 截图）：
-   *  - 0 / 缺失：fw-zero（暗淡文本）
-   *  - 该行 maxProb：fw-max（金底）
-   *  - 其他：常规
-   */
   function cellClass(meeting: FedWatchMeeting, range: string): string {
     const v = meeting.probabilities?.[range];
-    if (v == null || v <= 0) return 'fedwatch-panel__cell--zero';
+    if (v == null || v <= 0) return 'probability-zero';
     const probs = Object.values(meeting.probabilities ?? {})
       .map((x) => normalizeProbability(x))
       .filter((x) => x > 0);
     if (probs.length === 0) return '';
     const max = Math.max(...probs);
-    if (normalizeProbability(v) >= max && max >= 0.5) return 'fedwatch-panel__cell--max';
-    return 'fedwatch-panel__cell--positive';
+    if (normalizeProbability(v) >= max && max >= 0.5) return 'probability-max';
+    return '';
   }
 
   onMounted(async () => {
@@ -253,245 +217,87 @@
   });
 </script>
 
-<style scoped lang="less">
-  @media (max-width: 640px) {
-    .fedwatch-panel__summary {
-      grid-template-columns: 1fr;
-    }
-
-    .fedwatch-panel__metric-value {
-      font-size: 18px;
-    }
-  }
-
-  .fedwatch-panel {
-    min-height: 200px;
-    padding: 6px 2px 0;
-    color: var(--strategy-text-1, #13243d);
-  }
-
-  .fedwatch-panel__state {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 180px;
-    color: var(--strategy-text-faint, #667085);
-    font-size: 13px;
-  }
-
-  .fedwatch-panel__state--error {
-    color: var(--strategy-danger, #df4d4d);
-  }
-
-  .fedwatch-panel__body {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  /* ---------- header ---------- */
-  .fedwatch-panel__header {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 16px;
+<style scoped src="../aShare/components/objectResearch.css"></style>
+<style scoped>
+  .fomc-meta {
     align-items: baseline;
-    justify-content: space-between;
-    padding: 4px 2px 0;
+    margin-bottom: 10px;
+    font-size: 12px;
   }
 
-  .fedwatch-panel__title {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 10px;
-    color: var(--strategy-text-1, #13243d);
+  .fomc-meta strong {
+    color: var(--strategy-text-1);
     font-size: 14px;
-    font-weight: 700;
   }
 
-  .fedwatch-panel__updated {
-    color: var(--strategy-text-faint, #667085);
-    font-size: 11px;
-    font-weight: 500;
+  .fomc-meta span,
+  small {
+    color: var(--strategy-text-3, #60758f);
   }
 
-  .fedwatch-panel__headline-meta {
-    color: var(--strategy-text-2, #2f3e52);
-    font-size: 12px;
-    font-weight: 500;
-  }
-
-  /* ---------- 3 段汇总卡 ---------- */
-  .fedwatch-panel__summary {
-    display: grid;
+  .probability-summary {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-  }
-
-  .fedwatch-panel__metric {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 10px 8px;
-    transition: transform 0.12s ease, border-color 0.12s ease;
-    border: 1px solid var(--strategy-border, #e5ebf3);
-    border-radius: 8px;
-    background: var(--strategy-surface-muted, #f5f8fc);
-    gap: 4px;
-  }
-
-  .fedwatch-panel__metric-label {
-    color: var(--strategy-text-2, #2f3e52);
-    font-size: 11.5px;
-    font-weight: 500;
-    letter-spacing: 0.02em;
-  }
-
-  .fedwatch-panel__metric-value {
-    color: var(--strategy-text-1, #13243d);
-    font-size: 22px;
-    font-weight: 700;
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* 美式惯例：no-change 金色，ease 绿/跌色（平台 A 股绿=跌/负向），hike 红/涨色（平台 A 股红=涨/正向） */
-  .fedwatch-panel__metric--no-change {
-    border-color: #d6b94a;
-    background: #fff7df;
-  }
-
-  .fedwatch-panel__metric--no-change .fedwatch-panel__metric-value {
-    color: #8a6b00;
-  }
-
-  .fedwatch-panel__metric--ease {
-    border-color: #c6e3cf;
-    background: #ecf8f0;
-  }
-
-  .fedwatch-panel__metric--ease .fedwatch-panel__metric-value {
-    color: #1d8a4a;
-  }
-
-  .fedwatch-panel__metric--hike {
-    border-color: #f3c5c5;
-    background: #fdecec;
-  }
-
-  .fedwatch-panel__metric--hike .fedwatch-panel__metric-value {
-    color: #c0392b;
-  }
-
-  /* ---------- 矩阵 ---------- */
-  .fedwatch-panel__matrix {
-    padding: 10px 12px 12px;
-    border: 1px solid var(--strategy-border, #e5ebf3);
-    border-radius: 10px;
-    background: #fff;
-  }
-
-  .fedwatch-panel__table-wrap {
-    overflow-x: auto;
-  }
-
-  .fedwatch-panel__table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 12px;
-    white-space: nowrap;
-  }
-
-  .fedwatch-panel__table th,
-  .fedwatch-panel__table td {
-    padding: 6px 8px;
-    border-right: 1px solid var(--strategy-border-soft, #edf2f7);
-    border-bottom: 1px solid var(--strategy-border-soft, #edf2f7);
-    text-align: center;
-  }
-
-  .fedwatch-panel__table th:last-child,
-  .fedwatch-panel__table td:last-child {
-    border-right: none;
-  }
-
-  .fedwatch-panel__table caption {
-    padding: 10px;
-    background: #f8f8f8;
-    color: #000;
-    font-size: 11px;
-    font-weight: 700;
-  }
-
-  .fedwatch-panel__table thead th {
-    background: var(--strategy-table-head-bg, #f7f9fc);
-    color: var(--strategy-text-2, #2f3e52);
-    font-weight: 700;
-  }
-
-  .fedwatch-panel__corner {
-    min-width: 88px;
-    background: var(--strategy-surface-muted, #f5f8fc);
-    text-align: left !important;
-  }
-
-  .fedwatch-panel__range-head {
-    font-size: 11.5px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .fedwatch-panel__meeting-cell {
-    min-width: 88px;
-    background: var(--strategy-surface-muted, #f5f8fc);
-    color: var(--strategy-text-1, #13243d);
-    font-weight: 600;
-    text-align: left !important;
-  }
-
-  .fedwatch-panel__today {
-    display: inline-block;
-    margin-left: 6px;
-    padding: 1px 6px;
-    border: 1px solid var(--strategy-accent, #d4af37);
-    border-radius: 4px;
-    background: #fff7df;
-    color: #8a6b00;
-    font-size: 10px;
-    font-weight: 600;
-    vertical-align: 1px;
-  }
-
-  .fedwatch-panel__cell {
-    color: var(--strategy-text-2, #2f3e52);
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .fedwatch-panel__cell--zero {
-    color: #000;
-    font-weight: 400;
-  }
-
-  .fedwatch-panel__cell--positive {
-    background: #fffed1;
-    color: #000;
-  }
-
-  .fedwatch-panel__cell--max {
-    border: 1px solid #d8d8df;
-    background: #b6effa;
-    color: #000;
-  }
-
-  .fedwatch-panel__row--official .fedwatch-panel__meeting-cell {
-    color: var(--strategy-accent, #d4af37);
-  }
-
-  /* ---------- footnote ---------- */
-  .fedwatch-panel__footnote {
     margin: 0;
-    color: var(--strategy-text-faint, #667085);
-    font-size: 11px;
-    line-height: 1.6;
+  }
+
+  .probability-summary article {
+    padding: 8px 12px;
+    background: var(--strategy-surface-2, #f7f9fc);
+  }
+
+  .probability-summary article.probability-leader {
+    background: var(--strategy-accent-soft, #eaf2ff);
+  }
+
+  .probability-summary strong {
+    margin: 2px 0 0;
+    font-size: clamp(17px, 2vw, 24px);
+  }
+
+  .probability-summary .ease {
+    color: #127253;
+  }
+
+  .probability-summary .hike {
+    color: #ab3444;
+  }
+
+  .probability-table {
+    border: 1px solid var(--strategy-border, #d9e3ee);
+    border-radius: 8px;
+    background: white;
+  }
+
+  .probability-table th,
+  .probability-table td {
+    padding: 7px 10px;
+  }
+
+  .probability-table tr > :first-child {
+    position: sticky;
+    left: 0;
+    background: var(--strategy-surface-2, #f7f9fc);
+  }
+
+  .probability-zero {
+    color: var(--strategy-text-4, #7b8da4);
+  }
+
+  .probability-max {
+    background: var(--strategy-accent-soft, #eaf2ff);
+    color: #1d4ed8;
+    font-weight: 650;
+  }
+
+  .fomc-footer {
+    margin: 4px 0;
+    column-gap: 14px;
+    row-gap: 0;
+  }
+
+  summary {
+    color: var(--strategy-text-3, #60758f);
+    font-size: 12px;
+    cursor: pointer;
   }
 </style>

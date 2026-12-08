@@ -291,6 +291,7 @@ export function mergeMacroMarketDetail(
       const next: TerminalTableRow = {
         ...row,
         ...rowMetadata(remote),
+        ...detailSignals(remote, '＝'),
         name: remote.name,
         symbol: remote.symbol,
         spark: (remote.spark90d?.length ? remote.spark90d : remote.spark30d)
@@ -310,9 +311,19 @@ export function mergeMacroMarketDetail(
   }));
 }
 
+function detailSignals(remote: MarketDetailRow, unchanged = UNAVAILABLE) {
+  return Object.fromEntries(
+    (['d10', 'd20', 'd50', 'd200', 'x2050', 'x50200'] as const).map((key) => {
+      const signal = remote.signals?.[key];
+      return [key, signal === UNAVAILABLE ? unchanged : signal ?? UNAVAILABLE];
+    }),
+  );
+}
+
 function rowMetadata(remote: MarketDetailRow) {
   return {
     observationDate: remote.observationDate ?? undefined,
+    frequency: remote.frequency,
     asOf: remote.asOf ?? undefined,
     source: remote.source,
     sourceUrl: remote.sourceUrl ?? undefined,
@@ -343,12 +354,7 @@ export function mergeLiveMarketDetail(
           ? { name: remote.name, symbol: remote.symbol }
           : {}),
         ...rowMetadata(remote),
-        ...Object.fromEntries(
-          ['d10', 'd20', 'd50', 'd200', 'x2050', 'x50200'].map((key) => [
-            key,
-            remote.signals?.[key as keyof NonNullable<MarketDetailRow['signals']>] ?? UNAVAILABLE,
-          ]),
-        ),
+        ...detailSignals(remote),
         spark,
         price: closeValue(numeric(remote.close), remote.unit),
         d1: signed(remote.change1d, remote.changeUnit, remote.unit),

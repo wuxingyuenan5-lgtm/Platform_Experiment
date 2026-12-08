@@ -38,6 +38,38 @@ def test_ack_reclaims_only_older_sealed_segments_and_retains_anchor(tmp_path):
         reopened.close()
 
 
+def test_missing_ack_anchor_can_resume_with_visible_gap(tmp_path):
+    spool = MarketSpool(tmp_path, min_free_bytes=0, segment_bytes=1)
+    spool.start()
+    try:
+        deadline = time.monotonic() + 3
+        while not spool.durable and time.monotonic() < deadline:
+            time.sleep(0.01)
+        cursor = spool.read()["nextCursor"]
+        spool.acknowledge(cursor, "a" * 64)
+        sequence = spool.capture("fixture", "fixture", "public", {"value": 7})
+        while spool.durable_sequence < sequence and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        spool.close()
+    old_part = cursor.rsplit(":", 1)[0]
+    (tmp_path / old_part).rename(tmp_path / "saved-anchor")
+    reopened = MarketSpool(tmp_path, min_free_bytes=0)
+    reopened.start()
+    try:
+        batch = reopened.read(cursor)
+        assert batch["events"][0]["quality"] == ["capture_gap"]
+        assert batch["events"][0]["payload"]["priorCursor"] == cursor
+        assert batch["events"][1]["payload"] == {"value": 7}
+        assert batch["nextCursor"] != cursor
+        with pytest.raises(ValueError):
+            reopened.read(old_part + ":0")
+        with pytest.raises(ValueError):
+            reopened.acknowledge(cursor, "a" * 64)
+    finally:
+        reopened.close()
+
+
 def test_minute_ohlc_uses_every_update_and_never_subtracts_leg_extrema():
     history = MinuteHistory()
     history.observe("bybit:linear:BTCUSDT", 61000, 61000, "100.000000000001", "101")
@@ -53,7 +85,9 @@ def test_minute_ohlc_uses_every_update_and_never_subtracts_leg_extrema():
         open="100.000000000001", high="120", low="100.000000000001", close="120"
     )
     spread = next(r for r in rows if r["kind"] == "spread_minute")
-    assert spread["values"]["buySpread"]["high"] == "31"
+    assert spread["values"]["sellSpread"]["low"] == "-31"
+    assert spread["values"]["buySpread"]["close"] == "-9"
+    assert spread["basisDefinition"] == "funding-spot-minus-perpetual.v1"
     assert spread["count"] == 3
     assert "collector_partial_minute" in spread["quality"]
     history.flush(180000, lambda row: rows.append(row))

@@ -2,7 +2,6 @@
   <p role="status">{{ statusText }}</p>
   <TerminalDetailPanel
     class="terminal-detail-panel--embedded"
-    title="市场明细 · 90日曲线仅使用真实历史"
     market-id="gold"
     :columns="config.detailColumns"
     :groups="groups"

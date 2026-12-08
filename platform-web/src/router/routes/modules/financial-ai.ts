@@ -8,7 +8,7 @@ const financialAi: AppRouteModule = {
   component: LAYOUT,
   redirect: '/financial-ai/daily-review',
   meta: {
-    title: '金融AI分析',
+    title: '金融AI分析 · 待开发',
     icon: 'ant-design:robot-outlined',
     orderNo: 61,
     roles: [RoleEnum.ADMIN, RoleEnum.EMPLOYEE, RoleEnum.GUEST],

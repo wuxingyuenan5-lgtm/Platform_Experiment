@@ -1225,12 +1225,55 @@ PLATFORM_MIGRATIONS += (
 )
 
 
+def utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+PLATFORM_MIGRATIONS += (
+    Migration(
+        version=46,
+        name="research-history-instrument-lookup",
+        statements=(
+            "CREATE INDEX IF NOT EXISTS idx_research_history_instrument "
+            "ON research_a_share_history(dataset, entity_code, observed_at)",
+        ),
+    ),
+)
+
+
+PLATFORM_MIGRATIONS += (
+    Migration(version=47, name="personal-workspace-documents", statements=(
+        "CREATE TABLE user_workspace_documents (user_id TEXT NOT NULL "
+        "REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL "
+        "CHECK(kind IN ('cards','events')), payload_json TEXT NOT NULL, "
+        "row_version INTEGER NOT NULL CHECK(row_version>0), updated_at TEXT NOT NULL, "
+        "PRIMARY KEY(user_id,kind))",
+    )),
+)
+
+
+PLATFORM_MIGRATIONS += (
+    Migration(
+        version=48,
+        name="trade-command-symbol-identity",
+        statements=(
+            "ALTER TABLE trade_commands ADD COLUMN symbol TEXT",
+            """UPDATE trade_commands SET symbol = (
+                SELECT MIN(o.symbol) FROM orders o WHERE o.command_id = trade_commands.id
+                HAVING COUNT(DISTINCT o.symbol) = 1
+            ) WHERE symbol IS NULL""",
+        ),
+    ),
+)
+
+
+# Renumbered from 46-50: main published its own 46-48 while this branch was out.
 # Execution step timeline. One row per stage of one order/batch attempt,
 # including attempts that a safety gate rejected before an order row existed.
 # It is append-only: nothing in the trading path updates or deletes these rows.
 PLATFORM_MIGRATIONS += (
     Migration(
-        version=46,
+        version=51,
         name="execution-step-timeline",
         statements=(
             """
@@ -1266,7 +1309,7 @@ PLATFORM_MIGRATIONS += (
         ),
     ),
     Migration(
-        version=47,
+        version=52,
         name="execution-records",
         statements=(
             # One row per execution batch (a single open or a single close) across
@@ -1358,7 +1401,7 @@ PLATFORM_MIGRATIONS += (
         ),
     ),
     Migration(
-        version=48,
+        version=53,
         name="funding-attempt-quote-snapshot",
         statements=(
             # A chase or FOK attempt is only reviewable against the quote it was
@@ -1370,7 +1413,7 @@ PLATFORM_MIGRATIONS += (
         ),
     ),
     Migration(
-        version=49,
+        version=54,
         name="execution-record-fee-breakdown",
         statements=(
             # A spot leg pays its fee in the base asset while the perpetual leg
@@ -1381,7 +1424,7 @@ PLATFORM_MIGRATIONS += (
         ),
     ),
     Migration(
-        version=50,
+        version=55,
         name="execution-record-books",
         statements=(
             # The record could prove a plan was executed but not what it cost:
@@ -1394,10 +1437,6 @@ PLATFORM_MIGRATIONS += (
         ),
     ),
 )
-
-
-def utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def validate_migrations(migrations: tuple[Migration, ...]) -> None:

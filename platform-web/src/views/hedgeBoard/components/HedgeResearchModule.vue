@@ -23,15 +23,21 @@
       class="chart-section"
       :class="{
         'chart-section--gold': unified,
+        'chart-section--macro': moduleId === 'macro',
         'market-detail-section-shell': isMarketDetailSection(section),
       }"
     >
       <div
+        v-if="!hideHeadings"
         class="chart-section__heading"
         :class="{ 'market-detail-section-heading': isMarketDetailSection(section) }"
       >
         <div>
-          <h4>{{ resolveSectionTitle(section.id, section.title) }}</h4>
+          <h4>{{
+            section.widgets.length === 1 && isMarketDetailSection(section)
+              ? MARKET_DETAIL_TITLE
+              : resolveSectionTitle(section.id, section.title)
+          }}</h4>
         </div>
         <button
           v-if="isCollapsibleSection(section)"
@@ -45,6 +51,36 @@
         </button>
       </div>
 
+      <nav
+        v-if="section.id === 'gold-flows'"
+        class="commodity-capital-tabs"
+        aria-label="资金面分类"
+      >
+        <button
+          v-for="tab in commodityCapitalTabs"
+          :key="tab.key"
+          type="button"
+          :aria-pressed="capitalTab === tab.key"
+          @click="capitalTab = tab.key"
+          >{{ tab.label }}</button
+        >
+      </nav>
+
+      <nav
+        v-if="section.id === 'crypto-etf'"
+        class="commodity-capital-tabs"
+        aria-label="资金面分类"
+      >
+        <button
+          v-for="tab in cryptoCapitalTabs"
+          :key="tab.key"
+          type="button"
+          :aria-pressed="cryptoCapitalTab === tab.key"
+          @click="cryptoCapitalTab = tab.key"
+          >{{ tab.label }}</button
+        >
+      </nav>
+
       <div
         v-if="!isCollapsibleSection(section) || isMarketDetailExpanded(section.id)"
         :id="`${section.id}-content`"
@@ -52,11 +88,23 @@
         :class="`widget-grid--${section.layout ?? 'three'}`"
       >
         <template
-          v-for="(widget, widgetIndex) in orderedWidgets(section)"
-          :key="`${section.id}-${widget.title}`"
+          v-for="(
+            { widget, id, group, options, secondary, firstSecondary, wide }, widgetIndex
+          ) in widgetEntries(section)"
+          :key="`${section.id}-${id}`"
         >
+          <div v-if="firstSecondary" class="macro-detail-more">
+            <button
+              type="button"
+              class="section-toggle"
+              :aria-expanded="macroMoreOpen"
+              @click="macroMoreOpen = !macroMoreOpen"
+              >更多指标</button
+            >
+          </div>
           <h5
             v-if="
+              !hideHeadings &&
               widget.region &&
               (widgetIndex === 0 ||
                 orderedWidgets(section)[widgetIndex - 1].region !== widget.region)
@@ -65,7 +113,8 @@
             >{{ widget.region }}</h5
           >
           <ChartExpand
-            :title="resolveWidgetTitle(widget.localKey, widget.title)"
+            v-if="!secondary || macroMoreOpen"
+            :title="group?.title ?? resolveWidgetTitle(widget.localKey, widget.title)"
             :enabled="widget.kind !== 'external-link'"
             class="widget-card"
             :class="{
@@ -73,15 +122,19 @@
               'widget-card--reference': widget.kind === 'external-link',
               'widget-card--expandable': widget.kind !== 'external-link',
               'widget-card--wide':
+                wide ||
+                widget.localKey === 'macro-economic-pulse' ||
                 widget.localKey === 'macro-global-m2' ||
                 widget.localKey === 'macro-fed-balance-structure' ||
                 widget.localKey === 'macro-fed-assets' ||
                 widget.localKey === 'macro-treasury-details' ||
+                widget.localKey === 'macro-rate-corridor' ||
                 widget.localKey === 'macro-corporate-yields' ||
                 widget.localKey === 'etf-weekly-flows' ||
                 widget.localKey === 'crypto-cny-usdt',
-              'widget-card--macro-fedwatch': widget.localKey === 'macro-fedwatch',
-              'widget-card--macro-polymarket-fed': widget.localKey === 'macro-polymarket-fed',
+              'widget-card--fomc': ['macro-fedwatch', 'macro-polymarket-fed'].includes(
+                widget.localKey || '',
+              ),
               'widget-card--stretch-table': ['crypto-treasuries', 'crypto-eth-reserves'].includes(
                 widget.localKey || '',
               ),
@@ -89,18 +142,53 @@
                 widget.localKey || '',
               ),
               'widget-card--halving': widget.localKey === 'crypto-halving-cycles',
+              'widget-card--correlations': widget.localKey === 'crypto-correlations',
               'widget-card--urpd': widget.localKey === 'crypto-urpd',
+              'widget-card--address': widget.localKey === 'crypto-address-distribution',
               'widget-card--etf-premium': widget.localKey === 'crypto-etf-premium',
-              'widget-card--cftc': widget.localKey === 'cftc-positioning',
+              'widget-card--iv-term': widget.localKey === 'crypto-atm-iv-term',
+              'widget-card--option-distribution': widget.localKey === 'crypto-options-distribution',
             }"
           >
-            <div v-if="!shouldHideWidgetHeader(section.id, widget)" class="widget-card__header">
-              <div class="widget-card__header-main">
+            <div
+              v-if="group || !shouldHideWidgetHeader(section.id, widget)"
+              class="widget-card__header"
+            >
+              <div class="widget-card__header-main" :class="{ 'macro-detail-card-heading': group }">
                 <div class="widget-card__title-row">
-                  <h5>{{ resolveWidgetTitle(widget.localKey, widget.title) }}</h5>
+                  <h5>{{ group?.title ?? resolveWidgetTitle(widget.localKey, widget.title) }}</h5>
+                </div>
+                <div
+                  v-if="group"
+                  class="macro-detail-card-views"
+                  role="group"
+                  :aria-label="group.title"
+                >
+                  <button
+                    v-for="option in options"
+                    :key="option.key"
+                    type="button"
+                    :aria-pressed="widget.localKey === option.key"
+                    @click="selectedMacroViews[id] = option.key"
+                    >{{ option.label }}</button
+                  >
                 </div>
                 <p
-                  v-if="widget.region === '中国' || widget.localKey === 'macro-net-liquidity'"
+                  v-if="
+                    group ||
+                    widget.region === '中国' ||
+                    widget.region === '日本' ||
+                    widget.region === '欧元区' ||
+                    widget.region === '全球' ||
+                    [
+                      'macro-net-liquidity',
+                      'macro-nfci-details',
+                      'macro-us-confidence',
+                      'macro-soma-bills',
+                      'macro-treasury-issuance',
+                      'macro-financial-stress',
+                    ].includes(widget.localKey || '')
+                  "
                   class="research-definition"
                   >{{ widget.subtitle }}</p
                 >
@@ -137,7 +225,11 @@
               </div>
             </div>
 
-            <component :is="widgetErrorBoundary" :widget-title="widget.title">
+            <component
+              :is="widgetErrorBoundary"
+              :key="widget.localKey ?? widget.title"
+              :widget-title="widget.title"
+            >
               <div
                 v-if="widget.deferUntilExpanded && !isDeferredWidgetExpanded(section.id, widget)"
                 class="deferred-widget-placeholder"
@@ -148,6 +240,11 @@
               <div v-else-if="widget.kind === 'external-link'" class="external-reference-card">
                 <p>{{ widget.subtitle }}</p>
               </div>
+              <component
+                :is="localChartWidget"
+                v-else-if="widget.localKey?.endsWith('-market-detail-table')"
+                :widget="widget"
+              />
               <VisibleChart
                 v-else-if="widget.kind === 'local-chart' && widget.localKey"
                 :height="widget.height"
@@ -169,10 +266,20 @@
   import HedgeBoardSubnav from './HedgeBoardSubnav.vue';
   import VisibleChart from './VisibleChart';
   import ChartExpand from './ChartExpand.vue';
-  import type { ChartSection, LocalWidgetKey, WidgetConfig } from '../nativeData/dashboardClean';
+  import { getMacroDetailLayout, type DetailChartGroup } from '../macro/detailLayout';
+  import { MARKET_DETAIL_TITLE } from '../nativeData/marketDetailCatalog';
+  import {
+    commodityCapitalTabs,
+    cryptoCapitalTabs,
+    type ChartSection,
+    type LocalWidgetKey,
+    type WidgetConfig,
+  } from '../nativeData/dashboardClean';
 
   const props = defineProps<{
     standalone?: boolean;
+    hideHeadings?: boolean;
+    macroDetailGroup?: string;
     moduleId: string;
     moduleLabel: string;
     formula?: {
@@ -191,19 +298,120 @@
     widgetErrorBoundary: Component;
   }>();
 
+  const capitalTab = useResearchViewState<NonNullable<WidgetConfig['capitalCategory']>>(
+    'commodity-capital-tab',
+    'etf',
+  );
+  const cryptoCapitalTab = useResearchViewState<(typeof cryptoCapitalTabs)[number]['key']>(
+    'crypto-capital-tab',
+    'etf',
+  );
+
   function orderedWidgets(section: ChartSection) {
+    if (section.id === 'crypto-onchain-toolbox') return section.widgets;
+    const widgets =
+      section.id === 'gold-flows'
+        ? section.widgets.filter((widget) => widget.capitalCategory === capitalTab.value)
+        : section.id === 'crypto-etf'
+        ? section.widgets.filter((widget) => widget.capitalCategory === cryptoCapitalTab.value)
+        : section.widgets;
     return [
-      ...section.widgets.filter((widget) => widget.localKey === 'etf-weekly-flows'),
-      ...section.widgets.filter(
+      ...widgets.filter((widget) => widget.localKey === 'etf-weekly-flows'),
+      ...widgets.filter(
         (widget) =>
           widget.kind !== 'external-link' &&
           widget.localKey !== 'etf-weekly-flows' &&
           !['gold-seasonality', 'btc-seasonality'].includes(widget.localKey || ''),
       ),
-      ...section.widgets.filter((widget) => widget.kind === 'external-link'),
-      ...section.widgets.filter((widget) =>
+      ...widgets.filter((widget) => widget.kind === 'external-link'),
+      ...widgets.filter((widget) =>
         ['gold-seasonality', 'btc-seasonality'].includes(widget.localKey || ''),
       ),
+    ];
+  }
+
+  interface WidgetEntry {
+    id: string;
+    widget: WidgetConfig;
+    group?: DetailChartGroup;
+    options?: Array<{ key: LocalWidgetKey; label: string; widget: WidgetConfig }>;
+    secondary?: boolean;
+    firstSecondary?: boolean;
+    wide?: boolean;
+  }
+
+  const selectedMacroViews = useResearchViewState<Record<string, LocalWidgetKey>>(
+    'macro-chart-views',
+    {},
+  );
+  const macroMoreOpen = useResearchViewState('macro-more-open', false);
+
+  const commodityChartGroups: Record<string, DetailChartGroup> = {
+    'gold-flows': {
+      title: 'SPDR GLD 持仓与资金流',
+      views: [
+        ['spdr-daily-flow', '每日持仓变化'],
+        ['spdr-holdings-vs-price', '持仓总量'],
+      ],
+    },
+    'gold-derivatives': {
+      title: '黄金持仓驱动',
+      views: [
+        ['gold-cot-drivers', '持仓与金价'],
+        ['cftc-positioning', '分类持仓明细'],
+      ],
+    },
+  };
+
+  function widgetEntries(section: ChartSection): WidgetEntry[] {
+    const widgets = orderedWidgets(section);
+    const layout = getMacroDetailLayout(section.id, props.macroDetailGroup ?? '');
+    const commodityGroup = commodityChartGroups[section.id];
+    if (!layout && !commodityGroup) return widgets.map((widget) => ({ id: widget.title, widget }));
+
+    const remaining = new Map(widgets.map((widget) => [widget.localKey, widget]));
+    const take = (key: LocalWidgetKey) => {
+      const widget = remaining.get(key);
+      remaining.delete(key);
+      return widget;
+    };
+    function groupEntry(group: DetailChartGroup): WidgetEntry[] {
+      const options = group.views.flatMap(([key, label]) => {
+        const widget = take(key);
+        return widget ? [{ key, label, widget }] : [];
+      });
+      if (!options.length) return [];
+      const id = options[0].key;
+      const active = options.find(({ key }) => key === selectedMacroViews.value[id]) ?? options[0];
+      return [{ id, widget: active.widget, group, options }];
+    }
+    if (!layout) {
+      const [grouped] = groupEntry(commodityGroup);
+      if (!grouped) return widgets.map((widget) => ({ id: widget.title, widget }));
+      grouped.wide = section.id === 'gold-derivatives';
+      return widgets.flatMap((widget): WidgetEntry[] => {
+        if (widget.localKey === grouped.id) return [grouped];
+        return remaining.has(widget.localKey) ? [{ id: widget.title, widget }] : [];
+      });
+    }
+    const primary = layout.primary.flatMap((item): WidgetEntry[] => {
+      if (typeof item !== 'string') return groupEntry(item);
+      const widget = take(item);
+      return widget ? [{ id: item, widget }] : [];
+    });
+    if (primary.length === 1) primary[0].wide = true;
+    const secondary = (layout.secondaryGroups ?? []).flatMap(groupEntry);
+    for (const widget of remaining.values()) {
+      secondary.push({ id: widget.localKey ?? widget.title, widget });
+    }
+
+    return [
+      ...primary,
+      ...secondary.map((entry, index) => ({
+        ...entry,
+        secondary: true,
+        firstSecondary: index === 0,
+      })),
     ];
   }
 
@@ -284,6 +492,14 @@
     }
   }
 
+  @container research-section (max-width: 960px) {
+    .chart-section--macro .widget-grid--two,
+    .chart-section--macro .widget-grid--three,
+    #gold-derivatives-content {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
   @media (max-width: 768px) {
     .formula-strip,
     .chart-section {
@@ -331,22 +547,17 @@
     box-shadow: 0 18px 45px rgb(31 41 55 / 5%);
   }
 
-  /* FedWatch is a full-width matrix; keep Polymarket on the following grid row. */
-  .widget-card--macro-fedwatch {
-    grid-column: 1 / -1;
-  }
-
-  .widget-card--macro-polymarket-fed {
-    grid-column: 1 / -1;
+  .widget-card--fomc {
+    background: var(--strategy-surface, #fff);
   }
 
   .widget-card--halving,
-  .widget-card--urpd {
+  .widget-card--correlations {
     grid-column: 1 / -1;
   }
 
   .widget-card--etf-premium {
-    grid-column: span 2;
+    grid-column: 1 / -1;
   }
 
   .formula-strip,
@@ -427,6 +638,96 @@
     display: grid;
     gap: 16px;
     align-items: start;
+  }
+
+  .chart-section--macro .widget-grid {
+    align-items: stretch;
+  }
+
+  .chart-section--macro .widget-card {
+    :deep(.chart-expand__surface:not([aria-modal='true'])) {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+
+      .visible-chart,
+      .local-widget-stack {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-width: 0;
+      }
+
+      .source-series-plot {
+        flex: 1 0 auto;
+      }
+
+      .source-series-footer {
+        margin-top: auto;
+      }
+    }
+  }
+
+  .commodity-capital-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px;
+    border: 1px solid var(--strategy-border);
+    border-radius: 10px;
+    background: var(--strategy-surface);
+  }
+
+  .commodity-capital-tabs button {
+    padding: 7px 11px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: var(--strategy-surface);
+    color: var(--strategy-text-2);
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .commodity-capital-tabs button[aria-pressed='true'] {
+    background: var(--strategy-accent-soft);
+    color: var(--strategy-accent);
+  }
+
+  .commodity-capital-tabs button:focus-visible {
+    outline: 2px solid var(--strategy-accent);
+    outline-offset: 2px;
+  }
+
+  #gold-flows-content,
+  #gold-derivatives-content {
+    align-items: stretch;
+  }
+
+  #gold-flows-content .widget-card,
+  #gold-derivatives-content .widget-card {
+    :deep(.chart-expand__surface:not([aria-modal='true'])) {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    :deep(.visible-chart),
+    :deep(.macro-series-chart) {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    :deep(.source-series-footer) {
+      margin-top: auto;
+    }
+
+    :deep(.distribution-scroll) {
+      flex: 1;
+      min-height: 330px;
+      max-height: 520px !important;
+    }
   }
 
   .widget-card--seasonality {
@@ -543,6 +844,43 @@
     gap: 6px;
   }
 
+  .macro-detail-card-heading {
+    align-items: center;
+    gap: 8px 12px;
+
+    .research-definition {
+      flex: 1 1 100%;
+      margin: 0;
+    }
+  }
+
+  .macro-detail-card-views {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+
+    button {
+      padding: 5px 10px;
+      border: 1px solid #dbe4ea;
+      border-radius: 7px;
+      background: var(--strategy-surface, #fff);
+      color: inherit;
+      font-size: 12px;
+      line-height: 18px;
+      cursor: pointer;
+    }
+
+    button[aria-pressed='true'] {
+      border-color: var(--strategy-accent-ring, #b8ceff);
+      background: var(--strategy-accent-soft, #edf4ff);
+      color: var(--strategy-accent, #165dff);
+    }
+  }
+
+  .macro-detail-more {
+    grid-column: 1 / -1;
+  }
+
   .widget-card__defer-toggle {
     display: inline-flex;
     align-items: center;
@@ -608,12 +946,24 @@
     flex: 0 1 auto;
   }
 
-  .widget-card--cftc {
-    grid-column: 1 / -1;
-  }
-
   #crypto-external-research-content {
     align-items: stretch;
+  }
+
+  #crypto-onchain-toolbox-content .widget-card--urpd,
+  #crypto-onchain-toolbox-content .widget-card--address {
+    align-self: stretch;
+
+    :deep(.chart-expand__surface:not([aria-modal='true'])) {
+      height: 100%;
+    }
+  }
+
+  #crypto-external-research-content .widget-card--iv-term :deep(.iv-panel .source-series-plot) {
+    height: 470px;
+    min-height: 0;
+    max-height: none;
+    aspect-ratio: auto;
   }
 
   #crypto-external-research-content :deep(.source-series-summary .source-series-legend) {

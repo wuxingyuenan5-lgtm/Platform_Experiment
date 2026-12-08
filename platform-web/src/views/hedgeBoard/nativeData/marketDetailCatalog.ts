@@ -1,3 +1,5 @@
+export const MARKET_DETAIL_TITLE = '市场明细表';
+
 export type CatalogMarketId = 'macro' | 'us' | 'aShare' | 'gold' | 'crypto';
 
 export interface CatalogRow {
@@ -337,21 +339,21 @@ export const marketDetailCatalog: Record<CatalogMarketId, CatalogGroup[]> = {
       rows: [
         { id: 'ashare-512000', name: '券商 ETF', symbol: '512000', tvSymbol: 'SSE:512000' },
         { id: 'ashare-512760', name: '芯片 ETF', symbol: '512760', tvSymbol: 'SSE:512760' },
-        { id: 'ashare-159755', name: '电新 ETF', symbol: '159755', tvSymbol: 'SZSE:159755' },
+        { id: 'ashare-159755', name: '电池 ETF', symbol: '159755', tvSymbol: 'SZSE:159755' },
         { id: 'ashare-512800', name: '银行 ETF', symbol: '512800', tvSymbol: 'SSE:512800' },
         { id: 'ashare-159928', name: '消费 ETF', symbol: '159928', tvSymbol: 'SZSE:159928' },
         { id: 'ashare-000932', name: '中证消费', symbol: '000932', tvSymbol: 'CSI:000932' },
         { id: 'ashare-000933', name: '中证医药', symbol: '000933', tvSymbol: 'CSI:000933' },
-        { id: 'ashare-000965', name: '中证能源', symbol: '000965', tvSymbol: 'CSI:000965' },
-        { id: 'ashare-000994', name: '中证信息', symbol: '000994', tvSymbol: 'CSI:000994' },
+        { id: 'ashare-000965', name: '基本面200', symbol: '000965', tvSymbol: 'CSI:000965' },
+        { id: 'ashare-000994', name: '全指通信', symbol: '000994', tvSymbol: 'CSI:000994' },
         { id: 'ashare-399395', name: '国证有色', symbol: '399395', tvSymbol: 'SZSE:399395' },
-        { id: 'ashare-399432', name: '国证汽车', symbol: '399432', tvSymbol: 'SZSE:399432' },
+        { id: 'ashare-399432', name: '智能汽车', symbol: '399432', tvSymbol: 'SZSE:399432' },
         { id: 'ashare-399808', name: '中证新能源', symbol: '399808', tvSymbol: 'SZSE:399808' },
-        { id: 'ashare-399959', name: '央企红利', symbol: '399959', tvSymbol: 'SZSE:399959' },
+        { id: 'ashare-399959', name: '军工指数', symbol: '399959', tvSymbol: 'SZSE:399959' },
         { id: 'ashare-399971', name: '中证传媒', symbol: '399971', tvSymbol: 'SZSE:399971' },
         { id: 'ashare-399975', name: '证券公司', symbol: '399975', tvSymbol: 'SZSE:399975' },
         { id: 'ashare-399997', name: '中证白酒', symbol: '399997', tvSymbol: 'SZSE:399997' },
-        { id: 'ashare-931087', name: '中证机器人', symbol: '931087', tvSymbol: 'CSI:931087' },
+        { id: 'ashare-931087', name: '科技龙头', symbol: '931087', tvSymbol: 'CSI:931087' },
       ],
     },
     {

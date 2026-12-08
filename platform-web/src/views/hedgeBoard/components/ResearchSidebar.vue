@@ -10,14 +10,35 @@
     <RouterLink
       v-for="item in items"
       :key="item.key"
-      :to="item.path || { path: route.path, query: { ...route.query, view: item.key } }"
+      :to="
+        item.path || {
+          path: route.path,
+          query: {
+            ...route.query,
+            ...(route.path === '/hedge-board/a-share' && active !== item.key
+              ? {
+                  theme: undefined,
+                  themeIndustry: undefined,
+                  segment: undefined,
+                  themeDate: undefined,
+                  stock: undefined,
+                }
+              : {}),
+            view: item.key,
+          },
+        }
+      "
       :class="{ active: active === item.key }"
-      :title="item.label"
+      :title="item.pending ? item.label + ' · 待开发' : item.label"
       :aria-label="item.label"
+      :aria-description="item.pending ? '待开发' : undefined"
       :aria-current="active === item.key ? 'page' : undefined"
     >
-      <span>{{ collapsed ? item.short || item.label.slice(0, 2) : item.label }}</span
-      ><span aria-hidden="true">›</span>
+      <span>
+        {{ collapsed ? item.short || item.label.slice(0, 2) : item.label }}
+        <small v-if="item.pending && !collapsed" class="pending">待开发</small>
+      </span>
+      <span aria-hidden="true">›</span>
     </RouterLink>
   </nav>
 </template>
@@ -26,7 +47,13 @@
 
   withDefaults(
     defineProps<{
-      items: Array<{ key: string; label: string; short?: string; path?: string }>;
+      items: Array<{
+        key: string;
+        label: string;
+        short?: string;
+        path?: string;
+        pending?: boolean;
+      }>;
       active: string;
       collapsed: boolean;
       label?: string;
@@ -47,6 +74,17 @@
     border-radius: 12px;
     background: white;
     gap: 5px;
+    font-family: var(
+      --strategy-font-sans,
+      'Aptos',
+      'PingFang SC',
+      'Hiragino Sans GB',
+      'Microsoft YaHei UI',
+      'Segoe UI',
+      sans-serif
+    );
+    font-weight: 400;
+    line-height: 1.5;
   }
 
   .sidebar-toggle {
@@ -54,8 +92,11 @@
     border: 0;
     background: transparent;
     color: #8793a4;
+    font-family: inherit;
     font-size: 11px;
+    font-weight: 400;
     letter-spacing: 1px;
+    line-height: inherit;
     text-align: left;
     cursor: pointer;
   }
@@ -69,6 +110,13 @@
     font-size: 13px;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  .pending {
+    display: block;
+    color: #65758a;
+    font-size: 10px;
+    font-weight: 400;
   }
 
   a:hover {
@@ -104,8 +152,11 @@
     }
 
     a {
+      flex: 0 0 auto;
       padding: 9px 12px;
       gap: 10px;
+      white-space: nowrap;
+      overflow-wrap: normal;
     }
 
     a > span:last-child {

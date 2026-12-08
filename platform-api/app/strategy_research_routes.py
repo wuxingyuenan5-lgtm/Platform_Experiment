@@ -8,10 +8,15 @@ from pydantic import BaseModel, Field
 from app.auth import Principal, require_permission
 from app.config import get_settings
 from app.strategy_research_ingest import LATEST, STATUS
-from app.strategy_research_policy import scenario
+from app.strategy_research_policy import cross_spread_scenario, scenario
 from app.strategy_research_projection import (
+    FUNDING_RESEARCH_GROUPS,
+    FUNDING_RESEARCH_SYMBOLS,
+    cross_spread_history,
     funding_basis_status,
+    funding_research_history,
     history_chart,
+    history_window_start,
     normalize_basis_point,
     price_coverage,
     projection_status,
@@ -29,9 +34,13 @@ from app.strategy_research_repository import (
     read_rows,
     save_draft,
 )
-from app.strategy_research_responses import ResearchResponse
-from app.strategy_research_schemas import DraftRequest, Experiment, Scenario
-from app.strategy_research_series import distribution, time_ms
+from app.strategy_research_responses import (
+    CrossSpreadHistory,
+    CrossSpreadScenarioResult,
+    ResearchResponse,
+)
+from app.strategy_research_schemas import CrossSpreadScenario, DraftRequest, Experiment, Scenario
+from app.strategy_research_series import FUNDING_BASIS_METHOD, distribution, seconds_series, time_ms
 
 router = APIRouter(
     prefix=get_settings().api_prefix + "/research/strategies", tags=["strategy-research"]
@@ -138,8 +147,9 @@ def access(pair, principal):
         raise HTTPException(403, "Broker quote scope requires existing trade.read permission")
 
 
-def envelope(data, warnings=None, method="observed-spread.v1"):
-    state = capture_metadata()
+def envelope(data, warnings=None, method="observed-spread.v1", *, state=None):
+    if state is None:
+        state = capture_metadata()
     through = state["publishedThrough"]
     stale = through is None or datetime.now(UTC).timestamp() * 1000 - time_ms(through) > 120000
     return ResearchEnvelope(
@@ -198,58 +208,17 @@ def funding_candle_basis_rows(symbol_base: str, lo: int, hi: int, interval_ms: i
     for at, values in sorted(legs.items()):
         if "linear" not in values or "spot" not in values:
             continue
-        basis = values["linear"] - values["spot"]
+        basis = values["spot"] - values["linear"]
         rows.append(
             {
                 "timeMs": str(at),
                 "validDurationMs": interval_ms,
                 "quality": [],
                 "ohlc": {"midSpread": {"close": str(basis)}},
+                "basisDefinition": FUNDING_BASIS_METHOD,
             }
         )
     return rows
-
-
-def _series_stamp(row) -> int | None:
-    try:
-        return int(row["timeMs"])
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
-def merge_basis_series(baseline, observed, interval_ms: int):
-    """Overlay live paired quotes on the persisted candle basis, one point per bucket.
-
-    The paired-quote capture keeps only the minutes it actually observed, while
-    the candle basis covers the whole archive. Serving only the quote series is
-    what made a 30-day window render a handful of points; serving only candles
-    would discard the one series that carries a real executable spread. Keep one
-    point per bucket with the observed quote winning wherever it exists.
-    """
-    if not observed:
-        return list(baseline or [])
-    if not baseline:
-        return list(observed)
-    merged: dict[int, dict] = {}
-    for row in baseline:
-        stamp = _series_stamp(row)
-        if stamp is not None:
-            merged[stamp // interval_ms] = row
-    for row in observed:
-        stamp = _series_stamp(row)
-        if stamp is not None:
-            merged[stamp // interval_ms] = row
-    # The two sources stamp a bucket differently: candle rows carry the bucket's
-    # last minute, quote rows carry the second they were observed. Emitting those
-    # raw stamps made consecutive buckets look irregularly spaced, so the chart
-    # drew a gap at every seam. Label each surviving row with its own bucket.
-    return [
-        {
-            **merged[key],
-            "bucketTimeMs": str(key * interval_ms),
-        }
-        for key in sorted(merged)
-    ]
 
 
 def funding_basis_series_rows(
@@ -260,34 +229,24 @@ def funding_basis_series_rows(
     view: str,
 ):
     """Read one backend-owned basis series without moving arithmetic to Web."""
+    if symbol_base == "BTC":
+        valid = read_projection(
+            "spread_valid", "funding-btc", lo, hi, interval_ms=interval_ms, limit=10001
+        )
+        all_rows = read_projection(
+            "spread_all", "funding-btc", lo, hi, interval_ms=interval_ms, limit=10001
+        )
+        return (valid if view == "valid" else all_rows), all_rows, "observed_paired_quotes"
     # Candle-derived basis is prepared by the background serving projector.
     # HTTP reads only this persisted read model; it never joins price legs or
     # performs Decimal arithmetic on demand.
-    baseline = [
+    rows = [
         normalize_basis_point(row)
-        for row in read_projection("funding_basis", symbol_base, lo, hi, interval_ms=interval_ms)
+        for row in read_projection(
+            "funding_basis", symbol_base, lo, hi, interval_ms=interval_ms, limit=10001
+        )
     ]
-    if symbol_base != "BTC" or not interval_ms:
-        return baseline, baseline, "persisted_candle_basis"
-    # BTC additionally has minute-level paired bid/ask capture, but only for the
-    # windows the collector actually ran. Those points are more precise, so they
-    # win their own bucket while the candle basis fills every bucket they miss.
-    observed_valid = read_projection(
-        "spread_valid", "funding-btc", lo, hi, interval_ms=interval_ms, limit=10001
-    )
-    observed_all = read_projection(
-        "spread_all", "funding-btc", lo, hi, interval_ms=interval_ms, limit=10001
-    )
-    if not observed_all:
-        return baseline, baseline, "persisted_candle_basis"
-    observed = observed_valid if view == "valid" else observed_all
-    if not baseline:
-        return observed, observed_all, "observed_paired_quotes"
-    return (
-        merge_basis_series(baseline, observed, interval_ms),
-        merge_basis_series(baseline, observed_all, interval_ms),
-        "observed_paired_quotes_over_candle_basis",
-    )
+    return rows, rows, "persisted_candle_basis"
 
 
 @router.get("/catalog", response_model=ResearchResponse)
@@ -338,7 +297,51 @@ def status(principal: Reader):
     data = capture_status()
     data["consumer"] = dict(STATUS)
     data["projection"] = projection_status()
-    return envelope(data)
+    return envelope(data, state=data)
+
+
+@router.get("/funding/analysis", response_model=ResearchResponse)
+def funding_analysis(
+    principal: Reader,
+    view: Literal["board", "trend", "basis", "borrow", "oi"] = "board",
+    symbol: Annotated[str, Query(max_length=24)] = "BTC",
+    window: Literal["7d", "30d", "90d", "3y", "all"] = "30d",
+    resolution: Literal["5m", "15m", "1h", "4h", "1d"] = "15m",
+):
+    symbol = symbol.strip().upper().removesuffix("USDT")
+    if symbol not in FUNDING_RESEARCH_SYMBOLS:
+        raise HTTPException(422, "Unsupported funding research symbol")
+    if view == "board":
+        rates = {row["payload"]["symbol"]: row for row in read_projection("funding_latest")}
+        return envelope(
+            {
+                "groups": [
+                    {
+                        "id": key,
+                        "label": label,
+                        "symbols": [
+                            {
+                                "symbol": name,
+                                "rate": rate["payload"].get("fundingRate"),
+                                "observedAt": rate.get("receivedAt"),
+                                "nextFundingTime": rate["payload"].get("nextFundingTime"),
+                                "markPrice": rate["payload"].get("markPrice"),
+                                "fundingIntervalHours": rate["payload"].get("fundingIntervalHour"),
+                            }
+                            for name in names
+                            for rate in [rates.get(name + "USDT", {"payload": {}})]
+                        ],
+                    }
+                    for key, label, names in FUNDING_RESEARCH_GROUPS
+                ],
+            }
+        )
+    hi = int(datetime.now(UTC).timestamp() * 1000)
+    lo = history_window_start(window, hi)
+    data = funding_research_history(symbol, view, resolution, lo, hi)
+    if view == "borrow":
+        data["borrow"] = borrow_observations(data.pop("borrowRows"), data["bucketMs"])
+    return envelope(data, method="bybit-funding-analysis.v1")
 
 
 @router.get("/funding/board", response_model=ResearchResponse)
@@ -471,6 +474,22 @@ def funding_board(
             "aggregation": "single_venue_no_OI_weighting",
         }
     )
+
+
+@router.get("/cross-spread/history", response_model=CrossSpreadHistory)
+def cross_spread_trend(
+    principal: Reader,
+    window: Literal["7d", "30d", "90d", "3y", "all"] = "30d",
+    resolution: Literal["5m", "15m", "1h", "4h", "1d"] = "15m",
+):
+    access("cross-gold", principal)
+    return cross_spread_history(window, int(datetime.now(UTC).timestamp() * 1000), resolution)
+
+
+@router.post("/cross-spread/scenario", response_model=CrossSpreadScenarioResult)
+def calculate_cross_spread_scenario(request: CrossSpreadScenario, principal: Reader):
+    access("cross-gold", principal)
+    return cross_spread_scenario(request)
 
 
 @router.get("/pairs/{pair}/history", response_model=ResearchResponse)
@@ -629,15 +648,11 @@ def series(
             raise HTTPException(422, "A candle resolution is required for all funding basis series")
         series_by_symbol: dict[str, list[dict[str, Any]]] = {}
         distributions: dict[str, dict[str, Any]] = {}
-        sources_by_symbol: dict[str, str] = {}
         for symbol_base in FUNDING_BASIS_SYMBOLS:
-            data, all_rows, source = funding_basis_series_rows(
-                symbol_base, lo, hi, interval_ms, view
-            )
+            data, all_rows, _ = funding_basis_series_rows(symbol_base, lo, hi, interval_ms, view)
             if len(all_rows) > 10000:
                 raise HTTPException(422, "Narrow the window: maximum 10000 returned points")
             series_by_symbol[symbol_base] = data
-            sources_by_symbol[symbol_base] = source
             distributions[symbol_base] = second_statistics(data, all_rows)
         return envelope(
             {
@@ -649,16 +664,15 @@ def series(
                 "view": view,
                 "projection": {**projection_status(), "fundingBasis": funding_basis_status()},
                 "basisSource": "backend_series_projection",
-                "basisSourceBySymbol": sources_by_symbol,
                 "emptyReason": None
                 if any(series_by_symbol.values())
-                else "所选窗口暂无有效期现价差观测。",
+                else "所选窗口暂无有效资费基差观测。",
                 "qualityProfileId": "research-quality.v2",
             }
         )
     symbol_base = normalize_research_symbol(symbol, pair=pair)
     basis_source = "observed_paired_quotes"
-    if pair == "funding-btc" and (symbol_base != "BTC" or interval_ms is not None):
+    if pair == "funding-btc" and symbol_base != "BTC":
         data, all_rows, basis_source = funding_basis_series_rows(
             symbol_base, lo, hi, interval_ms or 900_000, view
         )
@@ -680,12 +694,20 @@ def series(
         {
             "resolution": resolution,
             "symbol": symbol_base,
-            "chartSeries": spread_chart(data, interval_ms),
+            "chartSeries": spread_chart(
+                seconds_series(data, valid_only=view == "valid") if resolution == "event" else data,
+                pair,
+                interval_ms=interval_ms,
+            ),
             "view": view,
             "rows": data,
             "distribution": stats,
             "projection": {**projection_status(), "fundingBasis": funding_basis_status()},
-            "basisSource": basis_source,
+            "basisSource": (
+                basis_source
+                if pair == "funding-btc" and symbol_base != "BTC"
+                else "observed_paired_quotes"
+            ),
             "borrowObservations": borrow_observations(
                 read_projection("borrow_profile", "Bybit", lo, hi, interval_ms=3_600_000)
                 if pair == "funding-btc"

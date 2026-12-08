@@ -7,7 +7,11 @@ from statistics import median
 from app.research_equity_catalog import (
     CATALOG_EFFECTIVE_FROM,
     CATALOG_VERSION,
+    CN_CATALOG_EFFECTIVE_FROM,
+    CN_CATALOG_VERSION,
+    CN_MEMBER_ROLES,
     CN_REFERENCES,
+    CN_RELATED_STOCKS,
     CN_THEMES,
     RELATED_THEMES,
     SATELLITE_THEMES,
@@ -15,6 +19,7 @@ from app.research_equity_catalog import (
     US_THEMES,
 )
 from app.research_equity_metrics import number, percentage
+from app.research_equity_styles import build_styles, downside_profile
 
 
 def price_map(points, end):
@@ -84,6 +89,8 @@ def build_themes(market, observations, date_key, *, benchmark=None, references=N
                 memberships[code].add(name)
     items = []
     for name, parts in catalog:
+        roles = CN_MEMBER_ROLES.get(name, {}) if market == "cn" else {}
+        is_defense = market == "cn" and name == "红利与防御"
         members = []
         for segment, codes in parts:
             for code in codes.split():
@@ -97,32 +104,44 @@ def build_themes(market, observations, date_key, *, benchmark=None, references=N
                 # change remains useful where a complete history is unavailable.
                 change = metrics.get("return1") if metrics.get("return1") is not None else daily
                 r20, b20 = metrics.get("return20"), baseline_metrics.get("return20")
-                members.append(
-                    {
-                        "code": code,
-                        "name": raw.get("name") or code,
-                        "segment": segment,
-                        "returnPct": change,
-                        "return5": metrics.get("return5"),
-                        "return20": r20,
-                        "relative20": r20 - b20 if r20 is not None and b20 is not None else None,
-                        "above20": metrics.get("above20"),
-                        "date": raw.get("date"),
-                        "industry": raw.get("industry"),
-                        "region": raw.get("region"),
-                        "source": raw.get("source"),
-                        "sourceUrl": raw.get("sourceUrl"),
-                        "themes": sorted(memberships[code]),
-                        "themeCount": len(memberships[code]),
-                        "status": "ready" if valid else "no_data",
-                        "history": [
-                            {"date": day, "value": value}
-                            for day, value in sorted(
-                                price_map(raw.get("history", []), date_key).items()
-                            )[-65:]
-                        ],
+                member = {
+                    "code": code,
+                    "name": raw.get("name") or code,
+                    "segment": segment,
+                    "returnPct": change,
+                    "return5": metrics.get("return5"),
+                    "return20": r20,
+                    "relative20": r20 - b20 if r20 is not None and b20 is not None else None,
+                    "above20": metrics.get("above20"),
+                    "date": raw.get("date"),
+                    "industry": raw.get("industry"),
+                    "region": raw.get("region"),
+                    "source": raw.get("source"),
+                    "sourceUrl": raw.get("sourceUrl"),
+                    "themes": sorted(memberships[code]),
+                    "themeCount": len(memberships[code]),
+                    "status": "ready" if valid else "no_data",
+                    "history": [
+                        {"date": day, "value": value}
+                        for day, value in sorted(
+                            price_map(raw.get("history", []), date_key).items()
+                        )[-65:]
+                    ],
+                }
+                if role := roles.get(code):
+                    member["role"] = role
+                if is_defense:
+                    cash_yield = raw.get("cashYield") or {}
+                    member["defense"] = {
+                        "cashYield12m": cash_yield.get("value"),
+                        "cashYieldDate": cash_yield.get("date"),
+                        **downside_profile(
+                            price_map(raw.get("history", []), date_key) if valid else {},
+                            baseline,
+                            sessions,
+                        ),
                     }
-                )
+                members.append(member)
         codes = {m["code"] for m in members}
         overlaps = [
             {"name": other, "count": len(codes & {s for _, cs in segs for s in cs.split()})}
@@ -144,6 +163,7 @@ def build_themes(market, observations, date_key, *, benchmark=None, references=N
                     **values,
                 }
             )
+        related_stocks = CN_RELATED_STOCKS.get(name, ()) if market == "cn" else ()
         items.append(
             {
                 "name": name,
@@ -162,13 +182,17 @@ def build_themes(market, observations, date_key, *, benchmark=None, references=N
                 "overlaps": sorted([o for o in overlaps if o["count"]], key=lambda o: -o["count"]),
                 "related": RELATED_THEMES.get(market, {}).get(name, []),
                 "references": refs,
+                **({
+                    "relatedStocks": [
+                        {"code": code, "name": label, "role": role}
+                        for code, label, role in related_stocks
+                    ],
+                } if related_stocks else {}),
             }
         )
-    from app.research_equity_styles import build_styles
-
     return {
-        "version": CATALOG_VERSION,
-        "effectiveFrom": CATALOG_EFFECTIVE_FROM,
+        "version": CN_CATALOG_VERSION if market == "cn" else CATALOG_VERSION,
+        "effectiveFrom": CN_CATALOG_EFFECTIVE_FROM if market == "cn" else CATALOG_EFFECTIVE_FROM,
         "date": date_key,
         "items": items,
         "benchmark": {

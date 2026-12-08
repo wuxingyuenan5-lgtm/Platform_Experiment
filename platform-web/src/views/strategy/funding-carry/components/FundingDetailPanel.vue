@@ -4,7 +4,7 @@
       <section class="chart-grid">
         <article class="chart-card">
           <div class="chart-toolbar">
-            <h3>期现价差</h3>
+            <h3>资费基差</h3>
             <div class="chart-controls">
               <label
                 >标的<select
@@ -16,7 +16,7 @@
                   }}</option>
                 </select></label
               >
-              <div class="range-tabs" aria-label="价差窗口">
+              <div class="range-tabs" aria-label="基差窗口">
                 <button
                   v-for="days in rangeOptions"
                   :key="days"
@@ -43,7 +43,7 @@
               >
             </div>
           </div>
-          <p v-if="!rows.length" role="status">所选窗口暂无有效高精度价差；缺口不补零。</p>
+          <p v-if="!rows.length" role="status">所选窗口暂无有效高精度基差；缺口不补零。</p>
           <div ref="basisChartRef" class="borrow-chart"></div>
         </article>
         <article class="chart-card">
@@ -56,12 +56,12 @@
       </section>
       <section class="table-grid">
         <article class="table-card">
-          <div class="table-head"><h3>期现价差表</h3></div>
+          <div class="table-head"><h3>资费基差表</h3></div>
           <div class="table-scroll"
             ><table class="data-table"
               ><thead
                 ><tr
-                  ><th>时间</th><th>中间价差</th><th>买价差</th><th>卖价差</th><th>有效毫秒</th></tr
+                  ><th>时间</th><th>中间基差</th><th>买基差</th><th>卖基差</th><th>有效毫秒</th></tr
                 ></thead
               >
               <tbody
@@ -170,11 +170,11 @@
       ...common,
       color: ['#d79a1e', '#cf3f4f', '#2db87c'],
       legend: {
-        data: ['中间价差', '买价差', '卖价差'],
-        selected: previousLegend || { 中间价差: true, 买价差: false, 卖价差: false },
+        data: ['中间基差', '买基差', '卖基差'],
+        selected: previousLegend || { 中间基差: true, 买基差: false, 卖基差: false },
       },
       series: ['midSpread', 'buySpread', 'sellSpread'].map((key, i) => ({
-        name: ['中间价差', '买价差', '卖价差'][i],
+        name: ['中间基差', '买基差', '卖基差'][i],
         type: 'line' as const,
         showSymbol: false,
         connectNulls: false,

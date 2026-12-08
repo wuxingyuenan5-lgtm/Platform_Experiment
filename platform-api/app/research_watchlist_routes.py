@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -74,13 +75,14 @@ def self_market_layout(
 
 
 @router.put("/me/research-market-layout/{market_id}", response_model=MarketLayoutResponse)
-def put_self_market_layout(
+async def put_self_market_layout(
     market_id: MarketId,
     request_body: ReplaceMarketLayoutRequest,
     principal: Annotated[Principal, Depends(require_permission("profile.update_self"))],
 ) -> dict:
     try:
-        return replace_layout(
+        result = await asyncio.to_thread(
+            replace_layout,
             principal.user_id,
             market_id,
             [group.model_dump(by_alias=True) for group in request_body.groups]
@@ -88,6 +90,11 @@ def put_self_market_layout(
             else None,
             request_body.expected_version,
         )
+        if market_id == "aShare":
+            from app.research_a_share_refresh import request_market_layout_refresh
+
+            request_market_layout_refresh()
+        return result
     except ResearchWatchlistConcurrentUpdateError as exc:
         raise HTTPException(
             409,

@@ -34,40 +34,18 @@ export function mapSnapshot(drivers: NarrativeDriver[], end: string) {
 export function narrativeMap(drivers: NarrativeDriver[], end: string) {
   const rows = mapSnapshot(drivers, end);
   const domain = {
-    x: Math.max(2.5, ...rows.map((r) => Math.abs(r.point.score))) * 1.12,
-    y: Math.max(1.5, ...rows.map((r) => Math.abs(r.point.momentum!))) * 1.12,
+    x: Math.ceil(Math.max(2.5, ...rows.map((r) => Math.abs(r.point.score))) * 1.12),
+    y: Math.ceil(Math.max(1.5, ...rows.map((r) => Math.abs(r.point.momentum!))) * 1.12),
   };
-  const boxes: Array<{ left: number; top: number; width: number }> = [];
-  const points = rows
-    .map((row) => ({
-      ...row,
-      x: 550 + (row.point.score / domain.x) * 470,
-      y: 250 - (row.point.momentum! / domain.y) * 175,
-    }))
-    .sort((a, b) => a.y - b.y)
-    .map((row) => {
-      const width = Array.from(row.driver.label).length * 10;
-      const candidates = [-10, 16, -28, 34, -46, 52, -64, 70, -82, 88, -100, 106].flatMap((dy) =>
-        [9, -width - 9].map((dx) => ({
-          left: Math.max(70, Math.min(1030 - width, row.x + dx)),
-          top: Math.max(88, Math.min(407, row.y + dy - 10)),
-          width,
-        })),
-      );
-      const box =
-        candidates.find((b) =>
-          boxes.every(
-            (o) =>
-              b.left + b.width + 4 < o.left ||
-              o.left + o.width + 4 < b.left ||
-              b.top + 16 < o.top ||
-              o.top + 16 < b.top,
-          ),
-        ) || candidates[0];
-      boxes.push(box);
-      return { ...row, labelX: box.left, labelY: box.top + 10 };
-    });
-  return { domain, points };
+  const points = rows.map(({ driver, point, color }) => ({
+    id: driver.id,
+    name: driver.label,
+    x: point.score,
+    y: point.momentum!,
+    color,
+    observationDate: point.date,
+  }));
+  return { domain, rows, points };
 }
 
 export function narrativeLines(
@@ -120,7 +98,10 @@ export function narrativeLines(
       scale: true,
       name: '叙事强度（σ）',
       nameTextStyle: { color: '#60758f' },
-      axisLabel: { color: '#60758f' },
+      axisLabel: {
+        color: '#60758f',
+        formatter: (value: number) => String(Number(value.toFixed(1))),
+      },
       splitLine: { lineStyle: { color: '#e2e8f0', type: 'dashed' } },
     },
     dataZoom: [

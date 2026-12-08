@@ -6,7 +6,11 @@
       >
       <div class="topbar-actions">
         <span v-if="busy" class="busy-chip"> <i class="busy-dot"></i>{{ busyTitle }} </span>
-        <button type="button" class="refresh-btn" :disabled="busy" @click="$emit('refresh')"
+        <button
+          type="button"
+          class="refresh-btn"
+          :disabled="busy"
+          @click="$emit('refresh-market')"
           >刷新行情</button
         >
       </div>
@@ -32,45 +36,46 @@
             <div class="exchange-brand"
               ><span class="exchange-logo">B</span><strong>Bybit</strong></div
             >
-            <span class="status-pill" :class="{ offline: context?.dataQualityState !== 'complete' }"
-              ><i></i
-              >{{ context?.dataQualityState === 'complete' ? '行情已同步' : '行情待更新' }}</span
+            <span class="status-pill" :class="{ offline: !marketSynced }"
+              ><i></i>{{ marketStatus }}</span
             >
           </div>
           <div class="exchange-stats">
             <div
-              ><span>现货中间价</span><strong>{{ context?.spotQuote?.mid ?? '--' }}</strong></div
+              ><span>现货中间价</span
+              ><strong>{{ marketQuotes?.spotQuote.mid ?? '--' }}</strong></div
             >
             <div
               ><span>永续中间价</span
-              ><strong>{{ context?.perpetualQuote?.mid ?? '--' }}</strong></div
+              ><strong>{{ marketQuotes?.perpetualQuote.mid ?? '--' }}</strong></div
             >
             <div
               ><span>资金费率</span
               ><strong :class="fundingTone">{{ fundingRateLabel }}</strong></div
             >
             <div
-              ><span>下次结算</span><strong>{{ formatTime(context?.nextFundingTime) }}</strong></div
+              ><span>下次结算</span
+              ><strong>{{ formatTime(marketQuotes?.nextFundingTime) }}</strong></div
             >
             <div class="spread-kpi"
-              ><span>期现基差</span
+              ><span>资费基差</span
               ><strong
-                >{{ context?.basis ?? '--'
+                >{{ basisValue ?? '--'
                 }}<small class="basis-note" :class="basisVerdict.tone">{{
                   basisVerdict.short
                 }}</small></strong
               ></div
             >
-            <div class="spread-kpi"
-              ><span>开仓可成交价差</span><strong>{{ executableSpreadOpen }}</strong
+            <div class="spread-kpi" title="现货卖一 − 永续买一"
+              ><span>开仓可成交基差</span><strong>{{ executableSpreadOpen }}</strong
               ><small>{{ executableSpreadOpenPercent }}%</small></div
             >
-            <div class="spread-kpi"
-              ><span>平仓可成交价差</span><strong>{{ executableSpreadClose }}</strong
+            <div class="spread-kpi" title="现货买一 − 永续卖一"
+              ><span>平仓可成交基差</span><strong>{{ executableSpreadClose }}</strong
               ><small>{{ executableSpreadClosePercent }}%</small></div
             >
             <div
-              ><span>数据时间</span><strong>{{ formatTime(context?.asOf) }}</strong></div
+              ><span>数据时间</span><strong>{{ formatTime(marketQuotes?.asOf) }}</strong></div
             >
           </div>
         </article>
@@ -82,7 +87,7 @@
     <div class="funding-lower-grid">
       <section class="panel status-panel">
         <div class="panel-title"
-          ><h3>交易规则 · {{ context?.perpetualSymbol ?? '--' }}</h3></div
+          ><h3>交易规则 · {{ strategyLabel }}</h3></div
         >
         <div class="rule-list">
           <div class="rule-list__row"
@@ -168,31 +173,6 @@
               >{{ method.label }}</button
             >
           </div>
-          <label v-if="executionPolicy === 'fok'" class="field limit-price-field">
-            <span>永续限价</span>
-            <div class="input-with-unit">
-              <input
-                :value="perpetualLimitPriceInput"
-                type="text"
-                inputmode="decimal"
-                aria-label="永续限价"
-                :disabled="submitting || !!pendingDraft"
-                placeholder="输入限价"
-                @input="
-                  $emit(
-                    'update:perpetual-limit-price-input',
-                    ($event.target as HTMLInputElement).value,
-                  )
-                "
-              />
-              <em>USDT</em>
-            </div>
-            <small
-              >价格步长 {{ context?.tickSize?.perpetual ?? '--' }}；{{
-                stage === 'open' ? '卖出最低价' : '买入最高价'
-              }}。</small
-            >
-          </label>
         </div>
 
         <template v-if="stage === 'open'">
@@ -209,7 +189,7 @@
                   spellcheck="false"
                 />
                 <select
-                  :value="context?.perpetualSymbol"
+                  :value="selectedPerpetualSymbol"
                   @change="handleSymbolChange(($event.target as HTMLSelectElement).value)"
                 >
                   <option
@@ -551,7 +531,7 @@
             ><tr
               ><th>组合</th><th>现货腿</th><th>永续腿</th><th>累计现货成交</th><th>累计永续成交</th
               ><th>剩余可平</th><th>净敞口</th><th>状态</th><th>更新时间</th
-              ><th>价差止盈止损</th></tr
+              ><th>基差止盈止损</th></tr
             ></thead
           >
           <tbody>
@@ -597,15 +577,24 @@
   import FundingBasisPanel from './FundingBasisPanel.vue';
   import FundingExitSettings from './FundingExitSettings.vue';
   import ExecutionStepTimeline from './ExecutionStepTimeline.vue';
-  import { closeFundingAbnormalOpen, recoverFundingClose } from '@/api/platform/fundingWorkspace';
   import {
-    isFundingAutoPollingState,
-    type FundingExecutionPolicy,
-  } from '../composables/fundingExecutionRecovery';
+    closeFundingAbnormalOpen,
+    recoverFundingClose,
+    type FundingMarketQuotes,
+    type FundingSymbolOption,
+  } from '@/api/platform/fundingWorkspace';
+  import { isFundingAutoPollingState } from '../composables/fundingExecutionRecovery';
+  import type { FundingExecutionPolicy } from '../composables/fundingExecutionRecovery';
   import type { ExecutionTimeline } from '@/api/platform/executionSteps';
 
   const props = defineProps<{
     context: Record<string, any> | null;
+    marketQuotes: FundingMarketQuotes | null;
+    marketSynced: boolean;
+    marketError: boolean;
+    contextError: boolean;
+    selectedPerpetualSymbol: string;
+    symbolOptions: FundingSymbolOption[];
     positionGroups: Array<Record<string, any>>;
     pendingDraft: Record<string, any> | null;
     workspaceState: string;
@@ -615,7 +604,6 @@
     quantityInput: string;
     closeQuantityInput: string;
     executionPolicy: FundingExecutionPolicy;
-    perpetualLimitPriceInput: string;
     canClose: boolean;
     notionalInput: string;
     selectedCloseInstructionId: string;
@@ -632,11 +620,11 @@
     (event: 'update:quantity-input', value: string): void;
     (event: 'update:close-quantity-input', value: string): void;
     (event: 'update:execution-policy', value: FundingExecutionPolicy): void;
-    (event: 'update:perpetual-limit-price-input', value: string): void;
     (event: 'select-close-fraction', percent: number): void;
     (event: 'submit-open'): void;
     (event: 'submit-close'): void;
     (event: 'refresh'): void;
+    (event: 'refresh-market'): void;
     (event: 'select-symbol', perpetualSymbol: string, spotSymbol: string): void;
     (event: 'select-close-instruction', instructionId: string): void;
     (event: 'refresh-timeline'): void;
@@ -646,7 +634,6 @@
   const symbolSearch = ref('');
   const executionMethods: Array<{ value: FundingExecutionPolicy; label: string }> = [
     { value: 'market', label: '市价' },
-    { value: 'fok', label: '限价 FOK' },
     { value: 'post_only_chase', label: '挂单追价' },
   ];
   const executionPolicyLabel = computed(
@@ -692,7 +679,7 @@
   });
   const filteredSymbolOptions = computed(() => {
     const needle = symbolSearch.value.trim().toUpperCase();
-    const options = (props.context?.symbolOptions ?? []) as Array<Record<string, any>>;
+    const options = props.symbolOptions;
     if (!needle) return options;
     const matches = options.filter(
       (item) =>
@@ -706,9 +693,7 @@
           .toUpperCase()
           .includes(needle),
     );
-    const current = options.find(
-      (item) => String(item.perpetualSymbol ?? '') === String(props.context?.perpetualSymbol ?? ''),
-    );
+    const current = options.find((item) => item.perpetualSymbol === props.selectedPerpetualSymbol);
     return current && !matches.includes(current) ? [current, ...matches] : matches;
   });
   const activeGroups = computed(() =>
@@ -787,7 +772,12 @@
       String(b.asOf ?? '').localeCompare(String(a.asOf ?? '')),
     ),
   );
-  const strategyLabel = computed(() => props.context?.perpetualSymbol ?? '--');
+  const strategyLabel = computed(() => props.selectedPerpetualSymbol || '--');
+  const marketStatus = computed(() => {
+    if (props.marketSynced) return '行情已同步';
+    if (props.marketQuotes) return '行情待更新';
+    return props.marketError ? '行情暂不可用' : '行情读取中';
+  });
   const fundingAvailable = computed(() => {
     const raw = props.context?.activeReservation?.fundingAvailable;
     if (raw == null) return '--';
@@ -801,8 +791,8 @@
     }
   });
   const fundingRateValue = computed(() => {
-    if (props.context?.fundingRate == null) return null;
-    const value = Number(props.context.fundingRate);
+    if (props.marketQuotes?.fundingRate == null) return null;
+    const value = Number(props.marketQuotes.fundingRate);
     return Number.isFinite(value) ? value * 100 : null;
   });
   const fundingRateLabel = computed(() =>
@@ -857,16 +847,16 @@
     return Number.isNaN(stamp.getTime()) ? '--' : clockTimeFormatter.format(stamp);
   }
   const executableSpreadOpen = computed(() =>
-    formatFourDecimals(props.context?.executableSpread?.open),
+    formatFourDecimals(props.marketQuotes?.executableSpread.open),
   );
   const executableSpreadOpenPercent = computed(() =>
-    formatFourDecimals(props.context?.executableSpread?.openPercent),
+    formatFourDecimals(props.marketQuotes?.executableSpread.openPercent),
   );
   const executableSpreadClose = computed(() =>
-    formatFourDecimals(props.context?.executableSpread?.close),
+    formatFourDecimals(props.marketQuotes?.executableSpread.close),
   );
   const executableSpreadClosePercent = computed(() =>
-    formatFourDecimals(props.context?.executableSpread?.closePercent),
+    formatFourDecimals(props.marketQuotes?.executableSpread.closePercent),
   );
   const fundingTone = computed(() =>
     fundingRateValue.value !== null && fundingRateValue.value < 0 ? 'red' : 'green',
@@ -874,8 +864,11 @@
   // The strategy buys spot and sells the perpetual, so it earns when the basis
   // (perpetual minus spot) stays positive and converges. A negative basis means
   // the carry works against the position from the first fill.
+  const basisValue = computed(
+    () => props.marketQuotes?.basis ?? props.context?.basis ?? null,
+  );
   const basisVerdict = computed(() => {
-    const raw = props.context?.basis;
+    const raw = basisValue.value;
     if (raw === null || raw === undefined || raw === '') {
       return { label: '基差待更新', short: '待更新', tone: '' };
     }
@@ -886,8 +879,10 @@
       : { label: '永续折价 · 本方向逆风', short: '永续折价', tone: 'is-adverse' };
   });
   const readinessLabel = computed(() => {
+    if (props.contextError) return '交易校验暂不可用';
     const state = props.context?.controlledLiveReadiness;
     if (!state) return '正在读取交易状态';
+    if (props.context?.dataQualityState !== 'complete') return '交易校验暂不可用';
     if (state.ready === true) return '可执行';
     if (state.liveTradingEnabled === false || state.runtimeLiveWriteEnabled === false)
       return '资费实盘写入未启用（与 MT5 休市无关），开仓和平仓均暂停';
@@ -912,9 +907,7 @@
   );
 
   function handleSymbolChange(perpetualSymbol: string) {
-    const option = props.context?.symbolOptions?.find(
-      (item: Record<string, any>) => item.perpetualSymbol === perpetualSymbol,
-    );
+    const option = props.symbolOptions.find((item) => item.perpetualSymbol === perpetualSymbol);
     if (option) emit('select-symbol', option.perpetualSymbol, option.spotSymbol);
   }
   function formatTime(value: unknown) {
@@ -1815,9 +1808,5 @@
   .close-fractions button:disabled {
     opacity: 0.55;
     cursor: not-allowed;
-  }
-
-  .limit-price-field {
-    max-width: 400px;
   }
 </style>

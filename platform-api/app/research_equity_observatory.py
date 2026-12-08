@@ -11,12 +11,15 @@ from zoneinfo import ZoneInfo
 from app.data_audit_calendar import calendar_snapshot
 from app.database_connection import read_only_connection
 from app.research_a_share_repository import read_dataset, read_dataset_metadata
-from app.research_equity_catalog import CN_INDICES, CN_REFERENCE_CODES, CN_THEME_CODES, US_THEMES
+from app.research_equity_catalog import (
+    CN_DEFENSE_CODES, CN_INDICES, CN_REFERENCE_CODES, CN_THEME_CODES, US_THEMES,
+)
 from app.research_equity_metrics import (
     cn_structure,
     credit_impulse,
     distribution,
     hk_composite,
+    hk_session_metrics,
     monthly_yoy,
     number,
     percentage,
@@ -191,11 +194,13 @@ def build_cn(today, sources):
         read_stored_stock_histories,
         read_theme_amount_history,
     )
-    from app.research_theme_crowding import build_theme_crowding, close_amount_points
+    from app.research_theme_crowding import THEME_HISTORY_LIMIT, build_theme_crowding, close_amount_points
 
-    histories = read_stored_stock_histories(list(CN_THEME_CODES + CN_REFERENCE_CODES))
+    histories = read_stored_stock_histories(
+        list(CN_THEME_CODES + CN_REFERENCE_CODES), limit_per_code=THEME_HISTORY_LIMIT,
+    )
     history_points = {
-        code: [{"date": str(p.observed_at), "value": p.close} for p in points]
+        code: [{"date": str(p.observed_at), "value": p.close} for p in points[-300:]]
         for code, points in histories.items()
     }
     industries = {
@@ -206,6 +211,9 @@ def build_cn(today, sources):
     benchmark_points = [
         {"date": p["observedAt"], "value": p.get("close")} for p in read_index_history("000300")
     ]
+    from app.research_equity_defense import read_defense_cash_yields
+
+    cash_yields = read_defense_cash_yields(CN_DEFENSE_CODES, structure["date"])
     observations = {
         r["securityCode"]: {
             "name": r["securityName"],
@@ -215,6 +223,7 @@ def build_cn(today, sources):
             "industry": industries.get(r["securityCode"]),
             "region": "A股上市",
             "history": history_points.get(r["securityCode"], []),
+            "cashYield": cash_yields.get(r["securityCode"]),
             "source": "腾讯复权日线 / 全市场收盘快照",
             "sourceUrl": "https://gu.qq.com/"
             + ("sh" if r["securityCode"].startswith("6") else "sz")
@@ -244,12 +253,20 @@ def build_cn(today, sources):
     current_amounts = close_amount_points(aligned, structure["date"], closed=complete)
     stored_amounts = read_theme_amount_history()
     if current_amounts:
-        stored_amounts = [p for p in stored_amounts if p[0] != structure["date"]]
+        stored_amounts = [p for p in stored_amounts if p[0] != structure["date"] or p[2].get("sourceUrl")]
+    from app.research_a_share_repository import read_theme_market_amounts
+    market_amounts = read_theme_market_amounts()
+    breadth = read_dataset("breadth") or {}
+    breadth_meta = read_dataset_metadata("breadth") or {}
+    if complete and isinstance(breadth, dict) and breadth.get("tradeDate") == structure["date"] and breadth_meta.get("status") == "ready" and number(breadth.get("totalAmountYuan")):
+        market_amounts.append((structure["date"], "__market__", {"amountYuan":breadth["totalAmountYuan"]}))
+    matched_amounts = [point for point in stored_amounts + current_amounts if point[1] != "__market__"] + market_amounts
     theme_crowding = build_theme_crowding(
         histories,
-        stored_amounts + current_amounts,
+        matched_amounts,
         [p["date"] for p in benchmark_points],
         structure["date"],
+        names={code: row["name"] for code, row in observations.items()},
     )
     indices = []
     for row in read_dataset("market_detail") or []:
@@ -474,7 +491,7 @@ def build_us(today, sources):
                 "name": name,
                 "symbols": f"{numerator} / {denominator}",
                 **trend(points),
-                "history": points[-260:],
+                "history": points,
             }
         )
     sectors = ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
@@ -508,7 +525,7 @@ def build_us(today, sources):
                 "source": doc.get("name"),
                 "sourceUrl": doc.get("url"),
                 "status": source_state(doc, today),
-                "history": ps[-260:],
+                "history": ps[-1500:],
             }
         )
     return {
@@ -530,7 +547,20 @@ def build_us(today, sources):
     }
 
 
-def build_hk(today, sources):
+def hk_benchmark():
+    from app.research_a_share_repository import read_index_history
+
+    try:
+        points = [{"date": p["observedAt"], "value": p.get("close")} for p in read_index_history("000300")]
+        return {"name": "沪深300", "history": points, "date": points[-1]["date"] if points else None,
+                "sourceUrl": "https://www.csindex.com.cn/#/indices/family/detail?indexCode=000300",
+                "status": "ready" if points else "no_data"}
+    except Exception:
+        _LOG.exception("Hong Kong comparison benchmark unavailable; other Hong Kong views retained")
+        return {"name": "沪深300", "history": [], "date": None, "status": "error"}
+
+
+def build_hk(today, sources, benchmark=None):
     # Both publishers report PBC monthly AFRE flow in CNY 100 million.
     # Keep their artifacts separate; newer official revisions win by month.
     tsf = series(sources.get("cn_tsf", {}))
@@ -547,20 +577,18 @@ def build_hk(today, sources):
     result["indices"] = []
     for key in ("hk_hsi", "hk_hscei", "hk_hstech", "hk_hsiii"):
         doc = sources.get(key, {})
-        points = doc.get("rows", [])
-        latest = points[-1] if points else {}
-        previous = number(points[-2].get("value")) if len(points) > 1 else None
-        value = number(latest.get("value"))
+        points = sorted({p["date"]: p for p in doc.get("rows", [])}.values(), key=lambda p: p["date"])
         result["indices"].append(
             {
+                "id": key,
                 "name": doc.get("name", key),
-                "date": latest.get("date"),
-                "value": value,
-                "returnPct": (value / previous - 1) * 100 if value and previous else None,
+                **hk_session_metrics(points),
                 "status": source_state(doc, today),
-                "history": points[-260:],
+                "sourceUrl": doc.get("url"),
+                "history": points,
             }
         )
+    result["benchmark"] = benchmark or {"name": "沪深300", "history": [], "status": "no_data"}
     for row, key in zip(
         result["components"], ["hk_m2", "cn_ppi", "cn_retail", credit_source], strict=True
     ):
@@ -588,6 +616,8 @@ def produce_local(sources):
             try:
                 payload = build(stamp[:10], sources)
                 section_status["market"] = "ready"
+                if payload.get("themes") and payload["themes"].get("date") == payload.get("date"):
+                    section_status["themes"] = "ready"
                 if payload.get("themes") and payload["themes"].get("date") != payload.get("date"):
                     section_status["themes"] = "stale"
                 if "themes" in payload and payload["themes"] is None:
@@ -602,7 +632,12 @@ def produce_local(sources):
             from app.research_equity_valuation import build_valuation_charts
 
             try:
-                payload["valuationCharts"] = build_valuation_charts(sources, market)
+                valuation_sources = (
+                    {**sources, "us_earnings": read_artifact("sources/us_earnings")}
+                    if market == "us"
+                    else sources
+                )
+                payload["valuationCharts"] = build_valuation_charts(valuation_sources, market)
                 section_status["valuation"] = "ready"
             except Exception:
                 _LOG.exception(
@@ -614,7 +649,7 @@ def produce_local(sources):
             payload["schemaVersion"] = "1.0"
             if market == "cn":
                 try:
-                    payload["hongKong"] = build_hk(stamp[:10], sources)
+                    payload["hongKong"] = build_hk(stamp[:10], sources, hk_benchmark())
                     section_status["hongKong"] = "ready"
                 except Exception:
                     _LOG.exception("Hong Kong section failed; mainland sections retained")
@@ -677,8 +712,75 @@ async def run_periodic():
         await asyncio.sleep(300)
 
 
-def read_equity_observatory(market):
-    result = read_artifact(market)
+from functools import lru_cache
+from app.research_local_data import local_json_revision
+
+@lru_cache(maxsize=2)
+def _equity_source_snapshot(market, revision, reader):
+    return reader(market)
+
+
+def read_equity_archive(market):
+    revision = local_json_revision(f"public/v1/equity/{market}.json")
+    return _equity_source_snapshot(market, revision, read_artifact) if revision else read_artifact(market)
+
+
+def _themes_with_industry_memberships(themes):
+    """Join existing classifications at the theme observation date without mutating the artifact."""
+    as_of = themes.get("date")
+    if not as_of or not themes.get("items"):
+        return themes
+    classifications = {}
+    conflicts = set()
+    for row in read_dataset("memberships") or []:
+        if row.get("effectiveFrom", "") > as_of or (
+            row.get("effectiveTo") and row["effectiveTo"] <= as_of
+        ):
+            continue
+        code = row.get("securityCode")
+        identity = (row.get("swL1Code"), row.get("swL1Name"))
+        if not code or not all(identity):
+            continue
+        if code in classifications and classifications[code] != identity:
+            conflicts.add(code)
+        classifications[code] = identity
+
+    def member_with_industry(member):
+        identity = classifications.get(member["code"]) if member["code"] not in conflicts else None
+        return {
+            **member,
+            "industryCode": identity[0] if identity else None,
+            "industryName": identity[1] if identity else None,
+            "industryAsOf": as_of if identity else None,
+        }
+
+    return {**themes, "items": [
+        {**item, "members": [member_with_industry(m) for m in item.get("members", [])]}
+        for item in themes["items"]
+    ]}
+
+
+def read_equity_observatory(market, view=None, theme=None):
+    from app.research_shenwan_valuation import read_shenwan_valuation
+
+    if view == "industry-valuation" and market == "cn":
+        return read_shenwan_valuation()
+    source = read_equity_archive(market)
+    # Only the projection is mutable. Freshness and field pruning must never
+    # change the cached source or another view of the same artifact.
+    result = dict(source)
+    if market == "cn" and view in (None, "crowding", "structure") and source.get("date"):
+        from app.research_core_index_participation import SOURCE, core_index_projection
+
+        core = read_artifact(SOURCE)
+        if core:
+            result["indices"], result["indexCrowding"] = core_index_projection(
+                core, source.get("indices", []), source.get("indexCrowding", []),
+                source.get("indexCrowdingHistory", []), source["date"],
+            )
+    if result.get("reference"):
+        result["reference"] = dict(result["reference"])
+
     if not result:
         return {"market": market, "status": "no_data", "generatedAt": None}
     generated = datetime.fromisoformat(result["generatedAt"])
@@ -703,4 +805,32 @@ def read_equity_observatory(market):
     health = read_artifact("health")
     if health.get("markets", {}).get(market, {}).get("status") == "error":
         result["status"] = "stale"
+    if market == "cn" and view in (None, "themes") and result.get("themes"):
+        result["themes"] = _themes_with_industry_memberships(result["themes"])
+    if market == "cn" and view in (None, "themes"):
+        from app.research_industry_strength import read_industry_strength
+
+        result["industryStrength"] = read_industry_strength()
+    if market == "cn" and view == "valuation":
+        charts = read_shenwan_valuation()["valuationCharts"]
+        if charts:
+            result["valuationCharts"] = [*(result.get("valuationCharts") or []), *charts]
+    fields = {
+        "themes": {"themes", "structure", "industryStrength"},
+        "valuation": {"valuationCharts"},
+        "crowding": {"themeCrowding", "breadth", "structure", "crowding", "indexCrowding", "indices"},
+        "structure": {"breadth", "structure", "crowding", "indexCrowding", "indices", "ratios", "participation", "risk"},
+        "overview": {"breadth"},
+        "hk": {"hongKong"},
+    }
+    if view == "crowding" and theme and result.get("themeCrowding"):
+        group = result["themeCrowding"]
+        result["themeCrowding"] = {**group, "items": [
+            item if item["name"] == theme else {**item, "history": item.get("history", [])[-1:], "segments": [
+                {**part, "history": part.get("history", [])[-1:]} for part in item.get("segments", [])
+            ]} for item in group.get("items", [])
+        ]}
+    if view in fields:
+        metadata = {"schemaVersion", "market", "status", "date", "generatedAt", "source", "sourceFetchedAt", "sources", "sectionStatus"}
+        return {key: value for key, value in result.items() if key in fields[view] | metadata}
     return result

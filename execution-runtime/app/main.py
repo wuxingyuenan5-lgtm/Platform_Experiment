@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.access_logging import MarketEventsAccessLogFilter
 from app.command_routes import create_command_router
 from app.config import get_settings
 from app.gateway import VenueGateway
@@ -40,9 +42,13 @@ def create_app(gateway: VenueGateway | None = None) -> FastAPI:
             if warm is not None:
                 warm()
         capture.start()
+        access_logger = logging.getLogger("uvicorn.access")
+        access_filter = MarketEventsAccessLogFilter()
+        access_logger.addFilter(access_filter)
         try:
             yield
         finally:
+            access_logger.removeFilter(access_filter)
             capture.close()
             close = getattr(runtime_gateway, "close", None)
             if close is not None:

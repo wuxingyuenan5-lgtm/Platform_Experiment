@@ -1,7 +1,49 @@
 <template>
-  <section class="market-terminal__detail">
-    <div v-if="!readonly" class="market-terminal__panel-head market-terminal__panel-head--detail">
-      <div class="market-terminal__detail-actions">
+  <section ref="motionPlot" class="market-terminal__detail">
+    <div
+      v-if="!readonly || marketId === 'global'"
+      class="market-terminal__panel-head market-terminal__panel-head--detail"
+    >
+      <div
+        v-if="marketId === 'global'"
+        class="global-view-toggle"
+        role="group"
+        aria-label="全球行情视图"
+      >
+        <button
+          type="button"
+          class="market-terminal__toolbar-btn"
+          :aria-pressed="!heatmap"
+          @click="heatmap = false"
+          >行情</button
+        >
+        <button
+          type="button"
+          class="market-terminal__toolbar-btn"
+          :aria-pressed="heatmap"
+          @click="heatmap = true"
+          >收益热图</button
+        >
+      </div>
+      <template v-if="missingRows.length === 1">
+        <button
+          type="button"
+          class="market-terminal__toolbar-btn coverage-button"
+          @click="locateRow(missingRows[0])"
+          >1 项待更新</button
+        >
+      </template>
+      <details v-else-if="missingRows.length" class="coverage-list">
+        <summary>{{ missingRows.length }} 项待更新</summary>
+        <ul>
+          <li v-for="item in missingRows" :key="item.id">
+            <button type="button" class="market-terminal__toolbar-btn" @click="locateRow(item)">{{
+              item.name
+            }}</button>
+          </li>
+        </ul>
+      </details>
+      <div v-if="!readonly" class="market-terminal__detail-actions">
         <button
           type="button"
           class="market-terminal__toolbar-btn"
@@ -55,7 +97,9 @@
           <input
             v-model.trim="addForm.symbol"
             type="text"
-            placeholder="例如：BTCUSD / SPY / 000300"
+            :placeholder="
+              marketId === 'aShare' ? '例如：600036 或 000001.SZ' : '例如：BTCUSD / SPY'
+            "
           />
         </label>
 
@@ -80,15 +124,16 @@
     </section>
 
     <div
+      ref="tableShell"
       class="market-terminal__table-shell"
       tabindex="0"
       role="region"
-      aria-label="市场明细，可横向滚动"
+      :aria-label="MARKET_DETAIL_TITLE"
     >
-      <table class="market-terminal__table">
+      <table class="market-terminal__table" :class="{ 'market-terminal__table--heatmap': heatmap }">
         <thead>
           <tr>
-            <th v-for="column in columns" :key="column.key" :class="alignClass(column.align)">
+            <th v-for="column in tableColumns" :key="column.key" :class="alignClass(column.align)">
               <button
                 v-if="isSortableColumn(column.key)"
                 type="button"
@@ -106,7 +151,7 @@
         <tbody>
           <template v-for="group in displayGroups" :key="group.label">
             <tr class="market-terminal__group-row">
-              <td :colspan="columns.length">
+              <td :colspan="tableColumns.length">
                 <div class="market-terminal__group-meta">
                   <button
                     type="button"
@@ -127,6 +172,8 @@
               v-for="row in isGroupExpanded(group.label) ? sortedGroupRows(group) : []"
               :key="row.id"
               class="market-terminal__table-row"
+              :data-terminal-row="marketId === 'global' ? row.id : undefined"
+              :tabindex="marketId === 'global' ? -1 : undefined"
             >
               <td class="market-terminal__name-cell">
                 <button
@@ -150,9 +197,16 @@
                   class="market-terminal__row-meta"
                   :title="[row.source, row.asOf, row.currency].filter(Boolean).join(' · ')"
                 >
-                  {{ row.observationDate || '暂无日期' }} ·
                   {{
-                    row.dataStatus === 'stale'
+                    (row.frequency === 'monthly'
+                      ? row.observationDate?.slice(0, 7)
+                      : row.observationDate) || '暂无日期'
+                  }}
+                  ·
+                  {{
+                    row.qualityFlags?.includes('trading_ended')
+                      ? '已停止交易'
+                      : row.dataStatus === 'stale'
                       ? '待更新'
                       : row.dataStatus === 'partial' || row.dataStatus === 'degraded'
                       ? '数据不完整'
@@ -166,7 +220,7 @@
                   }}
                   <span v-if="row.currency"> · {{ row.currency }}</span>
                 </small>
-                <div v-if="editMode" class="market-terminal__row-tools">
+                <div v-if="editMode && !isPinned(row.symbol)" class="market-terminal__row-tools">
                   <button
                     type="button"
                     class="market-terminal__row-tool"
@@ -191,7 +245,7 @@
                 </div>
               </td>
 
-              <td class="market-terminal__spark-cell is-center">
+              <td v-if="tableColumnKeys.has('spark')" class="market-terminal__spark-cell is-center">
                 <span
                   v-if="row.spark.length < 2"
                   class="market-terminal__spark-unavailable"
@@ -210,6 +264,7 @@
                     preserveAspectRatio="none"
                   >
                     <polyline
+                      data-chart-kind="line"
                       :points="compactSparkline(row.spark, 96, 24)"
                       :class="sparkStrokeClass(row.d1)"
                     />
@@ -222,32 +277,55 @@
                   preserveAspectRatio="none"
                 >
                   <polyline
+                    data-chart-kind="line"
                     :points="compactSparkline(row.spark, 96, 24)"
                     :class="sparkStrokeClass(row.d1)"
                   />
                 </svg>
               </td>
 
-              <td class="is-right">{{ row.price }}</td>
-              <td class="is-center"
-                ><span class="market-chip" :class="chipTone(row.d1)">{{ row.d1 }}</span></td
+              <td v-if="tableColumnKeys.has('price')" class="is-right">{{ row.price }}</td>
+              <td
+                v-if="tableColumnKeys.has('d1')"
+                class="is-center"
+                :class="heatmap ? heatmapClass(row.d1) : undefined"
               >
-              <td class="is-center"
-                ><span class="market-chip" :class="chipTone(row.ytd)">{{ row.ytd }}</span></td
+                <span :class="heatmap ? undefined : ['market-chip', chipTone(row.d1)]">{{
+                  isNonDailyMacro(row) ? '不适用' : row.d1
+                }}</span>
+              </td>
+              <td
+                v-if="tableColumnKeys.has('ytd')"
+                class="is-center"
+                :class="heatmap ? heatmapClass(row.ytd) : undefined"
               >
-              <td class="is-center"
+                <span :class="heatmap ? undefined : ['market-chip', chipTone(row.ytd)]">{{
+                  row.ytd
+                }}</span>
+              </td>
+              <td v-if="tableColumnKeys.has('qtd')" class="is-center"
                 ><span class="market-chip" :class="chipTone(row.qtd)">{{ row.qtd }}</span></td
               >
-              <td class="is-center"
-                ><span class="market-chip" :class="chipTone(row.w1)">{{ row.w1 }}</span></td
+              <td
+                v-if="tableColumnKeys.has('w1')"
+                class="is-center"
+                :class="heatmap ? heatmapClass(row.w1) : undefined"
               >
-              <td class="is-center"
-                ><span class="market-chip" :class="chipTone(row.m1)">{{ row.m1 }}</span></td
-              >
-              <td class="is-center"
-                ><span class="market-chip" :class="chipTone(row.y1)">{{ row.y1 }}</span></td
-              >
-              <td class="market-terminal__high-cell-td">
+                <span :class="heatmap ? undefined : ['market-chip', chipTone(row.w1)]">{{
+                  marketId === 'macro' && row.frequency === 'monthly' ? '不适用' : row.w1
+                }}</span>
+              </td>
+              <td v-if="tableColumnKeys.has('m1')" :class="columnClasses('m1', row.m1)">
+                <span :class="heatmap ? undefined : ['market-chip', chipTone(row.m1)]">{{
+                  row.m1
+                }}</span>
+              </td>
+              <td v-if="tableColumnKeys.has('y1')" :class="columnClasses('y1', row.y1)">
+                <span :class="heatmap ? undefined : ['market-chip', chipTone(row.y1)]">{{
+                  row.y1
+                }}</span>
+              </td>
+              <td v-if="tableColumnKeys.has('high')" class="market-terminal__high-cell-td">
                 <div class="market-terminal__high-cell">
                   <div class="market-terminal__high-track">
                     <i
@@ -255,17 +333,29 @@
                       :class="sparkStrokeClass(row.high)"
                     ></i>
                   </div>
-                  <span :class="toneClass(parseTone(row.high))">{{ row.high }}</span>
+                  <span :class="toneClass(marketMoveTone(row.high) || undefined)">{{
+                    row.high
+                  }}</span>
                 </div>
               </td>
               <td
-                v-for="signalKey in signalColumnKeys"
-                :key="`${row.id}-${signalKey}`"
+                v-if="visibleSignalKeys.length && isNonDailyMacro(row)"
+                :colspan="visibleSignalKeys.length"
                 class="is-center"
-                :class="arrowClass(String(row[signalKey]))"
               >
-                {{ normalizeArrow(String(row[signalKey])) }}
+                <span class="market-terminal__row-meta">日频均线不适用</span>
               </td>
+              <template v-else>
+                <td
+                  v-for="signalKey in visibleSignalKeys"
+                  :key="signalKey"
+                  class="is-center"
+                  :class="arrowClass(row[signalKey])"
+                  :title="row[signalKey] === '＝' ? '持平' : undefined"
+                >
+                  {{ normalizeArrow(row[signalKey]) }}
+                </td>
+              </template>
             </tr>
           </template>
         </tbody>
@@ -351,14 +441,13 @@
             <div v-if="chartModal.error" class="market-terminal-chart-modal__state is-error">
               {{ chartModal.error }}
             </div>
-            <div v-else-if="chartModal.loading" class="market-terminal-chart-modal__state">
+            <div
+              v-else-if="chartModal.loading"
+              class="market-terminal-chart-modal__state is-loading"
+            >
               正在加载 {{ chartModal.symbol }} 的走势图...
             </div>
-            <div
-              ref="chartContainerRef"
-              class="market-terminal-chart-modal__widget"
-              :class="{ 'is-hidden': chartModal.loading }"
-            ></div>
+            <div ref="chartContainerRef" class="market-terminal-chart-modal__widget"></div>
           </div>
         </div>
       </div>
@@ -367,11 +456,25 @@
 </template>
 
 <script setup lang="ts">
+  import { marketMoveTone } from '../charts/marketMoveTone';
+  import { useChartReveal } from '@/hooks/web/chartMotion';
+  import {
+    watch as watchMotion,
+    computed,
+    nextTick,
+    onBeforeUnmount,
+    onDeactivated,
+    onMounted,
+    ref,
+    watch,
+  } from 'vue';
+  import { mountTickerChart } from './tickerChart';
+  import { prepareTradingView } from './tradingViewResources';
   import { useResearchViewState } from '../composables/researchWorkspace';
   import { getMarketLayout, saveMarketLayout, type MarketLayoutGroup } from '@/api/hedgeResearch';
   import { useUserStore } from '@/store/modules/user';
+  import { MARKET_DETAIL_TITLE } from '../nativeData/marketDetailCatalog';
 
-  import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
   import type {
     RotationHeatmapRow,
     TerminalMarketId,
@@ -404,23 +507,21 @@
 
   const props = withDefaults(
     defineProps<{
-      title?: string;
       readonly?: boolean;
       columns: TerminalTableColumn[];
       groups: TerminalTableGroup[];
+      pinnedGroup?: TerminalTableGroup;
+      quotesBySymbol?: Record<string, Partial<TerminalTableRow>>;
       marketId?: TerminalMarketId;
       rotationButtonLabel?: string;
       rotationHeatmap?: RotationHeatmapRow[];
     }>(),
     {
-      title: '市场明细',
       marketId: 'us',
       rotationButtonLabel: '',
       rotationHeatmap: () => [],
     },
   );
-
-  const emit = defineEmits<{ (event: 'index-chart', code: string, name: string): void }>();
 
   const userStore = useUserStore();
   const savedLayout = ref<MarketLayoutGroup[] | null>(null);
@@ -454,6 +555,7 @@
   );
   const editMode = ref(false);
   const addFormVisible = ref(false);
+  onMounted(() => prepareTradingView());
   const chartContainerRef = ref<HTMLDivElement | null>(null);
   const chartModal = ref<ChartModalState>({
     visible: false,
@@ -470,7 +572,7 @@
     tvSymbol: '',
   });
 
-  let tradingViewScriptPromise: Promise<void> | null = null;
+  let disposeTickerChart: (() => void) | undefined;
 
   const hasSavedOverrides = computed(() => savedLayout.value !== null);
   const editingBlocked = computed(() => layoutLoading.value || layoutSaving.value);
@@ -498,7 +600,63 @@
     }
   }
 
-  const displayGroups = computed<TerminalTableGroup[]>(() => editableGroups.value);
+  const pinnedSymbols = computed(
+    () => new Set(props.pinnedGroup?.rows.map(({ symbol }) => symbol.toUpperCase())),
+  );
+  const isPinned = (symbol: string) => pinnedSymbols.value.has(symbol.toUpperCase());
+  const displayGroups = computed<TerminalTableGroup[]>(() => {
+    const pinned = props.pinnedGroup;
+    if (!pinned?.rows.length) return editableGroups.value;
+    const sameGroup = editableGroups.value.find((group) => group.label === pinned.label);
+    return [
+      { ...pinned, rows: [...pinned.rows, ...(sameGroup?.rows ?? [])] },
+      ...editableGroups.value.filter((group) => group.label !== pinned.label),
+    ];
+  });
+  const tableShell = ref<HTMLElement>();
+  const globalHeatmap = useResearchViewState('global-return-heatmap', false);
+  const heatmap = computed({
+    get: () => props.marketId === 'global' && globalHeatmap.value,
+    set: (value: boolean) => {
+      globalHeatmap.value = value;
+    },
+  });
+  const tableColumns = computed(() =>
+    heatmap.value
+      ? props.columns.filter(({ key }) => ['name', 'd1', 'ytd', 'w1', 'm1', 'y1'].includes(key))
+      : props.columns,
+  );
+  const tableColumnKeys = computed(() => new Set(tableColumns.value.map(({ key }) => key)));
+  const visibleSignalKeys = computed(() =>
+    signalColumnKeys.filter((key) => tableColumnKeys.value.has(key)),
+  );
+  const isNonDailyMacro = (row: TerminalTableRow) =>
+    props.marketId === 'macro' && ['monthly', 'weekly'].includes(row.frequency ?? '');
+
+  function columnClasses(key: 'm1' | 'y1', value: string) {
+    return [
+      alignClass(tableColumns.value.find((column) => column.key === key)?.align),
+      heatmap.value ? heatmapClass(value) : undefined,
+    ];
+  }
+  const missingRows = computed(() =>
+    props.marketId !== 'global'
+      ? []
+      : displayGroups.value.flatMap(({ label, rows }) =>
+          rows
+            .filter((row) => row.dataStatus && row.dataStatus !== 'ready')
+            .map(({ id, name }) => ({ id, name, group: label })),
+        ),
+  );
+  async function locateRow(item: { id: string; group: string }) {
+    expandedGroups.value[item.group] = true;
+    await nextTick();
+    const row = tableShell.value?.querySelector<HTMLElement>(
+      '[data-terminal-row="' + CSS.escape(item.id) + '"]',
+    );
+    row?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    row?.focus({ preventScroll: true });
+  }
 
   const sortedRotationRows = computed(() => {
     const rows = [...props.rotationHeatmap];
@@ -514,7 +672,7 @@
   });
 
   watch(
-    () => [props.groups, props.marketId] as const,
+    () => [props.groups, props.quotesBySymbol, props.marketId, props.pinnedGroup] as const,
     () => {
       hydrateGroups();
     },
@@ -526,11 +684,15 @@
     const savedGroups = props.readonly
       ? null
       : (savedLayout.value?.map(normalizeGroup).filter(Boolean) as TerminalTableGroup[] | null);
-    editableGroups.value = savedGroups
-      ? reconcileSavedGroups(fallbackGroups, savedGroups)
-      : fallbackGroups;
+    const groups = savedGroups ? reconcileSavedGroups(fallbackGroups, savedGroups) : fallbackGroups;
+    editableGroups.value = pinnedSymbols.value.size
+      ? groups.flatMap((group) => {
+          const rows = group.rows.filter((row) => !isPinned(row.symbol));
+          return rows.length || !group.rows.length ? [{ ...group, rows }] : [];
+        })
+      : groups;
     expandedGroups.value = Object.fromEntries(
-      editableGroups.value.map((group) => [group.label, expandedGroups.value[group.label] ?? true]),
+      displayGroups.value.map((group) => [group.label, expandedGroups.value[group.label] ?? true]),
     );
     if (!addForm.value.groupLabel) {
       addForm.value.groupLabel = editableGroups.value[0]?.label || '';
@@ -561,8 +723,21 @@
     return savedGroups.map((group) => ({
       ...group,
       rows: group.rows.map((savedRow) => {
+        if (props.marketId === 'aShare' && !liveById.has(savedRow.id)) {
+          const symbol = savedRow.symbol.trim().toUpperCase();
+          const hint = savedRow.tvSymbol?.trim().toUpperCase();
+          const key =
+            /^\d{6}$/.test(symbol) &&
+            /^(SH|SSE|SZ|SZSE|BJ|BSE|CSI):?\d{6}$/.test(hint ?? '') &&
+            hint?.endsWith(symbol)
+              ? hint
+              : symbol;
+          return { ...savedRow, ...props.quotesBySymbol?.[key] };
+        }
         const liveRow = liveById.get(savedRow.id) || liveBySymbol.get(savedRow.symbol);
-        return liveRow ? { ...savedRow, ...liveRow, id: savedRow.id } : savedRow;
+        return liveRow
+          ? { ...savedRow, ...liveRow, id: savedRow.id }
+          : { ...savedRow, ...props.quotesBySymbol?.[savedRow.symbol] };
       }),
     }));
   }
@@ -681,6 +856,10 @@
     const name = addForm.value.name.trim();
     const symbol = addForm.value.symbol.trim();
     if (!groupLabel || !name || !symbol) return;
+    if (isPinned(symbol)) {
+      layoutMessage.value = `${symbol.toUpperCase()} 已在经济指标中显示`;
+      return;
+    }
 
     const targetGroup = editableGroups.value.find((group) => group.label === groupLabel);
     if (!targetGroup) return;
@@ -845,17 +1024,18 @@
   }
 
   function chipTone(value: string) {
-    if (isUnavailable(value)) return '';
-    return parseTone(value) === 'negative' ? 'is-down' : 'is-up';
+    const tone = marketMoveTone(value);
+    return tone ? (tone === 'negative' ? 'is-down' : 'is-up') : '';
   }
 
   function normalizeArrow(value: string) {
+    if (value === '＝') return value;
     if (isUnavailable(value)) return '—';
     return parseTone(value) === 'negative' ? '▼' : '▲';
   }
 
   function arrowClass(value: string) {
-    if (isUnavailable(value)) return '';
+    if (value === '＝' || isUnavailable(value)) return '';
     return parseTone(value) === 'negative' ? 'is-arrow-down' : 'is-arrow-up';
   }
 
@@ -864,10 +1044,8 @@
   }
 
   function heatmapClass(value: string) {
-    return [
-      'market-terminal__rotation-cell',
-      parseTone(value) === 'negative' ? 'is-negative-cell' : 'is-positive-cell',
-    ];
+    const tone = marketMoveTone(value);
+    return ['market-terminal__rotation-cell', tone && 'is-' + tone + '-cell'];
   }
 
   function alignClass(align?: 'left' | 'right' | 'center') {
@@ -891,7 +1069,8 @@
   }
 
   function sparkStrokeClass(value: string) {
-    return parseTone(value) === 'negative' ? 'is-stroke-down' : 'is-stroke-up';
+    const tone = marketMoveTone(value);
+    return tone ? (tone === 'negative' ? 'is-stroke-down' : 'is-stroke-up') : 'is-stroke-neutral';
   }
 
   function highWidth(value: string) {
@@ -951,74 +1130,7 @@
     return Boolean(resolveTradingViewSymbol(props.marketId, symbol, tvSymbol));
   }
 
-  async function ensureTradingViewScript() {
-    if (typeof window === 'undefined') return;
-    if (window.document.querySelector('script[data-tv-advanced-chart-script="true"]')) return;
-
-    if (!tradingViewScriptPromise) {
-      tradingViewScriptPromise = new Promise<void>((resolve, reject) => {
-        const script = window.document.createElement('script');
-        script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
-        script.async = true;
-        script.dataset.tvAdvancedChartScript = 'true';
-        script.onload = () => resolve();
-        script.onerror = () => reject(new Error('TradingView 脚本加载失败'));
-        window.document.head.appendChild(script);
-      });
-    }
-
-    return tradingViewScriptPromise;
-  }
-
-  async function renderTradingViewChart(tvSymbol: string) {
-    await nextTick();
-    const host = chartContainerRef.value;
-    if (!host) return;
-
-    host.innerHTML = '';
-
-    const container = document.createElement('div');
-    container.className = 'tradingview-widget-container';
-
-    const widget = document.createElement('div');
-    widget.className = 'tradingview-widget-container__widget';
-
-    const script = document.createElement('script');
-    script.type = 'text/javascript';
-    script.async = true;
-    script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
-    script.text = JSON.stringify({
-      autosize: true,
-      symbol: tvSymbol,
-      interval: 'D',
-      timezone: 'Asia/Shanghai',
-      theme: 'light',
-      style: '1',
-      locale: 'zh_CN',
-      allow_symbol_change: true,
-      calendar: false,
-      support_host: 'https://www.tradingview.com',
-      hide_top_toolbar: false,
-      hide_legend: false,
-      save_image: false,
-      details: false,
-      studies: ['Volume@tv-basicstudies'],
-      withdateranges: true,
-      range: '30D',
-      backgroundColor: '#f7fafc',
-      gridColor: 'rgba(101, 119, 139, 0.12)',
-    });
-
-    container.appendChild(widget);
-    container.appendChild(script);
-    host.appendChild(container);
-  }
-
   async function openTickerChart(symbol: string, name: string, tvSymbolOverride?: string) {
-    if (props.readonly && props.marketId === 'aShare') {
-      emit('index-chart', symbol, name);
-      return;
-    }
     const tvSymbol = resolveTradingViewSymbol(props.marketId, symbol, tvSymbolOverride);
     if (!tvSymbol) return;
 
@@ -1032,9 +1144,14 @@
     };
 
     try {
-      await ensureTradingViewScript();
-      await renderTradingViewChart(tvSymbol);
-      chartModal.value.loading = false;
+      await nextTick();
+      if (!chartModal.value.visible || chartModal.value.tvSymbol !== tvSymbol) return;
+      disposeTickerChart?.();
+      if (!chartContainerRef.value) return;
+      disposeTickerChart = mountTickerChart(chartContainerRef.value, tvSymbol, (error) => {
+        chartModal.value.loading = false;
+        chartModal.value.error = error || '';
+      });
     } catch (error) {
       chartModal.value.loading = false;
       chartModal.value.error = error instanceof Error ? error.message : '图表加载失败';
@@ -1042,6 +1159,8 @@
   }
 
   function closeTickerChart() {
+    disposeTickerChart?.();
+    disposeTickerChart = undefined;
     chartModal.value.visible = false;
     chartModal.value.loading = false;
     chartModal.value.error = '';
@@ -1050,13 +1169,15 @@
       chartContainerRef.value.innerHTML = '';
     }
   }
+  onDeactivated(closeTickerChart);
 
   onBeforeUnmount(() => {
     ++layoutRequestId;
-    if (chartContainerRef.value) {
-      chartContainerRef.value.innerHTML = '';
-    }
+    disposeTickerChart?.();
   });
+  const motionPlot = ref<HTMLElement | SVGElement>();
+  const reveal = useChartReveal(motionPlot);
+  watchMotion(displayGroups, () => void reveal(), { flush: 'post', deep: true });
 </script>
 
 <style lang="less" scoped>
@@ -1109,7 +1230,7 @@
 
   .market-terminal__toolbar-btn.is-danger,
   .market-terminal__row-tool.is-danger {
-    color: #c95b48;
+    color: #14725e;
   }
 
   .market-terminal__editor-tip {
@@ -1189,21 +1310,29 @@
     overflow-x: auto;
   }
 
+  .market-terminal__table-shell {
+    border: 1px solid var(--strategy-border, #d9e3ee);
+    border-radius: var(--strategy-radius-control, 8px);
+    background: var(--strategy-surface, #fff);
+  }
+
   .market-terminal__table {
     width: 100%;
     min-width: 1400px;
     border-collapse: collapse;
+    background: var(--strategy-surface, #fff);
     font-size: 12px;
   }
 
   .market-terminal__table th,
   .market-terminal__table td {
     padding: 10px;
-    border-bottom: 1px solid rgb(201 213 226 / 52%);
+    border-bottom: 1px solid var(--strategy-border, #d9e3ee);
   }
 
   .market-terminal__table th {
-    color: #7b8ea0;
+    background: var(--strategy-surface-2, #f7f9fc);
+    color: var(--strategy-text-3, #60758f);
     font-size: 11px;
     font-weight: 700;
     white-space: nowrap;
@@ -1211,7 +1340,11 @@
 
   .market-terminal__group-row td {
     padding: 10px;
-    background: rgb(241 246 251 / 92%);
+    background: var(--strategy-surface-2, #f7f9fc);
+  }
+
+  .market-terminal__table-row:hover > :not(.is-positive-cell, .is-negative-cell) {
+    background: var(--strategy-surface-2, #f7f9fc);
   }
 
   .market-terminal__group-meta {
@@ -1383,16 +1516,54 @@
     font-weight: 700;
   }
 
+  .global-view-toggle {
+    display: flex;
+    gap: 4px;
+  }
+
+  .global-view-toggle button[aria-pressed='true'] {
+    border-color: #8db2e3;
+    background: #eaf2ff;
+    color: #245da3;
+  }
+
+  .market-terminal__table--heatmap {
+    min-width: 560px;
+  }
+
+  .coverage-button,
+  .coverage-list {
+    color: #805514;
+  }
+
+  .coverage-list summary {
+    cursor: pointer;
+  }
+
+  .coverage-list ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin: 4px 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .market-terminal__table-row:focus {
+    outline: 2px solid #326db3;
+    outline-offset: -2px;
+  }
+
   .market-chip.is-up {
-    border-color: rgb(91 147 211 / 20%);
-    background: rgb(91 147 211 / 12%);
-    color: #5b93d3;
+    border-color: rgb(223 75 71 / 20%);
+    background: rgb(223 75 71 / 12%);
+    color: var(--strategy-up, #df4b47);
   }
 
   .market-chip.is-down {
-    border-color: rgb(210 107 90 / 20%);
-    background: rgb(210 107 90 / 12%);
-    color: #d26b5a;
+    border-color: rgb(14 159 120 / 20%);
+    background: rgb(14 159 120 / 12%);
+    color: var(--strategy-down, #0e9f78);
   }
 
   .market-terminal__rotation-table {
@@ -1430,13 +1601,13 @@
   }
 
   .market-terminal__rotation-cell.is-positive-cell {
-    background: rgb(91 147 211 / 18%);
-    color: #3777bf;
+    background: rgb(223 75 71 / 18%);
+    color: #a83237;
   }
 
   .market-terminal__rotation-cell.is-negative-cell {
-    background: rgb(210 107 90 / 16%);
-    color: #c95b48;
+    background: rgb(14 159 120 / 16%);
+    color: #14725e;
   }
 
   .is-right {
@@ -1447,18 +1618,22 @@
     text-align: center;
   }
 
+  .is-stroke-neutral {
+    stroke: #778da3;
+  }
+
   .is-positive,
   .is-stroke-up,
   .is-arrow-up {
-    stroke: #5b93d3;
-    color: #5b93d3;
+    stroke: var(--strategy-up, #df4b47);
+    color: var(--strategy-up, #df4b47);
   }
 
   .is-negative,
   .is-stroke-down,
   .is-arrow-down {
-    stroke: #d26b5a;
-    color: #d26b5a;
+    stroke: var(--strategy-down, #0e9f78);
+    color: var(--strategy-down, #0e9f78);
   }
 
   .market-terminal-chart-modal {
@@ -1519,6 +1694,7 @@
   }
 
   .market-terminal-chart-modal__body {
+    position: relative;
     min-height: min(calc(78vh - 140px), 720px);
     overflow: hidden;
     border: 1px solid rgb(201 213 226 / 82%);
@@ -1528,6 +1704,8 @@
 
   .market-terminal-chart-modal__state {
     display: flex;
+    position: absolute;
+    z-index: 1;
     align-items: center;
     justify-content: center;
     min-height: min(calc(78vh - 140px), 720px);
@@ -1536,6 +1714,7 @@
     color: #73879a;
     font-size: 14px;
     font-weight: 600;
+    inset: 0;
   }
 
   .market-terminal-chart-modal__state.is-error {
@@ -1546,8 +1725,13 @@
     height: min(calc(78vh - 140px), 720px);
   }
 
-  .market-terminal-chart-modal__widget.is-hidden {
-    display: none;
+  .market-terminal-chart-modal__state.is-loading {
+    min-height: 0;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    pointer-events: none;
+    inset: 8px 8px auto auto;
   }
 
   :deep(.tradingview-widget-container),

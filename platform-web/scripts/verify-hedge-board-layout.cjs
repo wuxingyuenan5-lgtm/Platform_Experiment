@@ -37,21 +37,14 @@ const accountWatchlistApiPath = path.join(
   'platform',
   'researchWatchlist.ts',
 );
-const aShareWatchlistPath = path.join(
-  viewRoot,
-  'aShare',
-  'components',
-  'AShareWatchlistSection.vue',
-);
-const shenwanSectionPath = path.join(
-  viewRoot,
-  'aShare',
-  'components',
-  'ShenwanIndustrySection.vue',
-);
-const stockSnapshotPath = path.join(viewRoot, 'aShare', 'components', 'StockSnapshotSection.vue');
 const vibeStockPoolPath = path.join(viewRoot, 'aShare', 'components', 'VibeStockPoolSection.vue');
-const aShareMarketOverviewParityPath = path.join(viewRoot, 'aShare', 'components', 'AShareMarketOverviewParitySection.vue');
+const aShareMarketOverviewParityPath = path.join(
+  viewRoot,
+  'aShare',
+  'components',
+  'AShareMarketOverviewParitySection.vue',
+);
+const aSharePageContentPath = path.join(viewRoot, 'aShare', 'ASharePageContent.vue');
 const macroExpectationPath = path.join(viewRoot, 'macro', 'MacroExpectationPanel.vue');
 const hedgeBoardPageComposablePath = path.join(viewRoot, 'composables', 'useHedgeBoardPage.ts');
 const routePath = path.join(__dirname, '..', 'src', 'router', 'routes', 'modules', 'hedge.ts');
@@ -77,17 +70,17 @@ const aSharePageSource = fs.readFileSync(aSharePagePath, 'utf8');
 const aShareResearchComposableSource = fs.readFileSync(aShareResearchComposablePath, 'utf8');
 const aShareWatchlistLocalStateSource = fs.readFileSync(aShareWatchlistLocalStatePath, 'utf8');
 const accountWatchlistApiSource = fs.readFileSync(accountWatchlistApiPath, 'utf8');
-const aShareWatchlistSource = fs.readFileSync(aShareWatchlistPath, 'utf8');
-const shenwanSectionSource = fs.readFileSync(shenwanSectionPath, 'utf8');
-const stockSnapshotSource = fs.readFileSync(stockSnapshotPath, 'utf8');
 const vibeStockPoolSource = fs.readFileSync(vibeStockPoolPath, 'utf8');
 const aShareMarketOverviewParitySource = fs.readFileSync(aShareMarketOverviewParityPath, 'utf8');
+const aSharePageContentSource = fs.readFileSync(aSharePageContentPath, 'utf8');
 const macroExpectationSource = fs.readFileSync(macroExpectationPath, 'utf8');
 const hedgeBoardPageComposableSource = fs.readFileSync(hedgeBoardPageComposablePath, 'utf8');
 const routeSource = fs.readFileSync(routePath, 'utf8');
-const poolApiSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'api', 'platform', 'aShareStockPool.ts'), 'utf8');
+const poolApiSource = fs.readFileSync(
+  path.join(__dirname, '..', 'src', 'api', 'platform', 'aShareStockPool.ts'),
+  'utf8',
+);
 const poolStateSource = fs.readFileSync(path.join(viewRoot, 'aShare', 'useStockPool.ts'), 'utf8');
-
 
 assert(fs.existsSync(marketTerminalPagePath), 'Expected MarketTerminalPage component to exist.');
 assert(fs.existsSync(hedgeBoardSubnavPath), 'Expected HedgeBoardSubnav component to exist.');
@@ -113,7 +106,7 @@ assert(fs.existsSync(macroExpectationPath), 'Expected macro expectation panel to
 
 assert(
   hedgeBoardSource.includes('<MarketTerminalPage') &&
-    hedgeBoardSource.includes('MarketTerminalPage from'),
+    hedgeBoardSource.includes("import('./components/MarketTerminalPage.vue')"),
   'Hedge board terminal categories must use MarketTerminalPage.',
 );
 assert(
@@ -156,10 +149,8 @@ assert(
     widgetErrorBoundarySource.includes('onErrorCaptured') &&
     widgetErrorBoundarySource.includes('return false') &&
     widgetErrorBoundarySource.includes("class: 'local-empty'") &&
-    widgetErrorBoundarySource.includes("minHeight: '360px'") &&
-    widgetErrorBoundarySource.includes(
-      '模块 "${props.widgetTitle}" 渲染失败，已自动跳过，不影响其他内容浏览。',
-    ),
+    widgetErrorBoundarySource.includes("minHeight: '160px'") &&
+    widgetErrorBoundarySource.includes('“${props.widgetTitle}”暂不可用。'),
   'WidgetErrorBoundary must preserve the original error isolation, root class and fallback copy.',
 );
 assert(
@@ -226,13 +217,13 @@ assert(
   'HedgeBoardSubnav must own research subnav rendering and jump event.',
 );
 assert(
-  /\.module-subnav__title-row strong\s*\{[\s\S]*?color:\s*#111827;[\s\S]*?font-size:\s*14px;[\s\S]*?\}/m.test(
+  /\.module-subnav__title-row strong\s*\{[\s\S]*?color:\s*#111827;[\s\S]*?font-size:\s*13px;[\s\S]*?\}/m.test(
     hedgeBoardSubnavSource,
   ) &&
-    /\.module-subnav__index\s*\{[\s\S]*?color:\s*#111827;[\s\S]*?font-size:\s*14px;[\s\S]*?\}/m.test(
+    /\.module-subnav__index\s*\{[\s\S]*?color:\s*#8091a2;[\s\S]*?font-size:\s*13px;[\s\S]*?\}/m.test(
       hedgeBoardSubnavSource,
     ),
-  'HedgeBoardSubnav must keep index and title the same black 14px treatment.',
+  'HedgeBoardSubnav must keep 13px hierarchy with a muted index.',
 );
 assert(
   hedgeResearchModuleSource.includes('HedgeBoardSubnav') &&
@@ -241,17 +232,21 @@ assert(
   'HedgeResearchModule must own research module section and widget rendering.',
 );
 assert(
-  hedgeResearchModuleSource.includes('widget-card--local-chart') &&
-    /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+minmax\(0,\s*1fr\);/m.test(
+  /\.widget-card--local-chart \.widget-card__header-main\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-wrap:\s*wrap;/.test(
+    hedgeResearchModuleSource,
+  ) &&
+    /\.widget-card--local-chart \.widget-card__title-row\s*\{[\s\S]*?flex:\s*1 1 190px;[\s\S]*?text-align:\s*left;/.test(
       hedgeResearchModuleSource,
     ) &&
-    /grid-column:\s*2;[\s\S]*?justify-self:\s*center;/m.test(hedgeResearchModuleSource) &&
-    /grid-column:\s*3;[\s\S]*?justify-self:\s*end;/m.test(hedgeResearchModuleSource) &&
-    /\.widget-card--local-chart\s+\.widget-card__title-row h5\s*\{[\s\S]*?font-size:\s*17px;/m.test(
+    /\.widget-card--local-chart \.widget-card__title-row h5\s*\{[\s\S]*?font-size:\s*16px;/.test(
+      hedgeResearchModuleSource,
+    ) &&
+    /\.widget-card__actions\s*\{[\s\S]*?justify-content:\s*flex-end;/.test(
       hedgeResearchModuleSource,
     ),
-  'Local chart widget headers must center 17px titles and keep source links in the top-right header action area.',
+  'Local chart headers must wrap with left-aligned titles and right-aligned source actions.',
 );
+
 assert(
   !terminalDetailPanelSource.includes('<h3>{{ title }}</h3>') &&
     !terminalDetailPanelSource.includes('.market-terminal__panel-head h3'),
@@ -287,11 +282,12 @@ assert(
   'A-share and macro routes must use the upgraded research pages.',
 );
 assert(
-  aSharePageSource.includes('<AShareMarketOverviewSection') &&
-    aSharePageSource.includes('<AShareLegacyTerminalSection') &&
-    !aSharePageSource.includes('<StockSnapshotSection') &&
-    aSharePageSource.includes('<VibeStockPoolSection') &&
-    poolApiSource.includes("const root = '/research/a-share'") && poolApiSource.includes('researchRequest') &&
+  aSharePageContentSource.includes('<AShareMarketOverviewSection') &&
+    aSharePageContentSource.includes('<AShareLegacyTerminalSection') &&
+    !aSharePageContentSource.includes('<StockSnapshotSection') &&
+    aSharePageContentSource.includes('<VibeStockPoolSection') &&
+    poolApiSource.includes("const root = '/research/a-share'") &&
+    poolApiSource.includes('researchRequest') &&
     !vibeStockPoolSource.includes('/vibe-research/api/') &&
     vibeStockPoolSource.includes('matrixPoints') &&
     vibeStockPoolSource.includes('heatColor') &&
@@ -300,7 +296,7 @@ assert(
 );
 assert(
   marketTerminalPageSource.includes('detailSectionId') &&
-    aSharePageSource.includes('AShareLegacyTerminalSection'),
+    aSharePageContentSource.includes('AShareLegacyTerminalSection'),
   'A-share market detail must reuse the shared market terminal with a navigable section anchor.',
 );
 assert(
@@ -311,17 +307,16 @@ assert(
   'A-share pages must read Platform snapshots and must not force scroll or call the reference service.',
 );
 assert(
-  shenwanSectionSource.includes('申万二级成交额 Top 10') &&
-    shenwanSectionSource.includes('全部申万二级行业') &&
-    shenwanSectionSource.includes('百亿成交个股统计') &&
-    !shenwanSectionSource.includes('成分股数') &&
-    !shenwanSectionSource.includes('百亿股数') &&
-    !shenwanSectionSource.includes('百亿股占比'),
-  'Shenwan section must keep the clean Top-10 table and separate threshold statistics.',
+  aShareMarketOverviewParitySource.includes('百亿成交股') &&
+    aShareMarketOverviewParitySource.includes('百亿成交 · 历史统计') &&
+    !aShareMarketOverviewParitySource.includes('百亿股占比'),
+  'Current A-share overview must keep threshold stock detail and history statistics without obsolete ratio fields.',
 );
 assert(
   aShareResearchComposableSource.includes('getAShareDashboard') &&
-    aShareResearchComposableSource.includes('if (active) return active;') &&
+    aShareResearchComposableSource.includes('if (active) {') &&
+    aShareResearchComposableSource.includes('return active;') &&
+    aShareResearchComposableSource.includes('controller?.signal.aborted') &&
     !aShareResearchComposableSource.includes('localStorage') &&
     !aShareResearchComposableSource.includes('getAccountResearchWatchlist'),
   'A-share page state must share in-flight dashboard reads and keep personal focus in its account-owned composable.',
@@ -357,22 +352,6 @@ assert(
   'Account focus must use versioned writes, account change guards and conflict feedback; shared edits require research.write and stock clicks open details.',
 );
 assert(
-  aShareWatchlistSource.includes('空列表会被正常保留') &&
-    aShareWatchlistSource.includes('已在自选股中') &&
-    aShareWatchlistSource.includes('账号已同步') &&
-    aShareWatchlistSource.includes('本地缓存·待同步') &&
-    aShareWatchlistSource.includes(':disabled="itemIndex === 0"') &&
-    aShareWatchlistSource.includes(':disabled="itemIndex === group.items.length - 1"'),
-  'A-share watchlist UI must expose account sync, offline fallback, empty persistence and bounded move controls.',
-);
-assert(
-  shenwanSectionSource.includes("sortDirection = ref<'asc' | 'desc'>('desc')") &&
-    shenwanSectionSource.includes('没有匹配的申万二级行业') &&
-    shenwanSectionSource.includes('当前序号') &&
-    shenwanSectionSource.includes('重置筛选'),
-  'Shenwan complete-industry view must expose sort direction, current result order and empty-filter recovery.',
-);
-assert(
   aSharePageSource.includes('refreshAShareResearch()') &&
     aSharePageSource.includes('if (producing.value || !canProduce.value) return;') &&
     aSharePageSource.includes('await refreshAll()') &&
@@ -381,15 +360,13 @@ assert(
   'A-share refresh must call the real producer once, reload every section and use the shared API boundary for pool operations.',
 );
 assert(
-  stockSnapshotSource.includes('expanded[item.key] = false') &&
-    stockSnapshotSource.includes("{ key: 'quoteValuation'") &&
-    stockSnapshotSource.includes("{ key: 'investorQa'") &&
-    !/\bAI\b|人工智能|智能分析|AI建议|买卖建议/i.test(stockSnapshotSource),
-  'Stock snapshot modules must reset collapsed and remain fixed objective-data flows without AI.',
+  aSharePageSource.includes('<StockResearchDrawer') &&
+    !/\bAI\b|人工智能|智能分析|AI建议|买卖建议/i.test(aSharePageSource),
+  'Current A-share stock detail remains an objective, non-recommendation drawer flow.',
 );
 assert(
-  macroExpectationSource.includes('市场预期与事件概率') &&
-    macroExpectationSource.includes('historyPoints') &&
+  macroExpectationSource.includes('市场隐含概率') &&
+    macroExpectationSource.includes('probabilityHistory(event.history)') &&
     !macroExpectationSource.includes('买卖建议'),
   'Macro page must present probability curves without trading recommendations.',
 );

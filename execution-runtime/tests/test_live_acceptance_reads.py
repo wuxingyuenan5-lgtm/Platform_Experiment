@@ -87,7 +87,7 @@ class AcceptanceBybitClient:
                             "maxMktOrderQty": "10",
                         },
                     }
-                ]
+                ],
             },
         }
 
@@ -405,6 +405,36 @@ def test_mt5_deal_ticket_resolves_to_filled_order_without_route(
     fills = adapter.list_fills(external_order_id="123")
     assert fills[0].external_fill_id == "456"
     assert fills[0].external_order_id == "123"
+
+
+def test_mt5_specs_follow_gold_symbol_in_the_connected_terminal(monkeypatch) -> None:
+    from app.mt5_symbol_resolver import clear_mt5_symbol_cache
+
+    class PlusOnlyMt5(AcceptanceMt5):
+        def symbols_get(self):
+            return (SimpleNamespace(name="XAUUSD+"),)
+
+        def symbol_info_tick(self, symbol):
+            return super().symbol_info_tick(symbol) if symbol == "XAUUSD+" else None
+
+        def symbol_info(self, symbol):
+            return super().symbol_info(symbol) if symbol == "XAUUSD+" else None
+
+    configure_mt5_secret(monkeypatch)
+    clear_mt5_symbol_cache()
+    adapter = Mt5AcceptanceAdapter(
+        mt5_settings(mt5_instrument_map="XAUUSD.s=instrument-xauusd"), PlusOnlyMt5()
+    )
+    try:
+        for requested in ("XAUUSD.s", "XAUUSD+"):
+            actual = adapter.get_instrument_specification(
+                account_id="account-mt5", symbol=requested
+            )
+            assert actual.symbol == "XAUUSD+"
+            assert actual.instrument_id == "instrument-xauusd"
+            assert actual.quantity_step == Decimal("0.01")
+    finally:
+        clear_mt5_symbol_cache()
 
 
 def test_mt5_legacy_cap_cannot_block_broker_valid_quantity(tmp_path, monkeypatch) -> None:

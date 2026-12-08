@@ -142,7 +142,7 @@ def _submit_original_trigger(plan: dict[str, Any]) -> None:
     _verify_symbols(context, trigger)
     spread = closing_spread(context, plan["account_id"], now=datetime.now(UTC))
     if _trigger_reason(plan, spread) is None:
-        raise ValueError("最新可成交价差未达到阈值，等待原触发恢复")
+        raise ValueError("最新可成交基差未达到阈值，等待原触发恢复")
     result = submit_funding_instruction(
         action="close",
         idempotency_key=plan["close_key"],

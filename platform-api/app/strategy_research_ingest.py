@@ -15,6 +15,7 @@ from pathlib import Path
 from app import runtime_transport
 from app.config import get_settings
 from app.research_write_lock import RESEARCH_DB_WRITE_LOCK
+from app.strategy_research_database import upgrade_funding_basis
 from app.strategy_research_lease import ResearchLease
 from app.strategy_research_repository import (
     checkpoint,
@@ -286,6 +287,7 @@ async def serving():
 @asynccontextmanager
 async def lifespan(_):
     settings = get_settings()
+    await asyncio.to_thread(upgrade_funding_basis)
     tasks = []
     lease = None
     if settings.strategy_research_enabled and settings.strategy_research_worker_enabled:

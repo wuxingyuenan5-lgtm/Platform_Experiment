@@ -1,4 +1,4 @@
-﻿export type WidgetKind =
+export type WidgetKind =
   | 'advanced-chart'
   | 'symbol-overview'
   | 'market-overview'
@@ -7,10 +7,45 @@
   | 'external-link';
 
 export type LocalWidgetKey =
+  | 'crypto-correlations'
+  | 'macro-economic-pulse'
+  | 'macro-bdi'
+  | 'macro-us-epu'
+  | 'macro-us-claims'
+  | 'macro-us-job-openings'
+  | 'macro-us-orders'
+  | 'macro-us-orders-momentum'
+  | 'macro-us-housing-sales'
+  | 'macro-us-housing-construction'
+  | 'macro-us-housing-financing'
+  | 'macro-us-confidence'
+  | 'macro-nfci-details'
+  | 'macro-europe-growth'
+  | 'macro-europe-inflation'
+  | 'macro-europe-confidence'
+  | 'macro-japan-growth'
+  | 'macro-japan-industrial'
+  | 'macro-germany-industrial'
+  | 'macro-japan-inflation'
+  | 'macro-tokyo-inflation'
+  | 'macro-global-manufacturing-pmi'
+  | 'macro-global-services-pmi'
   | 'macro-nyfed-repo'
   | 'macro-discount-window'
   | 'macro-funding-spreads'
-  | 'macro-sofr-ois'
+  | 'macro-bank-balance-sheets'
+  | 'macro-money-fund-assets'
+  | 'macro-cp-outstanding'
+  | 'macro-central-bank-swaps'
+  | 'macro-offshore-dollar-credit'
+  | 'macro-soma-bills'
+  | 'macro-soma-bills-change'
+  | 'macro-broad-dollar'
+  | 'macro-financial-stress'
+  | 'macro-cp-rates'
+  | 'macro-primary-dealer-positions'
+  | 'macro-treasury-realized-volatility'
+  | 'macro-treasury-volatility'
   | 'macro-dxy'
   | 'macro-major-fx'
   | 'macro-yen-fx'
@@ -33,7 +68,6 @@ export type LocalWidgetKey =
   | 'macro-us-profit-expectations'
   | 'macro-treasury-details'
   | 'macro-treasury-spreads'
-  | 'macro-treasury-liquidity'
   | 'macro-treasury-yields'
   | 'crypto-coinbase-premium'
   | 'crypto-margin-rate'
@@ -102,9 +136,9 @@ export type LocalWidgetKey =
   | 'macro-lending-standards'
   | 'macro-us-pmi'
   | 'macro-growth-production'
-  | 'macro-growth-labor'
   | 'macro-growth-activity'
   | 'macro-actual-inflation'
+  | 'macro-actual-inflation-momentum'
   | 'macro-upstream-inflation'
   | 'macro-market-inflation'
   | 'macro-rate-corridor'
@@ -161,8 +195,28 @@ export type LocalWidgetKey =
   | 'eia-crude-stocks'
   | 'eia-products-stocks';
 
+export const commodityCapitalTabs = [
+  { key: 'etf', label: 'ETF流向' },
+  { key: 'central-banks', label: '央行信息' },
+] as const;
+
+export const commodityDerivativeTabs = [
+  { key: 'inventory', label: '库存持仓' },
+  { key: 'options', label: '期权分析' },
+] as const;
+
+export const cryptoCapitalTabs = [
+  { key: 'etf', label: 'ETF' },
+  { key: 'treasury', label: '财库公司' },
+  { key: 'stablecoins', label: '稳定币' },
+] as const;
+
 export interface WidgetConfig {
-  region?: '美国' | '中国';
+  capitalCategory?:
+    | (typeof commodityCapitalTabs)[number]['key']
+    | (typeof commodityDerivativeTabs)[number]['key']
+    | (typeof cryptoCapitalTabs)[number]['key'];
+  region?: '美国' | '中国' | '欧元区' | '日本' | '全球';
   kind: WidgetKind;
   title: string;
   subtitle: string;
@@ -294,14 +348,11 @@ function macroMicroReference(href: string) {
   return [{ label: 'MacroMicro 参考', href }];
 }
 
-function treasuryYieldOverview(): WidgetConfig {
-  return {
-    kind: 'local-chart',
-    localKey: 'macro-treasury-yields',
-    title: '美债收益率曲线走势',
-    subtitle: '3M / 2Y / 10Y / 30Y · Treasury / FRED',
-    height: 420,
-  };
+function capitalWidgets(
+  category: NonNullable<WidgetConfig['capitalCategory']>,
+  widgets: WidgetConfig[],
+) {
+  return widgets.map((widget) => ({ ...widget, capitalCategory: category }));
 }
 
 export const pageSections = [
@@ -309,6 +360,28 @@ export const pageSections = [
   { id: 'gold', index: '02', label: '商品', description: '贵金属、能源、资金面与比价结构。' },
   { id: 'crypto', index: '03', label: '加密', description: 'BTC 主图、扩散、风险偏好。' },
 ];
+
+export const marketCycleWidgets = {
+  gold: [localChart('黄金月度统计分析', 'XAUUSD 月度收益与季节性', 'gold-seasonality')],
+  crypto: [
+    localChart(
+      'Bitcoin 减半周期表现',
+      'Blockchain.com · 四次减半日价格归一为 100',
+      'crypto-halving-cycles',
+      {
+        height: 480,
+        sourceUrl: 'https://www.coinglass.com/pro/i/bitcoin-price-performance-since-halving',
+        referenceLinks: [
+          {
+            label: '价格数据',
+            href: 'https://www.blockchain.com/explorer/charts/market-price',
+          },
+        ],
+      },
+    ),
+    localChart('BTC 月度统计分析', 'BTC 月度收益与季节性', 'btc-seasonality'),
+  ],
+};
 
 export const researchModules: ResearchModule[] = [
   {
@@ -332,10 +405,6 @@ export const researchModules: ResearchModule[] = [
         description: '从全球货币供给、美元净流动性与美联储负债结构观察流动性环境。',
         layout: 'two',
         widgets: [
-          localChart('Global M2 Proxy', '全球主要央行广义货币的美元折算代理', 'macro-global-m2', {
-            height: 420,
-            sourceNote: 'Native proxy · reference methodology: MacroMicro',
-          }),
           withReferenceLinks(
             {
               ...localChart('美元净流动性', '美元净流动性=资产-TGA-RRP', 'macro-net-liquidity', {
@@ -354,25 +423,7 @@ export const researchModules: ResearchModule[] = [
               },
             ],
           ),
-          localChart(
-            '美国国债总发行额',
-            'Treasury · 按发行月汇总拍卖接受额（含滚动续发），当月未完整',
-            'macro-treasury-issuance',
-          ),
-          localChart(
-            'SRF 常备回购使用量',
-            '2021年7月起的隔夜正回购当日接受额，含小额测试 · 亿美元；可切换早期回购历史',
-            'macro-nyfed-repo',
-            {
-              sourceUrl: 'https://www.newyorkfed.org/markets/desk-operations/repo',
-            },
-          ),
-          localChart(
-            '贴现窗口贷款余额',
-            '主要、次级及季节性信贷 · 周三余额，非周均值 · 百万美元',
-            'macro-discount-window',
-            { sourceUrl: 'https://www.federalreserve.gov/releases/h41/' },
-          ),
+          localChart('美联储常备融资工具', '', 'macro-nyfed-repo'),
           localChart(
             '美联储负债端结构',
             '流通货币 / ON RRP / TGA / 准备金 · 百万美元',
@@ -397,17 +448,48 @@ export const researchModules: ResearchModule[] = [
               sourceUrl: 'https://www.federalreserve.gov/releases/h41/',
             },
           ),
+          localChart(
+            'SOMA 短期国债持仓',
+            '左轴为持仓余额，右轴为周变化。周变化含买入、再投资及到期的净影响。',
+            'macro-soma-bills',
+            { sourceUrl: 'https://www.newyorkfed.org/markets/soma-holdings' },
+          ),
+          localChart(
+            '央行美元流动性互换',
+            '美联储提供的美元互换 · 周三余额 · 百万美元',
+            'macro-central-bank-swaps',
+            {
+              sourceUrl: 'https://fred.stlouisfed.org/series/SWPT',
+            },
+          ),
+          localChart(
+            '美国境外非银行部门美元信贷',
+            'BIS · 银行贷款与债券融资合计 · 季度 · 百万美元',
+            'macro-offshore-dollar-credit',
+            {
+              sourceUrl: 'https://data.bis.org/topics/GLI/BIS,WS_GLI,1.0/Q.USD.3P.N.A.I.B.USD',
+            },
+          ),
+          localChart(
+            '美国国债拍卖总发行额',
+            '按发行月份汇总实际中标额，含到期滚动再融资及SOMA获配，当月为月内累计。',
+            'macro-treasury-issuance',
+            {
+              sourceUrl:
+                'https://fiscaldata.treasury.gov/datasets/treasury-securities-auctions-data/',
+            },
+          ),
         ],
       },
       {
         id: 'macro-market',
         eyebrow: 'Market',
-        title: '宏观市场明细',
+        title: '市场总览',
         description: '统一终端式明细布局，按流动性、利率汇率、风险偏好与经济四组变量展开。',
         layout: 'hero',
         widgets: [
           localChart(
-            'Macro Market Detail',
+            '市场明细表',
             '统一终端式明细布局，聚焦流动性、利率汇率、风险偏好与经济四组变量。',
             'macro-market-detail-table',
             {
@@ -458,7 +540,6 @@ export const researchModules: ResearchModule[] = [
               sourceNote: 'FRED / Atlanta Fed',
             },
           ),
-          localChart('广义经济活动', 'CFNAI / CFNAIMA3', 'macro-growth-activity'),
           localChart('美国 PMI', 'ISM 制造业 / 服务业 · 50为荣枯线', 'macro-us-pmi'),
           localChart(
             '实际个人消费支出 · 季调年率',
@@ -471,17 +552,46 @@ export const researchModules: ResearchModule[] = [
             'macro-us-real-retail',
           ),
           localChart(
-            '实际消费与核心零售 · 环比',
-            '相邻月份环比 · %',
-            'macro-us-consumption-momentum',
-          ),
-          localChart(
             '非农新增就业与 ADP',
             'BLS 非农 / ADP 私营就业 · 季调 · 千人',
             'macro-us-employment',
           ),
           localChart('美国失业率', 'BLS · 月度 · 季调 · %', 'macro-us-unemployment'),
-          localChart('初请失业金四周均值', 'Initial Claims 4W MA', 'macro-growth-labor'),
+          localChart('美国失业金申领', '周度 · 季调', 'macro-us-claims', {
+            sourceUrl: 'https://www.dol.gov/ui/data.pdf',
+          }),
+          localChart('JOLTS 职位空缺', 'BLS · 月度 · 季调', 'macro-us-job-openings', {
+            sourceUrl: 'https://www.bls.gov/jlt/',
+          }),
+          localChart(
+            '耐用品与核心资本品订单',
+            '美国人口普查局 · 季调 · 百万美元',
+            'macro-us-orders',
+            { sourceUrl: 'https://www.census.gov/manufacturing/m3/' },
+          ),
+          localChart(
+            '订单与资本开支动能 · 环比',
+            '核心资本品为非国防资本品剔除飞机',
+            'macro-us-orders-momentum',
+          ),
+          localChart(
+            '住房销售 · 同比',
+            '新屋 / 成屋 · 季调年率的同比变化',
+            'macro-us-housing-sales',
+          ),
+          localChart(
+            '新屋开工与营建许可 · 同比',
+            '美国人口普查局 · 季调年率的同比变化',
+            'macro-us-housing-construction',
+          ),
+          localChart(
+            '住房融资成本与库存',
+            '30年固定抵押贷款利率 / 新屋可售月数',
+            'macro-us-housing-financing',
+          ),
+          localChart('密歇根大学消费者信心', 'FRED 按来源要求延迟一个月', 'macro-us-confidence', {
+            sourceUrl: 'https://fred.stlouisfed.org/series/UMCSENT',
+          }),
           localChart(
             '美国企业盈利预期 · SPF',
             '企业税后利润预测中位数：当季 / 4季度后 · 季调年率',
@@ -504,6 +614,11 @@ export const researchModules: ResearchModule[] = [
         layout: 'two',
         widgets: [
           localChart('实际通胀', 'CPI / Core CPI / PCE / Core PCE YoY', 'macro-actual-inflation'),
+          localChart(
+            '总体 CPI 与 PCE 季调环比',
+            '按相邻月份的季调价格指数计算',
+            'macro-actual-inflation-momentum',
+          ),
           localChart('上游通胀', 'PPI Final Demand YoY', 'macro-upstream-inflation'),
           localChart('市场隐含通胀', '5Y / 10Y Breakeven / 5Y5Y Forward', 'macro-market-inflation'),
           localChart(
@@ -531,15 +646,17 @@ export const researchModules: ResearchModule[] = [
           '美国关注美债曲线、政策走廊和FOMC定价；中国关注LPR、银行间资金利率与国债曲线。',
         layout: 'two',
         widgets: [
-          withReferenceLinks(treasuryYieldOverview(), [
-            {
-              label: 'TradingView 模板',
-              href: 'https://cn.tradingview.com/chart/WJhhGPpA/',
-            },
-          ]),
+          localChart('美债收益率与期限利差', '', 'macro-treasury-details', {
+            height: 650,
+            sourceUrl: 'https://fred.stlouisfed.org/series/DGS10',
+            sourceLinkLabel: '10年名义利率 · FRED',
+            referenceLinks: [
+              { label: 'TradingView 参考', href: 'https://cn.tradingview.com/chart/WJhhGPpA/' },
+            ],
+          }),
           localChart(
             '短期利率走廊',
-            'Fed target / IORB / ON RRP / EFFR / SOFR',
+            'Fed target / IORB / ON RRP / EFFR / SOFR / TGCR / BGCR',
             'macro-rate-corridor',
             {
               referenceLinks: [
@@ -550,13 +667,8 @@ export const researchModules: ResearchModule[] = [
               ],
             },
           ),
-          localChart('CME FedWatch · FOMC 利率概率', '期货隐含的 FOMC 利率概率', 'macro-fedwatch'),
-          localChart(
-            'Polymarket · FOMC 利率路径',
-            '各次 FOMC 会议的加息、维持与降息概率及历史变化',
-            'macro-polymarket-fed',
-            { height: 360, sourceNote: 'Polymarket 公开市场历史快照 · 本地落库' },
-          ),
+          localChart('CME FedWatch · FOMC 利率概率', '', 'macro-fedwatch'),
+          localChart('Polymarket · FOMC 利率路径', '', 'macro-polymarket-fed', { height: 360 }),
           localChart(
             '美国公司债收益率 · AAA / BBB / CCC 及以下',
             'ICE BofA 公司债指数有效收益率 · 日收盘 · %',
@@ -586,52 +698,13 @@ export const researchModules: ResearchModule[] = [
             'ICE BofA US High Yield OAS via FRED',
             'macro-risk-hy-oas',
           ),
+          localChart('美债波动率', '', 'macro-treasury-volatility'),
           localChart(
-            '美国10年实际利率',
-            '10年期通胀保值国债实际收益率 · FRED DFII10',
-            'macro-real-yield',
-          ),
-          localChart(
-            '美元资金面 · SOFR−EFFR / SOFR−IORB',
-            '同日利差 · bp；2021年起准备金利率为IORB',
-            'macro-funding-spreads',
+            '一级交易商美国国债净头寸',
+            '多头减空头 · 不含 TIPS · 周度 · 百万美元',
+            'macro-primary-dealer-positions',
             {
-              sourceUrl: 'https://www.newyorkfed.org/markets/reference-rates/sofr',
-            },
-          ),
-          localChart('SOFR−OIS · 3M / 6M', '可比期限报价', 'macro-sofr-ois', {
-            sourceUrl: 'https://www.newyorkfed.org/markets/reference-rates/sofr',
-          }),
-          localChart(
-            '美债收益率与期限利差',
-            'DFF / US03MY / US02Y / US10Y / US30Y',
-            'macro-treasury-details',
-            {
-              referenceLinks: [
-                { label: 'TradingView 参考', href: 'https://cn.tradingview.com/chart/WJhhGPpA/' },
-              ],
-            },
-          ),
-          localChart(
-            '美国国债市场流动性指数 · GVLQUSD',
-            'Bloomberg US Government Securities Liquidity Index',
-            'macro-treasury-liquidity',
-            {
-              height: 160,
-              referenceLinks: [
-                {
-                  label: 'UBS 指标说明',
-                  href: 'https://www.ubs.com/is/en/assetmanagement/insights/asset-class-perspectives/hedge-funds/articles/q3-2024-hfs-strategy-outlook.html',
-                },
-                {
-                  label: 'ECB 研究参考',
-                  href: 'https://www.ecb.europa.eu/press/economic-bulletin/focus/2024/html/ecb.ebbox202308_01~352236489b.en.html',
-                },
-                {
-                  label: 'Bloomberg 数据',
-                  href: 'https://professional.bloomberg.com/products/data/data-license/',
-                },
-              ],
+              sourceUrl: 'https://www.newyorkfed.org/markets/primarydealer_statistics',
             },
           ),
         ],
@@ -644,6 +717,14 @@ export const researchModules: ResearchModule[] = [
         layout: 'two',
         widgets: [
           localChart('DXY · 美元指数', '', 'macro-dxy'),
+          localChart(
+            '名义广义美元指数',
+            '美联储贸易加权口径 · 2006年1月=100',
+            'macro-broad-dollar',
+            {
+              sourceUrl: 'https://fred.stlouisfed.org/series/DTWEXBGS',
+            },
+          ),
           localChart('主要货币 · EUR/USD、GBP/USD、AUD/USD', '', 'macro-major-fx'),
           localChart('USD/JPY · 美元兑日元', '', 'macro-yen-fx'),
           localChart(
@@ -700,6 +781,21 @@ export const researchModules: ResearchModule[] = [
             sourceUrl: 'https://www.cboe.com/tradable-products/vix/vix-historical-data',
           }),
           localChart('美国金融状况指数', 'Chicago Fed NFCI', 'macro-nfci', { height: 360 }),
+          localChart('美国经济政策不确定性指数', '新闻报道口径 · 月度', 'macro-us-epu'),
+          localChart(
+            '圣路易斯联储金融压力指数',
+            'STLFSI4 · 周度；正值表示高于长期平均压力',
+            'macro-financial-stress',
+            {
+              sourceUrl: 'https://fred.stlouisfed.org/series/STLFSI4',
+            },
+          ),
+          localChart(
+            '金融条件 · 风险、信贷与杠杆',
+            '标准化子指数，不是可相加的贡献值；正值表示较历史均值偏紧',
+            'macro-nfci-details',
+            { sourceUrl: 'https://www.chicagofed.org/research/data/nfci/current-data' },
+          ),
         ],
       },
     ],
@@ -716,7 +812,7 @@ export const researchModules: ResearchModule[] = [
       {
         id: 'gold-market',
         eyebrow: 'Market',
-        title: '商品市场明细',
+        title: '市场总览',
         description: '',
         layout: 'hero',
         widgets: [
@@ -731,7 +827,7 @@ export const researchModules: ResearchModule[] = [
           localChart('黄金分时累计波动', '', 'gold-intraday-cumulative-volatility', {
             height: 420,
           }),
-          localChart('Commodity Market Detail', '', 'gold-market-detail-table', {
+          localChart('市场明细表', '', 'gold-market-detail-table', {
             height: 620,
             sourceNote: '',
             referenceLinks: [
@@ -743,84 +839,159 @@ export const researchModules: ResearchModule[] = [
       {
         id: 'gold-flows',
         eyebrow: 'ETF & Flows',
-        title: 'ETF 与资金面',
+        title: '资金面',
         description: '',
         layout: 'two',
         widgets: [
-          localChart(
-            'SPDR GLD资金流',
-            'SPDR 持仓日变化（吨） / XAUUSD（USD/oz）',
-            'spdr-daily-flow',
-            {
-              height: 420,
-              sourceNote: 'SPDR Gold Shares / MT5 XAUUSD',
+          ...capitalWidgets('etf', [
+            localChart(
+              'SPDR GLD资金流',
+              'SPDR 持仓日变化（吨） / XAUUSD（USD/oz）',
+              'spdr-daily-flow',
+              {
+                height: 420,
+                sourceNote: 'SPDR Gold Shares / MT5 XAUUSD',
+                referenceLinks: macroMicroReference(
+                  'https://sc.macromicro.me/collections/45/mm-gold-price/23274/gld-fund-flow',
+                ),
+              },
+            ),
+            localChart(
+              'SPDR 持仓量',
+              'SPDR 官方持仓（吨） / XAUUSD（USD/oz）',
+              'spdr-holdings-vs-price',
+              {
+                height: 420,
+                sourceNote: 'SPDR Gold Shares / MT5 XAUUSD',
+                referenceLinks: macroMicroReference(
+                  'https://sc.macromicro.me/collections/45/mm-gold-price/712/spdr-gold-trust-etf-gold-price',
+                ),
+              },
+            ),
+            localChart(
+              '中国黄金 ETF 资金流',
+              '中国大陆月度净资金流（USD） / XAUUSD（USD/oz）',
+              'china-gold-etf-flow',
+              {
+                height: 420,
+                sourceUrl: 'https://www.gold.org/goldhub/data/gold-etfs-holdings-and-flows',
+              },
+            ),
+            localChart('全球各地区 ETF 每周流入', '', 'etf-weekly-flows', {
+              height: 430,
+              sourceNote: 'External Link · World Gold Council · permission_required',
               referenceLinks: macroMicroReference(
-                'https://sc.macromicro.me/collections/45/mm-gold-price/23274/gld-fund-flow',
+                'https://sc.macromicro.me/collections/45/mm-gold-price/110882/global-gold-etf-net-flow-weekly-regional-sum',
               ),
-            },
-          ),
-          localChart(
-            '中国黄金 ETF 资金流',
-            '中国大陆月度净资金流（USD） / XAUUSD（USD/oz）',
-            'china-gold-etf-flow',
-            {
+            }),
+          ]),
+          ...capitalWidgets('central-banks', [
+            localChart('各国黄金储备', '', 'central-bank-holders', {
               height: 420,
-              sourceUrl: 'https://www.gold.org/goldhub/data/gold-etfs-holdings-and-flows',
-            },
-          ),
-          localChart('全球各地区 ETF 每周流入', '', 'etf-weekly-flows', {
-            height: 430,
-            sourceNote: 'External Link · World Gold Council · permission_required',
-            referenceLinks: macroMicroReference(
-              'https://sc.macromicro.me/collections/45/mm-gold-price/110882/global-gold-etf-net-flow-weekly-regional-sum',
-            ),
-          }),
-          localChart(
-            'SPDR 持仓量',
-            'SPDR 官方持仓（吨） / XAUUSD（USD/oz）',
-            'spdr-holdings-vs-price',
-            {
-              height: 420,
-              sourceNote: 'SPDR Gold Shares / MT5 XAUUSD',
+              sourceNote: 'World Gold Council / IMF · 季度截面',
               referenceLinks: macroMicroReference(
-                'https://sc.macromicro.me/collections/45/mm-gold-price/712/spdr-gold-trust-etf-gold-price',
+                'https://en.macromicro.me/charts/78898/world-central-bank-gold-reserves',
               ),
-            },
-          ),
-          localChart(
-            '黄金期货未平仓量',
-            'COMEX GC / 上期所 AU · 分市场持仓，全球总量暂缺',
-            'gold-open-interest',
-            {
-              height: 480,
-              sourceUrl:
-                'https://en.macromicro.me/collections/45/mm-gold-price/110916/global-gold-futures-open-interest-by-exchanges-stacked-bar-chart',
-            },
-          ),
-          externalReference(
-            '商品期货持仓分析',
-            '交易法门 · 商品期货持仓与结构分析',
-            'https://www.jiaoyifamen.com/variety/',
-          ),
-          localChart(
-            'COMEX 黄金总库存',
-            'CME · 注册 / 合格 / 合计 · 金衡盎司 · 按活动日归档，历史从接入日积累',
-            'gold-comex-inventory',
-          ),
-          localChart('央行购金', '', 'central-bank-buyers', {
-            height: 420,
-            sourceNote: 'World Gold Council · 月报披露',
-            referenceLinks: macroMicroReference(
-              'https://en.macromicro.me/charts/93189/gold-demand-central-banks-and-other-inst',
+            }),
+            localChart('央行购金', '', 'central-bank-buyers', {
+              height: 420,
+              sourceNote: 'World Gold Council · 月报披露',
+              referenceLinks: macroMicroReference(
+                'https://en.macromicro.me/charts/93189/gold-demand-central-banks-and-other-inst',
+              ),
+            }),
+          ]),
+        ],
+      },
+      {
+        id: 'gold-derivatives',
+        eyebrow: 'Derivatives',
+        title: '衍生品',
+        description: '',
+        layout: 'two',
+        widgets: [
+          ...capitalWidgets('inventory', [
+            localChart('黄金持仓驱动', 'COMEX 黄金期货 · CFTC 分类持仓', 'gold-cot-drivers', {
+              height: 560,
+              sourceUrl: 'https://publicreporting.cftc.gov/',
+            }),
+            localChart(
+              '黄金期货未平仓量',
+              'COMEX GC 周度 / 上期所 AU 日度 · 单边手数',
+              'gold-open-interest',
+              {
+                height: 420,
+                referenceLinks: [
+                  {
+                    label: 'CFTC 持仓',
+                    href: 'https://publicreporting.cftc.gov/Commitments-of-Traders/Disaggregated-Futures-Only/72hh-3qpy',
+                  },
+                  {
+                    label: '上期所年度档案',
+                    href: 'https://www.shfe.com.cn/reports/tradedata/datadownload/',
+                  },
+                ],
+              },
             ),
-          }),
-          localChart('各国黄金储备', '', 'central-bank-holders', {
-            height: 420,
-            sourceNote: 'World Gold Council / IMF · 季度截面',
-            referenceLinks: macroMicroReference(
-              'https://en.macromicro.me/charts/78898/world-central-bank-gold-reserves',
+            localChart(
+              'COMEX 黄金总库存',
+              'CME · 注册 / 合格 / 合计 · 金衡盎司 · 按活动日归档，历史从接入日积累',
+              'gold-comex-inventory',
             ),
-          }),
+            localChart('沪金期限结构', '上期所 · 各交割合约日结算价 · 元/克', 'gold-shfe-curve', {
+              sourceUrl: 'https://www.shfe.com.cn/reports/tradedata/dailyandweeklydata/',
+            }),
+            localChart(
+              'GLD 借券费率',
+              'Interactive Brokers 经 ChartExchange · 单一券商最新快照，历史从接入日积累',
+              'gold-borrow-fee',
+            ),
+            localChart('CFTC 持仓报告', 'CFTC 周度分类持仓', 'cftc-positioning', {
+              height: 620,
+              sourceNote: 'CFTC 官方黄金多口径及商品周度落库序列',
+              referenceLinks: [
+                {
+                  label: 'CFTC 官方报告',
+                  href: 'https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm',
+                },
+                { label: '交易法门', href: 'https://www.jiaoyifamen.com/variety/' },
+              ],
+            }),
+          ]),
+          ...capitalWidgets('options', [
+            localChart('COMEX 金银期权', 'CME 月度 OG / SO', 'gold-options', {
+              referenceLinks: [
+                {
+                  label: 'CME 每日公告',
+                  href: 'https://www.cmegroup.com/market-data/daily-bulletin.html',
+                },
+                {
+                  label: 'QuikStrike',
+                  href: 'https://cmegroup-sso.quikstrike.net/User/Disclaimer.aspx?ret=%2fUser%2fPartnerRegister.aspx',
+                },
+              ],
+            }),
+            localChart(
+              '沪金期权波动率',
+              '上期所公布的各月份隐含波动率 · 非 ATM 波动率',
+              'gold-shfe-iv',
+              {
+                sourceUrl: 'https://www.openvlab.cn/volatility/analysis/AU',
+                referenceLinks: [
+                  {
+                    label: '上期所数据',
+                    href: 'https://www.shfe.com.cn/reports/tradedata/dailyandweeklydata/',
+                  },
+                ],
+              },
+            ),
+            localChart('黄金 ETF 波动率 · GVZ', 'Cboe · 日收盘', 'gold-gvz', {
+              sourceUrl: 'https://fred.stlouisfed.org/series/GVZCLS',
+            }),
+            localChart('原油 ETF 波动率 · OVX', 'Cboe · 日收盘', 'commodity-ovx', {
+              sourceUrl: 'https://fred.stlouisfed.org/series/OVXCLS',
+            }),
+          ]),
         ],
       },
       {
@@ -852,89 +1023,11 @@ export const researchModules: ResearchModule[] = [
             'https://sc.macromicro.me/commodities/gold',
           ),
           localChart(
-            '黄金持仓驱动',
-            '资产管理机构持仓占比、金价对照与区间多空变动',
-            'gold-cot-drivers',
-            {
-              sourceNote: 'CFTC / COMEX',
-              sourceUrl: 'https://publicreporting.cftc.gov/',
-            },
-          ),
-          localChart(
             '金价四因子分解',
             '货币基准、名义利率、盈亏平衡通胀与剩余溢价',
             'gold-factor-model',
           ),
-          localChart('金银期权结构', '成交量趋势、内在价值与最大痛点', 'gold-options'),
-          localChart('国内黄金 IV', '上期所黄金期权隐含波动率', 'gold-shfe-iv'),
-          localChart('黄金月度统计分析', 'XAUUSD 月度收益与季节性', 'gold-seasonality'),
         ],
-      },
-      {
-        id: 'gold-browser-toolbox',
-        eyebrow: 'Owner Toolkit',
-        title: '商品补充分析',
-        description: 'Owner 浏览器中的黄金研究框架入口，按实物、期货、期权与辅助研究集中保留。',
-        layout: 'three',
-        widgets: [
-          localChart(
-            'GLD 借券费率',
-            'Interactive Brokers 经 ChartExchange · 单一券商最新快照，历史从接入日积累',
-            'gold-borrow-fee',
-          ),
-          localChart('沪金期限结构', '上期所 · 各交割合约日结算价 · 元/克', 'gold-shfe-curve', {
-            sourceUrl: 'https://www.shfe.com.cn/reports/tradedata/dailyandweeklydata/',
-          }),
-          localChart(
-            '沪金期权波动率',
-            '上期所公布的各月份隐含波动率 · 非 ATM 波动率',
-            'gold-shfe-iv',
-            {
-              sourceUrl: 'https://www.openvlab.cn/volatility/analysis/AU',
-              referenceLinks: [
-                {
-                  label: '上期所数据',
-                  href: 'https://www.shfe.com.cn/reports/tradedata/dailyandweeklydata/',
-                },
-              ],
-            },
-          ),
-          externalReference(
-            'CME QuikStrike 黄金期权',
-            'CME · 期权波动率与策略工具入口',
-            'https://cmegroup-sso.quikstrike.net/User/Disclaimer.aspx?ret=%2fUser%2fPartnerRegister.aspx',
-          ),
-          externalReference(
-            '黄金 Seasonal Chart',
-            'TradingView · XAUUSD 季节性走势（外部跳转）',
-            'https://www.tradingview.com/chart/?symbol=XAUUSD',
-            '打开 Seasonal Chart ↗',
-          ),
-          localChart(
-            'CFTC 持仓报告',
-            'CFTC 官方周度持仓；黄金支持多口径历史，保留白银、铜、WTI 与天然气。',
-            'cftc-positioning',
-            {
-              height: 620,
-              deferUntilExpanded: true,
-              sourceNote: 'CFTC 官方黄金多口径及商品周度落库序列',
-              referenceLinks: [
-                {
-                  label: 'CFTC 官方报告',
-                  href: 'https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm',
-                },
-              ],
-            },
-          ),
-        ],
-      },
-      {
-        id: 'gold-research-analysts',
-        eyebrow: 'Analyst Views',
-        title: '金属分析师跟踪',
-        description: '',
-        layout: 'hero',
-        widgets: [localChart('分析师观点与情景', '', 'gold-analysts', { height: 720 })],
       },
     ],
   },
@@ -951,7 +1044,7 @@ export const researchModules: ResearchModule[] = [
       {
         id: 'crypto-market',
         eyebrow: 'Market',
-        title: '加密市场明细',
+        title: '市场总览',
         description: '',
         layout: 'hero',
         widgets: [
@@ -967,7 +1060,7 @@ export const researchModules: ResearchModule[] = [
           localChart('BTC 分时累计波动', '', 'crypto-intraday-cumulative-volatility', {
             height: 420,
           }),
-          localChart('Crypto Market Detail', '', 'crypto-market-detail-table', {
+          localChart('市场明细表', '', 'crypto-market-detail-table', {
             height: 620,
             sourceNote: '',
             referenceLinks: [
@@ -983,76 +1076,105 @@ export const researchModules: ResearchModule[] = [
         description: '',
         layout: 'two',
         widgets: [
-          localChart('BTC ETF 日流量', '', 'btc-etf-flow', {
-            height: 420,
-            sourceNote: '',
-            referenceLinks: [
-              {
-                label: '30日均线',
-                href: 'https://studio.glassnode.com/charts/institutions.UsSpotEtfFlowsNet?a=BTC&mAvg=30&resolution=24h&s=1704657272&u=1788393600&zoom=',
-              },
-              {
-                label: '各ETF细节',
-                href: 'https://studio.glassnode.com/charts/institutions.UsSpotEtfFlowsAll?a=BTC&mAvg=30&resolution=24h&s=1757139104&u=1788675104&zoom=365',
-              },
-            ],
-          }),
-          localChart('ETH ETF 日流量', 'SoSoValue', 'crypto-eth-etf-flow', {
-            height: 420,
-          }),
-          localChart(
-            'BTC 财库公司每周变动',
-            'SoSoValue · 上市公司买入 BTC 周度资金净流入',
-            'btc-treasury-flow',
-            {
+          ...capitalWidgets('etf', [
+            localChart('BTC ETF 日流量', '', 'btc-etf-flow', {
               height: 420,
-              sourceUrl: 'https://sosovalue.com/zh/assets/bitcoin-treasuries/weekly-net-inflow',
-            },
-          ),
-          withReferenceLinks(
+              sourceNote: '',
+              referenceLinks: [
+                {
+                  label: '30日均线',
+                  href: 'https://studio.glassnode.com/charts/institutions.UsSpotEtfFlowsNet?a=BTC&mAvg=30&resolution=24h&s=1704657272&u=1788393600&zoom=',
+                },
+                {
+                  label: '各ETF细节',
+                  href: 'https://studio.glassnode.com/charts/institutions.UsSpotEtfFlowsAll?a=BTC&mAvg=30&resolution=24h&s=1757139104&u=1788675104&zoom=365',
+                },
+              ],
+            }),
+            localChart('ETH ETF 日流量', 'SoSoValue', 'crypto-eth-etf-flow', {
+              height: 420,
+            }),
+          ]),
+          ...capitalWidgets('treasury', [
             localChart(
-              '上市公司 BTC 持仓分布',
-              'BitcoinTreasuries 公开公司样本；日期为采集日，各公司披露截止日不同',
-              'crypto-treasuries',
-            ),
-            [{ label: 'BitcoinTreasuries 参考', href: 'https://bitcointreasuries.net/' }],
-          ),
-          localChart(
-            'Strategic ETH Reserve',
-            '公开来源的 ACTIVE 实体；保留报告/自报/钱包追踪分类及原始更新时间，不代表统一时点储备',
-            'crypto-eth-reserves',
-          ),
-          localChart('稳定币市值历史', 'DefiLlama · 流通市值（USD）', 'crypto-stablecoins'),
-          withReferenceLinks(
-            localChart(
-              'STRC 股价历史',
-              '交易所日线收盘价 · Yahoo Finance · 最新交易日可能尚未收盘',
-              'crypto-strc',
-            ),
-            [
+              'BTC 财库公司每周变动',
+              'SoSoValue · 上市公司买入 BTC 周度资金净流入',
+              'btc-treasury-flow',
               {
-                label: 'STRC ATM Tracker',
-                href: 'https://bitcoinforcorporations.com/strc-atm-tracker/',
+                height: 420,
+                sourceUrl: 'https://sosovalue.com/zh/assets/bitcoin-treasuries/weekly-net-inflow',
               },
-            ],
-          ),
-          withReferenceLinks(
-            localChart(
-              'Strategy BTC 持仓',
-              'BitcoinTreasuries 披露快照 · 历史从接入日积累，日期为采集日',
-              'crypto-strategy-holdings',
             ),
-            [
+            withReferenceLinks(
+              localChart(
+                '上市公司 BTC 持仓分布',
+                'BitcoinTreasuries 公开公司样本；日期为采集日，各公司披露截止日不同',
+                'crypto-treasuries',
+              ),
+              [{ label: 'BitcoinTreasuries 参考', href: 'https://bitcointreasuries.net/' }],
+            ),
+            localChart(
+              'Strategic ETH Reserve',
+              'CoinStats 公开以太坊财库公司样本；各企业披露日不同',
+              'crypto-eth-reserves',
+              { sourceUrl: 'https://coinstats.app/zh/treasuries/ethereum/' },
+            ),
+          ]),
+          ...capitalWidgets('stablecoins', [
+            localChart('稳定币市值历史', 'DefiLlama · 流通市值（USD）', 'crypto-stablecoins', {
+              sourceUrl: 'https://www.coinglass.com/zh/pro/stablecoin',
+            }),
+          ]),
+          ...capitalWidgets('treasury', [
+            withReferenceLinks(
+              localChart(
+                'STRC 股价历史',
+                '交易所日线收盘价 · Yahoo Finance · 最新交易日可能尚未收盘',
+                'crypto-strc',
+              ),
+              [
+                {
+                  label: 'STRC ATM Tracker',
+                  href: 'https://bitcoinforcorporations.com/strc-atm-tracker/',
+                },
+              ],
+            ),
+            withReferenceLinks(
+              localChart(
+                'Strategy BTC 持仓',
+                'BitcoinTreasuries 披露快照 · 历史从接入日积累，日期为采集日',
+                'crypto-strategy-holdings',
+              ),
+              [
+                {
+                  label: '企业财库周度流入参考',
+                  href: 'https://sosovalue.com/zh/assets/bitcoin-treasuries/weekly-net-inflow',
+                },
+              ],
+            ),
+          ]),
+          ...capitalWidgets('etf', [
+            localChart(
+              'BTC ETF 溢价 / 折价',
+              'IBIT / BITB / HODL · 发行方日度披露',
+              'crypto-etf-premium',
               {
-                label: '企业财库周度流入参考',
-                href: 'https://sosovalue.com/zh/assets/bitcoin-treasuries/weekly-net-inflow',
+                sourceUrl: 'https://www.coinglass.com/pro/etf/Premium',
+                referenceLinks: [
+                  {
+                    label: '发行方数据',
+                    href: 'https://www.ishares.com/us/products/333011/ishares-bitcoin-trust-etf',
+                  },
+                ],
               },
-            ],
-          ),
-          localChart('离岸人民币与 OKX 买卖U价', '', 'crypto-cny-usdt', {
-            height: 460,
-            sourceUrl: 'https://www.okx.com/zh-hans/p2p-markets/cny/buy-usdt',
-          }),
+            ),
+          ]),
+          ...capitalWidgets('stablecoins', [
+            localChart('离岸人民币与 OKX 买卖U价', '', 'crypto-cny-usdt', {
+              height: 460,
+              sourceUrl: 'https://www.okx.com/zh-hans/p2p-markets/cny/buy-usdt',
+            }),
+          ]),
         ],
       },
       {
@@ -1109,13 +1231,13 @@ export const researchModules: ResearchModule[] = [
         description: '期权隐波、持仓与 Gamma 敞口估算。',
         layout: 'two',
         widgets: [
-          localChart('期权分布', 'Deribit · BTC', 'crypto-options-distribution', {
-            height: 680,
-            sourceUrl: 'https://www.deribit.com/statistics/BTC/metrics/options',
-          }),
           localChart('BTC 期权隐含波动率', 'Deribit 期权数据实验室', 'crypto-atm-iv-term', {
             height: 420,
             sourceUrl: 'https://www.greeks.live/deribit/tools/datalab/BTC',
+          }),
+          localChart('期权分布', 'Deribit · BTC', 'crypto-options-distribution', {
+            height: 680,
+            sourceUrl: 'https://www.deribit.com/statistics/BTC/metrics/options',
           }),
           localChart(
             'BTC 期权持仓与看跌／看涨比',
@@ -1141,83 +1263,32 @@ export const researchModules: ResearchModule[] = [
       {
         id: 'crypto-onchain-toolbox',
         eyebrow: 'On-chain & Cycle',
-        title: '链上成本、周期与研究跟踪',
+        title: '链上数据',
         description: '用于观察筹码成本分布、地址结构、周期位置与研究观点。',
-        layout: 'three',
+        layout: 'two',
         widgets: [
-          localChart(
-            'BTC ETF 溢价 / 折价',
-            'IBIT / BITB / HODL · 发行方日度披露',
-            'crypto-etf-premium',
-            {
-              sourceUrl: 'https://www.coinglass.com/pro/etf/Premium',
-              referenceLinks: [
-                {
-                  label: '发行方数据',
-                  href: 'https://www.ishares.com/us/products/333011/ishares-bitcoin-trust-etf',
-                },
-              ],
-            },
-          ),
-          externalReference(
-            'BTC 三大驱动因素',
-            '暂无已接通数据 · MacroMicro · 流动性、实际利率与 GDP',
-            'https://www.macromicro.me/collections/22514/bi-te-bi_418919/111972/bi-te-bi-BTC-qu-dong-san-da-yin-su-liu-dong-xing-shi-ji-li-lyu-GDP',
-          ),
+          localChart('BTC / 纳指、XAU · 滚动相关性', '', 'crypto-correlations', { height: 480 }),
           localChart(
             'Realized Price Distribution',
             'BGeometrics · UTXO 最后移动时的价格区间与 BTC 数量，不等于投资者持仓成本',
             'crypto-urpd',
           ),
           localChart(
-            'Bitcoin 减半周期表现',
-            'Blockchain.com · 四次减半日价格归一为 100',
-            'crypto-halving-cycles',
-            {
-              height: 480,
-              sourceUrl: 'https://www.coinglass.com/pro/i/bitcoin-price-performance-since-halving',
-              referenceLinks: [
-                {
-                  label: '价格数据',
-                  href: 'https://www.blockchain.com/explorer/charts/market-price',
-                },
-              ],
-            },
-          ),
-          localChart(
             'Bitcoin Address Distribution',
-            'BGeometrics · 按来源余额区间统计地址数量，地址不等于持币人数或独立实体',
+            'ChainQuery · 每周 UTXO 地址快照，地址不等于持币人数或独立实体',
             'crypto-address-distribution',
-            { sourceUrl: 'https://charts.bgeometrics.com/bitcoin_distribution_addr_tables.html' },
+            { sourceUrl: 'https://chainquery.com/reports/distribution' },
           ),
           externalReference(
-            'Glassnode Week On-chain',
-            '周度链上市场研究',
-            'https://research.glassnode.com/the-week-onchain-week-18-2026/',
-          ),
-          externalReference('Murphy Chen', 'X · 链上与周期研究跟踪', 'https://x.com/Murphychen888'),
-          externalReference(
-            'Market Beggar 市场观点',
-            'X · 指定市场研究帖',
-            'https://x.com/market_beggar/status/2096487388092698821?s=20',
-          ),
-          externalReference(
-            'BTC Seasonal Chart',
-            'TradingView · BTCUSD 季节性走势（外部跳转）',
-            'https://www.tradingview.com/chart/?symbol=BTCUSD',
-            '打开 Seasonal Chart ↗',
-          ),
-          externalReference(
-            'Unbias Analysts',
-            '加密研究员与观点聚合',
-            'https://unbias.fyi/analysts?source=all',
+            'BTC 三大驱动因素',
+            '暂无已接通数据 · MacroMicro · 流动性、实际利率与 GDP',
+            'https://www.macromicro.me/collections/22514/bi-te-bi_418919/111972/bi-te-bi-BTC-qu-dong-san-da-yin-su-liu-dong-xing-shi-ji-li-lyu-GDP',
           ),
           externalReference(
             '交易所链上资金监控',
             '暂无已接通数据 · OKLink · CEX 地址与链上资金流跟踪',
             'https://www.oklink.com/zh-hans/cex-list',
           ),
-          localChart('BTC 月度统计分析', 'BTC 月度收益与季节性', 'btc-seasonality'),
         ],
       },
     ],
@@ -1226,11 +1297,6 @@ export const researchModules: ResearchModule[] = [
 
 const chinaMacroSections: Record<string, Array<[string, string, LocalWidgetKey]>> = {
   'macro-liquidity': [
-    [
-      '中国货币存量',
-      'M2 / M1余额、同比、环比与社融存量同比；M1自2025年调整统计口径',
-      'macro-cn-money-stock',
-    ],
     ['中国存款准备金率', '大型 / 中小金融机构调整后水平 · 按生效日记录的政策事件', 'macro-cn-rrr'],
     ['中国外汇储备', '国家外汇储备 · 亿美元', 'macro-cn-reserves'],
   ],
@@ -1244,11 +1310,7 @@ const chinaMacroSections: Record<string, Array<[string, string, LocalWidgetKey]>
     ['中国国债收益率', '财政部中国国债收益率曲线 · 2年 / 10年 / 30年', 'macro-cn-treasury'],
   ],
   'macro-growth': [
-    [
-      '中国增长与内需 · 社会消费品零售',
-      'GDP累计同比 / 规上工业增加值同比 / 社会消费品零售总额同比',
-      'macro-cn-growth',
-    ],
+    ['中国 GDP 与工业生产', 'GDP累计同比 / 规上工业增加值同比', 'macro-cn-growth'],
     ['中国景气调查', '制造业 PMI / 非制造业商务活动指数 · 50为荣枯线', 'macro-cn-pmi'],
     ['中国社会消费品零售总额', '当月金额（2月为1—2月合计） / 同比 · 亿元 / %', 'macro-cn-retail'],
     ['中国投资结构', '固定资产 / 制造业 / 基建 / 民间投资累计同比', 'macro-cn-investment'],
@@ -1303,3 +1365,93 @@ for (const section of researchModules.find((module) => module.id === 'macro')!.s
     })),
   );
 }
+
+const macroSections = researchModules.find((module) => module.id === 'macro')!.sections;
+const macroEconomy = macroSections.find((section) => section.id === 'macro-growth')!;
+macroEconomy.widgets.unshift(
+  localChart('重点经济数据一览', '', 'macro-economic-pulse', { height: 660 }),
+);
+macroEconomy.widgets.push(
+  {
+    ...localChart('波罗的海干散货指数（BDI）', '干散货综合运价指数', 'macro-bdi'),
+    region: '全球',
+  },
+  {
+    ...localChart('欧元区增长与就业', 'GDP环比非年化；失业率使用EA21口径', 'macro-europe-growth', {
+      sourceUrl: 'https://ec.europa.eu/eurostat/',
+    }),
+    region: '欧元区',
+  },
+  {
+    ...localChart('ZEW 经济预期', '调查扩散指数', 'macro-europe-confidence', {
+      sourceUrl:
+        'https://www.zew.de/en/publications/zew-expertises-research-reports/research-reports/business-cycle/zew-financial-market-survey',
+    }),
+    region: '欧元区',
+  },
+  {
+    ...localChart('德国工业生产 · 同比', 'Eurostat · 工作日调整', 'macro-germany-industrial', {
+      sourceUrl: 'https://ec.europa.eu/eurostat/',
+    }),
+    region: '欧元区',
+  },
+  {
+    ...localChart('日本增长与就业', '实际GDP环比非年化 / 季调失业率', 'macro-japan-growth', {
+      sourceUrl: 'https://www.esri.cao.go.jp/en/sna/menu.html',
+    }),
+    region: '日本',
+  },
+  {
+    ...localChart('日本工业生产', '季调指数 · 2020=100', 'macro-japan-industrial', {
+      sourceUrl: 'https://www.meti.go.jp/english/statistics/tyo/iip/',
+    }),
+    region: '日本',
+  },
+  {
+    ...localChart(
+      '主要经济体制造业 PMI',
+      '美国ISM / 中国官方 / 印度 · 50为荣枯线',
+      'macro-global-manufacturing-pmi',
+    ),
+    region: '全球',
+  },
+  {
+    ...localChart(
+      '服务业 PMI 对照',
+      '美国ISM / 印度 · 50为荣枯线；中国非制造业另含建筑业，独立展示',
+      'macro-global-services-pmi',
+    ),
+    region: '全球',
+  },
+);
+macroSections
+  .find((section) => section.id === 'macro-inflation')!
+  .widgets.push(
+    {
+      ...localChart(
+        '欧元区 HICP 与核心通胀',
+        '核心剔除能源、食品、烟酒',
+        'macro-europe-inflation',
+        { sourceUrl: 'https://ec.europa.eu/eurostat/web/hicp' },
+      ),
+      region: '欧元区',
+    },
+    {
+      ...localChart(
+        '日本 CPI 与核心通胀',
+        '日本核心口径剔除生鲜食品，仍含能源',
+        'macro-japan-inflation',
+        { sourceUrl: 'https://www.stat.go.jp/english/data/cpi/' },
+      ),
+      region: '日本',
+    },
+    {
+      ...localChart(
+        '东京 CPI 与核心通胀',
+        '东京地区先行观测，非日本全国值',
+        'macro-tokyo-inflation',
+        { sourceUrl: 'https://www.stat.go.jp/english/data/cpi/' },
+      ),
+      region: '日本',
+    },
+  );

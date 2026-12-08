@@ -5,19 +5,38 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
+import stat
+import tempfile
 import threading
 import time
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
 from app.config import PLATFORM_API_ROOT, get_settings
-from app.strategy_research_database import connection, read_only_connection
-from app.strategy_research_series import METHOD, QUALITY, Deriver, stable_hash
+from app.strategy_research_database import (
+    connection,
+    database_path,
+    read_only_connection,
+    stamp_basis_parameters,
+)
+from app.strategy_research_series import (
+    FUNDING_BASIS_METHOD,
+    FUNDING_PAIR,
+    METHOD,
+    QUALITY,
+    Deriver,
+    funding_basis_view,
+    negate_decimal_text,
+    normalize_funding_archive_row,
+    stable_hash,
+)
 
 SCHEMA = "strategy-research.parquet.v2"
-_CAPTURE_STATUS_CACHE: tuple[str, float, dict] | None = None
+_CAPTURE_STATUS_CACHE: tuple[tuple[Path, Path], float, dict] | None = None
 _CAPTURE_STATUS_LOCK = threading.Lock()
 _CAPTURE_STATUS_TTL_SECONDS = 30.0
 
@@ -93,6 +112,7 @@ def publish(batch):
             "to": batch["nextCursor"],
             "schema": SCHEMA,
             "method": METHOD,
+            "fundingBasis": FUNDING_BASIS_METHOD,
             "quality": QUALITY,
         }
     )
@@ -255,7 +275,7 @@ def read_rows(
                 continue
             if source_end_ms is not None and (source is None or int(source) > source_end_ms):
                 continue
-            out.append(event)
+            out.append(normalize_funding_archive_row(event) if layer == "derived" else event)
             if len(out) > max_rows:
                 raise ValueError("research scan budget exceeded; narrow the window")
     return out
@@ -263,19 +283,45 @@ def read_rows(
 
 def capture_status():
     global _CAPTURE_STATUS_CACHE
-    cache_path = str(get_settings().database_path)
-    now_monotonic = time.monotonic()
+    folder = root_path()
+    cache_key = (database_path().resolve(), folder)
     with _CAPTURE_STATUS_LOCK:
         if (
             _CAPTURE_STATUS_CACHE is not None
-            and _CAPTURE_STATUS_CACHE[0] == cache_path
-            and now_monotonic - _CAPTURE_STATUS_CACHE[1] < _CAPTURE_STATUS_TTL_SECONDS
+            and _CAPTURE_STATUS_CACHE[0] == cache_key
+            and time.monotonic() - _CAPTURE_STATUS_CACHE[1] < _CAPTURE_STATUS_TTL_SECONDS
         ):
             return dict(_CAPTURE_STATUS_CACHE[2])
-    entries = parts()
-    checkpoint_row = checkpoint()
-    folder = root_path()
-    size = sum((folder / p["path"]).stat().st_size for p in entries)
+        result = _read_capture_status(folder)
+        _CAPTURE_STATUS_CACHE = (cache_key, time.monotonic(), result)
+        return dict(result)
+
+
+def _read_capture_status(folder: Path):
+    # Read the catalog and checkpoint at the same commit. Release the SQLite
+    # snapshot before doing filesystem work so it does not hold up publication.
+    with read_only_connection() as db:
+        db.execute("BEGIN")
+        entries = db.execute(
+            "SELECT path,checksum,first_at,last_at FROM research_strategy_parts ORDER BY rowid"
+        ).fetchall()
+        checkpoint_row = db.execute(
+            "SELECT cursor,status_json FROM research_strategy_capture WHERE id=1"
+        ).fetchone()
+
+    pending = {entry["path"] for entry in entries}
+    size = 0
+    if pending:
+        # On Windows scandir returns sizes with the directory listing. Use
+        # DirEntry instead of issuing a separate filesystem query per shard.
+        with os.scandir(folder) as files:
+            for file in files:
+                if file.name in pending:
+                    size += file.stat().st_size
+                    pending.remove(file.name)
+        # Keep ordinary path resolution and missing-file errors for entries
+        # that could not be matched directly in the listing.
+        size += sum((folder / path).stat().st_size for path in pending)
     elapsed = (
         (
             datetime.fromisoformat(entries[-1]["last_at"])
@@ -286,8 +332,8 @@ def capture_status():
     )
     free = shutil.disk_usage(folder if folder.exists() else folder.parent).free
     per_day = str(int(size / elapsed * 86400)) if elapsed > 0 else None
-    result = {
-        "runtime": json.loads(checkpoint_row["status_json"]),
+    return {
+        "runtime": json.loads(checkpoint_row["status_json"]) if checkpoint_row else {},
         "publishedThrough": entries[-1]["last_at"] if entries else None,
         "historyStart": entries[0]["first_at"] if entries else None,
         "parts": len(entries),
@@ -297,24 +343,19 @@ def capture_status():
         "projectionWindowSeconds": str(elapsed),
         "capacityProjectionIsMeasuredWindowOnly": True,
         "dataVersion": stable_hash([p["checksum"] for p in entries]),
-        "cursor": checkpoint_row["cursor"],
+        "cursor": checkpoint_row["cursor"] if checkpoint_row else None,
         "sqliteVersion": sqlite3.sqlite_version,
         "backup": "not_verified",
         "theoreticalTradingDuration": None,
         "calendarCoverage": "unverified",
     }
-    with _CAPTURE_STATUS_LOCK:
-        _CAPTURE_STATUS_CACHE = (cache_path, time.monotonic(), result)
-    return dict(result)
 
 
 def capture_metadata():
     """Return the small manifest subset needed by ordinary HTTP envelopes.
 
-    Full ``capture_status`` also stats every archived Parquet file to report
-    byte totals. That is appropriate for the explicit status endpoint but made
-    every chart read perform thousands of Windows file-stat calls. Ordinary
-    reads only need publication bounds and the manifest version.
+    Full ``capture_status`` also reads archive sizes for the capacity estimate.
+    Ordinary chart reads only need publication bounds and the manifest version.
     """
     with read_only_connection() as db:
         rows = db.execute(
@@ -335,6 +376,7 @@ def capture_metadata():
 
 
 def enqueue_experiment(user_id, params):
+    params = stamp_basis_parameters(dict(params))
     cutoff = params["cutoff"]
     frozen = [
         p
@@ -379,7 +421,27 @@ def get_experiment(run_id, user_id):
         result["result"] = json.loads(
             pq.read_table(path, columns=["result_json"]).column(0)[0].as_py()
         )
+    if result["parameters"]["pairId"] == FUNDING_PAIR and result.get("result"):
+        _upgrade_funding_experiment_result(result["result"])
     return result
+
+
+def _upgrade_funding_experiment_result(result):
+    if result.get("basisDefinition") == FUNDING_BASIS_METHOD:
+        return
+    for cell in result.get("matrix", []):
+        for key in ("entry", "target"):
+            cell[key] = negate_decimal_text(cell[key])
+    for section in [result, *result.get("matrix", []), *result.get("exitRuleComparison", [])]:
+        for event in section.get("events", []):
+            if "entrySpread" in event:
+                event["entrySpread"] = negate_decimal_text(event["entrySpread"])
+            cash = event.get("cashflow")
+            if cash and "breakEvenExitSpread" in cash:
+                cash["breakEvenExitSpread"] = negate_decimal_text(cash["breakEvenExitSpread"])
+    for settlement in result.get("settlementEvents", []):
+        settlement["points"] = [funding_basis_view(point) for point in settlement["points"]]
+    result["basisDefinition"] = FUNDING_BASIS_METHOD
 
 
 def experiment_cancelled(run_id):
@@ -454,6 +516,7 @@ def recover_experiments():
 
 
 def save_draft(user_id, payload):
+    payload = stamp_basis_parameters(dict(payload))
     key = stable_hash({"owner": user_id, "payload": payload})
     with connection() as db:
         db.execute(
@@ -469,11 +532,56 @@ def save_draft(user_id, payload):
     }
 
 
+def _sha256_file(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _backup_shard(source: Path, objects: Path, checksum: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        raise ValueError("invalid backup shard checksum")
+    object_path = objects / checksum
+    if object_path.is_symlink():
+        raise ValueError("linked backup object path")
+    if object_path.exists():
+        if _sha256_file(source) != checksum:
+            raise ValueError("backup shard checksum mismatch")
+        if _sha256_file(object_path) != checksum:
+            raise ValueError("shared backup object checksum mismatch")
+        return object_path
+
+    fd, name = tempfile.mkstemp(dir=objects, suffix=".pending")
+    pending = Path(name)
+    created = False
+    try:
+        with os.fdopen(fd, "wb") as target, source.open("rb") as reader:
+            shutil.copyfileobj(reader, target)
+            target.flush()
+            os.fsync(target.fileno())
+        if _sha256_file(pending) != checksum:
+            raise ValueError("backup shard checksum mismatch")
+        try:
+            # Linking a completed file publishes it without replacing a peer's object.
+            object_path.hardlink_to(pending)
+            created = True
+        except FileExistsError:
+            if object_path.is_symlink() or _sha256_file(object_path) != checksum:
+                raise ValueError("shared backup object checksum mismatch") from None
+    finally:
+        pending.unlink()
+    if created:
+        object_path.chmod(stat.S_IRUSR)
+    return object_path
+
+
 def backup(destination: Path):
-    """Online DB snapshot first, then exactly its sealed manifests; no active spool copy."""
+    """Snapshot the catalog, then link verified shards into a portable flat package."""
+    destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=False)
-    with connection() as source:
-        target = sqlite3.connect(destination / "platform.db")
+    with (
+        read_only_connection() as source,
+        closing(sqlite3.connect(destination / "platform.db")) as target,
+    ):
         source.backup(target)
         exists = target.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_strategy_parts'"
@@ -495,14 +603,29 @@ def backup(destination: Path):
                 result = json.loads(row[0])
                 if isinstance(result, dict) and result.get("artifact"):
                     manifest.append(result["artifact"])
-        target.close()
-    for part in manifest:
-        source = root_path() / part["path"]
-        target_path = destination / part["path"]
-        shutil.copy2(source, target_path)
-        if hashlib.sha256(target_path.read_bytes()).hexdigest() != part["checksum"]:
-            raise ValueError("backup shard checksum mismatch")
-    (destination / "manifest.json").write_text(json.dumps(manifest))
+
+    if manifest:
+        objects = destination.parent / ".research-backup-objects"
+        objects.mkdir(exist_ok=True)
+        if objects.resolve() != objects:
+            raise ValueError("linked backup object directory")
+        archive = root_path()
+        for part in manifest:
+            name = part["path"]
+            source = archive / name
+            target_path = destination / name
+            if target_path.parent != destination or source.resolve().parent != archive:
+                raise ValueError("invalid backup shard path")
+            object_path = _backup_shard(source, objects, part["checksum"])
+            target_path.hardlink_to(object_path)
+
+    # A package becomes verifiable only after every referenced shard is linked.
+    pending = destination / ".manifest.pending"
+    with pending.open("x", encoding="utf-8") as handle:
+        json.dump(manifest, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    pending.replace(destination / "manifest.json")
     return {"parts": len(manifest), "integrity": "ok"}
 
 
@@ -542,10 +665,7 @@ def verify_backup(destination: Path):
             raise ValueError("Backup catalog differs from its manifest")
         for name, checksum in actual.items():
             file = (destination / name).resolve()
-            if (
-                file.parent != destination
-                or hashlib.sha256(file.read_bytes()).hexdigest() != checksum
-            ):
+            if file.parent != destination or _sha256_file(file) != checksum:
                 raise ValueError("Backup manifest/checksum failed")
         return {"status": "verified", "parts": len(actual), "restore": "isolated_read_only"}
     finally:

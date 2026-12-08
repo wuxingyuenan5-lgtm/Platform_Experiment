@@ -1,13 +1,14 @@
 """Paired entry-cohort diagnostics; quotes imply scenarios, never fills."""
 
-from app.strategy_research_series import decimal, quantile, time_ms
+from app.strategy_research_series import buys_pair_value, decimal, quantile, time_ms
 
 
 def compare_rules(rows, events, params):
     from app.strategy_research_experiments import cash_at, executable, summary
 
     index = {r["eventId"]: i for i, r in enumerate(rows)}
-    buy = params["direction"] == "buy_spread"
+    buy_perpetual = params["direction"] == "buy_spread"
+    buy = buys_pair_value(params["pairId"], params["direction"])
     q = decimal(params["quantity"])
     slip = (
         decimal(params["mt5SlippagePerUnit"])
@@ -48,7 +49,7 @@ def compare_rules(rows, events, params):
                 last = t
                 if row.get("quality") or "buySpread" not in row:
                     continue
-                price = executable(row, q, buy, False, slip)
+                price = executable(row, q, buy_perpetual, False, slip)
                 if price is None:
                     unknown = True
                     continue
@@ -114,7 +115,8 @@ def compare_rules(rows, events, params):
 def opportunity_durations(rows, params):
     from app.strategy_research_experiments import executable
 
-    buy = params["direction"] == "buy_spread"
+    buy_perpetual = params["direction"] == "buy_spread"
+    buy = buys_pair_value(params["pairId"], params["direction"])
     q = decimal(params["quantity"])
     slip = (
         decimal(params["mt5SlippagePerUnit"])
@@ -130,7 +132,7 @@ def opportunity_durations(rows, params):
         if valid:
             for leg in ("left", "right"):
                 end = min(end, time_ms(row[leg]["receivedAt"]) + params.get("maxQuoteAgeMs", 2000))
-        price = executable(row, q, buy, True, slip) if valid else None
+        price = executable(row, q, buy_perpetual, True, slip) if valid else None
         meets = price is not None and (
             price <= decimal(params["entryThreshold"])
             if buy

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
@@ -15,8 +16,9 @@ from fastapi import FastAPI
 from app.a_share_research_policy import classify_market_breadth, classify_speculation
 from app.config import get_settings
 from app.data_audit_calendar import calendar_snapshot
-from app.database_connection import read_only_connection
+from app.database_connection import connection, read_only_connection
 from app.research_a_share_repository import (
+    archive_csi300_history,
     finish_refresh,
     publish_refresh,
     read_dataset,
@@ -28,19 +30,23 @@ from app.research_a_share_repository import (
     summarize_stock_pool,
     write_market_archive,
     write_price_archive,
+    write_dataset,
+    write_history_points,
 )
+from app.research_cn_market_layout import market_detail_definitions
 from app.research_data_schemas import (
     AShareBreadthSnapshot,
     AShareIndexHistoryPoint,
     AShareIndexSnapshot,
 )
 from app.research_equity_catalog import CN_REFERENCE_CODES, CN_THEME_CODES
-from app.research_provider_a_share import INDEX_DEFINITIONS
+from app.research_provider_a_share import MARKET_DETAIL_DEFINITIONS
 from app.research_provider_choice import choice_daily_close
 from app.research_service import _PROVIDER, collect_a_share_dashboard
 from app.research_write_lock import RESEARCH_DB_WRITE_LOCK
 
 _REFRESH_LOCK = asyncio.Lock()
+_MARKET_LAYOUT_CHANGED = asyncio.Event()
 _CHINA = ZoneInfo("Asia/Shanghai")
 _LOGGER = logging.getLogger(__name__)
 
@@ -393,7 +399,15 @@ def _crowding(
     )
 
 
-def _build_stock_rows(codes, quotes, histories, prior_by_code, member_by_code, trade_date):
+def _build_stock_rows(
+    codes, quotes, histories, prior_by_code, member_by_code, trade_date,
+    history_requested_codes=(),
+):
+    failed_history_codes = (
+        set(history_requested_codes) - set(histories)
+        if isinstance(histories, dict)
+        else set(codes)
+    )
     histories = histories if isinstance(histories, dict) else {}
     stored_histories = read_stored_stock_histories(
         [code for code in codes if code not in histories]
@@ -438,7 +452,11 @@ def _build_stock_rows(codes, quotes, histories, prior_by_code, member_by_code, t
         member = member_by_code.get(code)
         observed = _quote_date(quote)
         aligned = bool(history and observed and str(history[-1].observed_at) == observed)
-        status = "ready" if aligned and quote.return_pct is not None else "partial"
+        status = (
+            "ready"
+            if aligned and code not in failed_history_codes and quote.return_pct is not None
+            else "partial"
+        )
         if observed and trade_date and observed < trade_date:
             status = "stale"
         stock_rows.append(
@@ -476,13 +494,84 @@ def _build_stock_rows(codes, quotes, histories, prior_by_code, member_by_code, t
     return stock_rows, stock_history
 
 
+def _stale_index_codes(
+    rows: list[Any], trade_date: str, definitions=MARKET_DETAIL_DEFINITIONS
+) -> list[str]:
+    latest = {}
+    for row in rows:
+        raw = row.model_dump(mode="json", by_alias=True) if hasattr(row, "model_dump") else row
+        days = [str(point.get("observedAt", "")) for point in raw.get("history", [])]
+        latest[raw.get("code")] = max(days, default="")
+    return [code for code, _, _ in definitions if latest.get(code, "") != trade_date]
+
+
+def request_market_layout_refresh() -> None:
+    _MARKET_LAYOUT_CHANGED.set()
+
+
+def _publish_new_market_rows(run_id: str, rows: list[AShareIndexSnapshot]) -> None:
+    with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        snapshot = db.execute(
+            "SELECT payload_json, source, observed_at, status FROM research_a_share_dataset_snapshots "
+            "WHERE dataset='market_detail'"
+        ).fetchone()
+        if snapshot is None:
+            return
+        quotes = {row["code"]: row for row in json.loads(snapshot["payload_json"] or "[]")}
+        for row in rows:
+            if row.code in quotes:
+                continue
+            quotes[row.code] = row.model_dump(mode="json", by_alias=True)
+            write_history_points(
+                run_id, "index",
+                [(p.observed_at.isoformat(), row.code, p.model_dump(mode="json", by_alias=True)) for p in row.history],
+                source=row.history[-1].source_name or snapshot["source"], db=db,
+            )
+        write_dataset(
+            "market_detail", list(quotes.values()), source=snapshot["source"],
+            run_id=run_id, observed_at=snapshot["observed_at"], status=snapshot["status"], db=db,
+        )
+
+
+async def refresh_new_market_rows() -> None:
+    if _REFRESH_LOCK.locked():
+        return
+    async with _REFRESH_LOCK:
+        current = await asyncio.to_thread(read_dataset, "market_detail")
+        if current is None:
+            return
+        present = {row["code"] for row in current}
+        definitions = await asyncio.to_thread(market_detail_definitions)
+        pending = tuple(item for item in definitions if item[0] not in present)
+        if not pending:
+            return
+        run_id = "market-layout-" + uuid4().hex
+        await _start_refresh_locked(run_id, None)
+        try:
+            rows = await _collect(_PROVIDER.index_snapshots(pending), 180)
+            async with RESEARCH_DB_WRITE_LOCK:
+                await asyncio.to_thread(_publish_new_market_rows, run_id, rows)
+            await _finish_refresh_locked(run_id, "ready" if len(rows) == len(pending) else "partial")
+        except Exception as exc:
+            await _finish_refresh_locked(run_id, "error", error_code=type(exc).__name__)
+            _LOGGER.warning("A-share layout backfill failed: %s", type(exc).__name__)
+
+
 async def refresh_a_share_research(*, force: bool = False) -> str:
     """Collect once, then atomically publish snapshots, histories and run status."""
     if not force and not _scheduled_refresh_due():
         return "not_due"
     today = datetime.now(_CHINA).date().isoformat()
     latest = read_refresh_status()
-    if not force and latest and latest["status"] == "ready" and latest["targetTradeDate"] == today:
+    definitions = await asyncio.to_thread(market_detail_definitions)
+    if (
+        not force
+        and latest
+        and latest["status"] == "ready"
+        and latest["targetTradeDate"] == today
+        and not _stale_index_codes(read_dataset("market_detail") or [], today, definitions)
+    ):
         return "up_to_date"
     if _REFRESH_LOCK.locked():
         return "busy"
@@ -500,7 +589,7 @@ async def refresh_a_share_research(*, force: bool = False) -> str:
                 (sector_quotes, innovation, histories),
             ) = await asyncio.gather(
                 asyncio.gather(
-                    _collect(_PROVIDER.index_snapshots(), 180),
+                    _collect(_PROVIDER.index_snapshots(definitions), 180),
                     _collect(_PROVIDER.a_share_spot(), 180),
                     _collect(_PROVIDER.shenwan_memberships()),
                     _collect(_PROVIDER.short_term_emotion()),
@@ -521,7 +610,7 @@ async def refresh_a_share_research(*, force: bool = False) -> str:
                 current_codes = {row.code for row in indices}
                 missing = [
                     (code, name)
-                    for code, name, _ in INDEX_DEFINITIONS[:8]
+                    for code, name, _ in definitions
                     if code not in current_codes
                 ]
                 if missing:
@@ -546,6 +635,13 @@ async def refresh_a_share_research(*, force: bool = False) -> str:
                 else []
             )
             trade_date = max(dated) if dated else None
+            if trade_date and isinstance(indices, list):
+                stale_indices = _stale_index_codes(indices, trade_date, definitions)
+                if stale_indices:
+                    dashboard.market_detail.meta.status = "partial"
+                    dashboard.market_detail.meta.message = "指数未取得同日收盘历史：" + "、".join(
+                        stale_indices
+                    )
             dashboard.shenwan.meta.source_timestamp = (
                 datetime.fromisoformat(trade_date).replace(hour=15, tzinfo=_CHINA)
                 if trade_date
@@ -624,19 +720,13 @@ async def refresh_a_share_research(*, force: bool = False) -> str:
             if isinstance(indices, list):
                 for item in indices:
                     if item.code == "000300" and item.history:
-                        point = item.history[-1]
                         try:
-                            await _write_price_archive_locked(
-                                {
-                                    "instrument_code": "000300.SH",
-                                    "trade_date": point.observed_at,
-                                    "close": point.close,
-                                    "source_name": point.source_name
-                                    or dashboard.market_detail.meta.source,
-                                    "definition_version": "close-v1",
-                                    "payload": point,
-                                }
-                            )
+                            async with RESEARCH_DB_WRITE_LOCK:
+                                await asyncio.to_thread(
+                                    archive_csi300_history,
+                                    item.history,
+                                    dashboard.market_detail.meta.source,
+                                )
                         except Exception:
                             _LOGGER.warning("a_share_benchmark_archive_write_failed", exc_info=True)
             if sectors_closed and isinstance(sector_quotes, list):
@@ -716,6 +806,7 @@ async def refresh_a_share_research(*, force: bool = False) -> str:
                 prior_by_code,
                 member_by_code,
                 trade_date,
+                history_codes,
             )
             # Shared history storage also serves research baskets. These symbols
             # do not become the user's personal stock-pool selections.
@@ -912,6 +1003,8 @@ async def _run_periodic(interval_seconds: float) -> None:
     while True:
         result = None
         try:
+            _MARKET_LAYOUT_CHANGED.clear()
+            await refresh_new_market_rows()
             result = await refresh_a_share_research()
             if result in {"error", "partial"}:
                 status = read_refresh_status() or {}
@@ -930,4 +1023,11 @@ async def _run_periodic(interval_seconds: float) -> None:
             # A one-off database/provider/runtime error must not kill the in-process
             # scheduler permanently. The next interval retries from persisted state.
             _LOGGER.exception("A-share scheduled refresh cycle crashed; it will retry")
-        await asyncio.sleep(_next_refresh_delay(result, interval_seconds))
+        await _wait_for_layout_or_interval(_next_refresh_delay(result, interval_seconds))
+
+
+async def _wait_for_layout_or_interval(delay: float) -> None:
+    try:
+        await asyncio.wait_for(_MARKET_LAYOUT_CHANGED.wait(), delay)
+    except TimeoutError:
+        pass

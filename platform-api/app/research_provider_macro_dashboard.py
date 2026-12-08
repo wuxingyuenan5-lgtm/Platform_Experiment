@@ -55,6 +55,25 @@ class MacroDashboardResponse(ResearchApiModel):
     option_distribution: dict[str, Any] = Field(default_factory=dict)
     option_exposure: dict[str, OptionExposureSnapshot] = Field(default_factory=dict)
 
+    def select_groups(
+        self, groups: str | None, series_ids: str | None = None
+    ) -> MacroDashboardResponse:
+        if groups is None and series_ids is None:
+            return self
+        selected = set(groups.split(",")) if groups is not None else set(self.groups)
+        series = set(series_ids.split(",")) if series_ids is not None else None
+        # Share the immutable observations with the validated provider cache; do not
+        # copy or serialize unrelated histories for an individual chart request.
+        return self.model_copy(update={
+            "groups": {
+                key: value if series is None else [row for row in value if row.series_id in series]
+                for key, value in self.groups.items()
+                if key in selected
+            },
+            "option_distribution": self.option_distribution if "optionDistribution" in selected else {},
+            "option_exposure": self.option_exposure if "optionExposure" in selected else {},
+        })
+
     def apply_freshness(self, now: datetime | None = None) -> None:
         """Recheck observation age even when the producer leaves a valid old file.
 
@@ -132,6 +151,88 @@ class MacroDashboardResponse(ResearchApiModel):
         return result
 
 
+class DashboardGroupReader:
+    """Decode each artifact revision once; validate only requested chart groups."""
+    def __init__(self, path, domain):
+        from collections import OrderedDict
+        self.path, self.domain = path, domain
+        self.revision = None
+        self.document = None
+        self.views = OrderedDict()
+
+    def load(self, groups):
+        revision = local_json_revision(self.path)
+        if revision is None or revision != self.revision or self.document is None:
+            document = read_local_json(self.path)
+            if document.get("schemaVersion") != "1.0" or not any(document.get("groups", {}).values()):
+                raise ResearchProviderError(self.domain + "_dashboard_invalid_artifact")
+            self.document, self.revision = document, revision
+        key = tuple(sorted(set(groups.split(","))))
+        cached = self.views.get(key)
+        if cached and revision is not None and cached[0] == revision:
+            value = cached[1]
+        else:
+            document = self.document
+            selected = {**document, "groups": {k:v for k,v in document["groups"].items() if k in key},
+                "optionDistribution": document.get("optionDistribution", {}) if "optionDistribution" in key else {},
+                "optionExposure": document.get("optionExposure", {}) if "optionExposure" in key else {}}
+            value = MacroDashboardResponse.model_validate(selected)
+            self.views[key] = (revision, value)
+        self.views.move_to_end(key)
+        while len(self.views) > 32:
+            self.views.popitem(last=False)
+        value.apply_freshness()
+        return value
+
+    def retained(self, groups):
+        cached = self.views.get(tuple(sorted(set(groups.split(",")))))
+        return cached[1].stale_copy() if cached else None
+
+
+def _load_actual_inflation_momentum() -> list[MacroDashboardSeries]:
+    result = []
+    for series_id, symbol, label in (
+        ("us_cpi", "CPIAUCSL", "总体 CPI 环比"),
+        ("us_pce", "PCEPI", "总体 PCE 环比"),
+    ):
+        try:
+            source = MacroDashboardSeries.model_validate(
+                read_local_json(f"public/v1/macro/series/{series_id}.json")
+            )
+        except ResearchProviderError:
+            continue
+        if source.source_series_id != symbol or source.frequency != "monthly" or source.unit != "index":
+            continue
+        observations = []
+        previous_month = None
+        previous_value = None
+        for row in sorted(source.observations, key=lambda item: item.date):
+            day = datetime.fromisoformat(row.date).date()
+            month = day.year * 12 + day.month
+            value = None
+            if (
+                previous_month == month - 1
+                and previous_value is not None and previous_value > 0
+                and row.value is not None and row.value > 0
+            ):
+                value = ((row.value / previous_value - 1) * 100).quantize(Decimal("0.0001"))
+            observations.append(MacroDashboardObservation(date=row.date, value=value))
+            previous_month, previous_value = month, row.value
+        latest = next((row for row in reversed(observations) if row.value is not None), None)
+        if latest is not None:
+            result.append(source.model_copy(update={
+                "series_id": f"{series_id}_mom",
+                "label": label,
+                "unit": "percent",
+                "latest_value": latest.value,
+                "observation_date": latest.date,
+                "as_of": latest.date,
+                "methodology_version": "seasonally-adjusted-index-mom-v1",
+                "observations": observations,
+            }))
+    return result
+
+
 class MacroDashboardProvider:
     def __init__(self, *, timeout_seconds: float, user_agent: str) -> None:
         self._timeout_seconds = timeout_seconds
@@ -139,6 +240,7 @@ class MacroDashboardProvider:
         self._last_known_good: MacroDashboardResponse | None = None
         self._revision: tuple[str, int, int, int] | None = None
         self._load_lock = asyncio.Lock()
+        self._group_reader = DashboardGroupReader("public/v1/macro/dashboard.json", "macro")
 
     def _load(self) -> MacroDashboardResponse:
         path = "public/v1/macro/dashboard.json"
@@ -161,16 +263,34 @@ class MacroDashboardProvider:
         self._revision = revision
         return contract
 
-    async def get(self) -> MacroDashboardResponse:
+    async def get(self, groups: str | None = None) -> MacroDashboardResponse:
         async with self._load_lock:
             try:
                 # JSON decoding and Decimal validation must not block the API event loop.
+                if groups is not None:
+                    if "actualInflationMomentum" in groups.split(","):
+                        return await asyncio.to_thread(self._load_with_inflation_momentum, groups)
+                    return await asyncio.to_thread(self._group_reader.load, groups)
                 return await asyncio.to_thread(self._load)
             except Exception as exc:
+                if groups is not None:
+                    retained = self._group_reader.retained(groups)
+                    if retained is not None:
+                        return retained
                 if self._last_known_good is not None:
-                    return self._last_known_good.stale_copy()
+                    return self._last_known_good.select_groups(groups).stale_copy()
                 if isinstance(exc, ResearchProviderError):
                     raise
                 raise ResearchProviderError(
                     f"macro_dashboard_unavailable:{type(exc).__name__}"
                 ) from exc
+
+    def _load_with_inflation_momentum(self, groups: str) -> MacroDashboardResponse:
+        dashboard = self._group_reader.load(groups)
+        series = _load_actual_inflation_momentum()
+        result = dashboard.model_copy(update={
+            "groups": {**dashboard.groups, "actualInflationMomentum": series},
+            "status": "partial" if len(series) < 2 else dashboard.status,
+        })
+        result.apply_freshness()
+        return result

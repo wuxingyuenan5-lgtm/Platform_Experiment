@@ -54,13 +54,9 @@ Initialize-RetainedWebAssets -ReleaseRoot $ReleaseRoot -AssetRoot $AssetRoot
 foreach ($relativePath in $manifestFiles) {
   $sourcePath = Join-Path $BuildDist $relativePath
   Assert-File $sourcePath 'Manifest-listed Platform Web output'
-  $destinationPath = Join-Path $ReleaseDir $relativePath
-  $destinationDirectory = Split-Path -Parent $destinationPath
-  New-Item -ItemType Directory -Path $destinationDirectory -Force | Out-Null
-  Copy-Item -LiteralPath $sourcePath -Destination $destinationPath -Force
-  Copy-VersionedWebAsset -SourceRoot $BuildDist -AssetRoot $AssetRoot -RelativePath $relativePath
+  [void](Copy-WebReleaseOutput -SourceRoot $BuildDist -ReleaseRoot $ReleaseDir -AssetRoot $AssetRoot -RelativePath $relativePath)
 }
-Get-ChildItem -LiteralPath $BuildDist -Force | Where-Object { $_.Name -notin @('assets', 'manifest.json') } | Copy-Item -Destination $ReleaseDir -Recurse -Force
+Copy-WebReleasePublicOutput -SourceRoot $BuildDist -ReleaseRoot $ReleaseDir -AssetRoot $AssetRoot
 $caddyConfig = Join-Path $ReleaseRoot "$stamp.Caddyfile"
 $releaseForCaddy = $ReleaseDir.Replace('\', '/')
 $caddyText = (Get-Content -LiteralPath $Template -Raw).Replace('{$PLATFORM_WEB_RELEASE_DIR}', ('"' + $releaseForCaddy + '"'))

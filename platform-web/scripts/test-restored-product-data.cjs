@@ -15,7 +15,6 @@ const productionPages = [
   'src/views/strategy/management/index.vue',
   'src/views/strategy/funding-carry/index.vue',
   'src/views/strategy/spread-carry/index.vue',
-  'src/views/newsCalendar/index.vue',
   'src/views/settings/index.vue',
 ];
 
@@ -40,6 +39,14 @@ test('financial AI routes use the four current pages instead of the retired aggr
     assert.equal(routes.includes(page), true, `financial AI routes do not use ${page}`);
   }
   assert.doesNotMatch(routes, /financialAi\/index\.vue/);
+});
+
+test('news calendar legacy routes remain redirect-only', () => {
+  const routes = read('src/router/routes/modules/news.ts');
+  assert.doesNotMatch(routes, /component:\s*\(\)\s*=>\s*import\(['"]@\/views\/newsCalendar\/index\.vue/);
+  assert.match(routes, /redirect:\s*'\/hedge-board\/macro'/);
+  assert.match(routes, /redirect:\s*'\/financial-ai\/news-radar'/);
+  assert.match(routes, /redirect:\s*'\/hedge-board\/crypto\?view=wealth'/);
 });
 
 test('sample product data contract rejects actionable sample state', () => {

@@ -184,6 +184,9 @@ class AShareIndexSnapshot(ResearchApiModel):
     signal_3d: str | None = None
     signal_weekly: str | None = None
     spark: list[Decimal] = Field(default_factory=list)
+    spark_90d: list[Decimal] = Field(default_factory=list)
+    signals: dict[str, str | None] = Field(default_factory=dict)
+    observation_date: date | None = None
     history: list[AShareIndexHistoryPoint] = Field(default_factory=list)
 
 
@@ -244,6 +247,8 @@ class AShareMarketHistoryRow(ResearchApiModel):
     flat: int | None = Field(default=None, ge=0)
     limit_up: int | None = Field(default=None, ge=0)
     limit_down: int | None = Field(default=None, ge=0)
+    all_a_limit_up: int | None = Field(default=None, ge=0)
+    all_a_limit_down: int | None = Field(default=None, ge=0)
     total_amount_yuan: Decimal | None = Field(default=None, ge=0)
     amount_change_pct: Decimal | None = None
     market_breadth_pct: Decimal | None = None

@@ -8,7 +8,7 @@
     <div v-else class="etf-flow-panel__body">
       <div class="etf-flow-panel__header">
         <div
-          v-if="mode === 'chart' && days.length > 1"
+          v-if="days.length > 1"
           class="etf-flow-panel__range-buttons"
           role="group"
           :aria-label="`${assetLabel} ETF 历史范围`"
@@ -26,33 +26,20 @@
             >全部</button
           >
         </div>
-        <div class="etf-flow-panel__mode" role="group" aria-label="ETF 视图切换">
+        <div class="etf-flow-panel__mode">
           <button
             type="button"
-            :class="{ 'is-active': mode === 'chart' }"
-            aria-label="图表视图"
-            @click="mode = 'chart'"
+            :aria-pressed="mode === 'table'"
+            @click="mode = mode === 'chart' ? 'table' : 'chart'"
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <polyline points="1,12 5,8 8,10 11,4 15,6" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            :class="{ 'is-active': mode === 'table' }"
-            aria-label="表格视图"
-            @click="mode = 'table'"
-          >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <rect x="1.5" y="2" width="13" height="12" rx="1" />
-              <path d="M1.5 6h13M1.5 10h13M6 2v12M10 2v12" />
-            </svg>
+            {{ mode === 'table' ? '查看图表' : '查看数据' }}
           </button>
         </div>
       </div>
 
       <div v-if="mode === 'chart'" class="etf-flow-panel__chart-wrap">
         <svg
+          ref="motionPlot"
           class="etf-flow-panel__chart"
           :viewBox="`0 0 ${chart.width} ${chart.height}`"
           @mousemove="onChartMove"
@@ -93,34 +80,38 @@
             :y2="chart.zeroY"
             class="etf-flow-panel__zero"
           />
-          <rect
-            v-for="bar in chart.bars"
-            :key="bar.date"
-            :x="bar.x"
-            :y="bar.y"
-            :width="bar.width"
-            :height="bar.height"
-            :class="['etf-flow-panel__bar', { 'is-outflow': bar.value < 0 }]"
-            rx="1.5"
-          >
-            <title>{{ bar.date }}：{{ formatFlow(bar.value) }} {{ flowUnit }}</title>
-          </rect>
-          <path
-            v-if="showPrice && chart.priceLine"
-            :d="chart.priceLine"
-            class="etf-flow-panel__price-line"
-          />
-          <g v-if="showPrice && chart.hasPriceAxis">
-            <circle
-              v-for="point in chart.isolatedPrices"
-              :key="point.date"
-              :cx="point.x"
-              :cy="point.y"
-              r="2.5"
-              fill="#111111"
+          <g data-chart-kind="bar" :style="{ transformOrigin: `0px ${chart.zeroY}px` }">
+            <rect
+              v-for="bar in chart.bars"
+              :key="bar.date"
+              :x="bar.x"
+              :y="bar.y"
+              :width="bar.width"
+              :height="bar.height"
+              :class="['etf-flow-panel__bar', { 'is-outflow': bar.value < 0 }]"
+              rx="1.5"
             >
-              <title>{{ point.date }}：{{ assetLabel }} {{ formatPrice(point.price) }}</title>
-            </circle>
+              <title>{{ bar.date }}：{{ formatFlow(bar.value) }} {{ flowUnit }}</title>
+            </rect>
+          </g>
+          <g data-chart-kind="line">
+            <path
+              v-if="showPrice && chart.priceLine"
+              :d="chart.priceLine"
+              class="etf-flow-panel__price-line"
+            />
+            <g v-if="showPrice && chart.hasPriceAxis">
+              <circle
+                v-for="point in chart.isolatedPrices"
+                :key="point.date"
+                :cx="point.x"
+                :cy="point.y"
+                r="2.5"
+                fill="#111111"
+              >
+                <title>{{ point.date }}：{{ assetLabel }} {{ formatPrice(point.price) }}</title>
+              </circle>
+            </g>
           </g>
           <g v-for="tick in chart.xTicks" :key="tick.label">
             <text
@@ -164,13 +155,13 @@
             :aria-pressed="showPrice"
             :class="{ 'is-hidden': !showPrice }"
             @click="showPrice = !showPrice"
-            ><i class="is-price"></i>{{ assetLabel }} 价格（左轴）</button
+            ><i class="is-price"></i>{{ assetLabel }} 价格（美元 · 左轴）</button
           >
         </div>
         <div v-if="days.length > 1" class="etf-flow-panel__range">
           <div class="etf-flow-panel__range-labels" aria-hidden="true">
-            <span>{{ formatDate(days[startIndex]?.date) }}</span>
-            <span>{{ formatDate(days[endIndex]?.date) }}</span>
+            <span>{{ days[startIndex]?.date ?? '—' }}</span>
+            <span>{{ days[endIndex]?.date ?? '—' }}</span>
           </div>
           <div class="etf-flow-panel__range-viewport">
             <svg viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true">
@@ -207,43 +198,66 @@
         </div>
       </div>
 
-      <div v-else class="etf-flow-panel__table-wrap">
-        <table class="etf-flow-panel__table">
-          <thead>
-            <tr>
-              <th class="etf-flow-panel__corner">日期</th>
-              <th
-                v-for="ticker in tickers"
-                :key="ticker"
-                :class="{ 'is-total': ticker === 'Total' }"
-              >
-                {{ ticker }}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="day in displayDays" :key="day.date">
-              <th class="etf-flow-panel__date">{{ formatDate(day.date) }}</th>
-              <td
-                v-for="ticker in tickers"
-                :key="ticker"
-                :class="[
-                  'etf-flow-panel__cell',
-                  flowClass(day.flows[ticker]),
-                  { 'is-total': ticker === 'Total' },
-                ]"
-              >
-                {{ formatFlow(day.flows[ticker]) }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div v-else>
+        <p class="etf-table-meta"
+          >{{ days[startIndex]?.date }} — {{ days[endIndex]?.date }} · 日净流量（{{ flowUnit }}）</p
+        >
+        <div
+          class="etf-flow-panel__table-wrap"
+          role="region"
+          aria-label="日资金流明细"
+          tabindex="0"
+        >
+          <table class="etf-flow-panel__table">
+            <thead>
+              <tr>
+                <th class="etf-flow-panel__corner">日期</th><th>{{ assetLabel }}（美元）</th>
+                <th
+                  v-for="ticker in tickers"
+                  :key="ticker"
+                  :class="{ 'is-total': ticker === 'Total' }"
+                >
+                  {{ ticker }}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="day in displayDays" :key="day.date">
+                <th class="etf-flow-panel__date">{{ day.date }}</th>
+                <td>{{ day.price == null ? '—' : formatPrice(Number(day.price)) }}</td>
+                <td
+                  v-for="ticker in tickers"
+                  :key="ticker"
+                  :class="[
+                    'etf-flow-panel__cell',
+                    flowClass(day.flows[ticker]),
+                    { 'is-total': ticker === 'Total' },
+                  ]"
+                >
+                  {{ formatFlow(day.flows[ticker]) }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div
+          v-if="pages > 1"
+          class="etf-flow-panel__range-buttons etf-table-pages"
+          aria-label="资金流数据分页"
+        >
+          <button type="button" :disabled="tablePage === 0" @click="tablePage--">上一页</button>
+          <span>{{ tablePage + 1 }} / {{ pages }}</span>
+          <button type="button" :disabled="tablePage + 1 >= pages" @click="tablePage++"
+            >下一页</button
+          >
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+  import { useChartReveal } from '@/hooks/web/chartMotion';
   import { computed, onMounted, ref, watch } from 'vue';
 
   import {
@@ -279,7 +293,6 @@
 
   const tickers = computed(() => data.value?.tickers ?? []);
   const days = computed(() => data.value?.days ?? []);
-  const displayDays = computed(() => days.value.slice(-14).reverse());
   const assetLabel = computed(() => (props.asset === 'eth' ? 'ETH' : 'BTC'));
   const flowUnit = computed(() => data.value?.flowUnit || assetLabel.value);
   const startIndex = ref(0);
@@ -323,6 +336,31 @@
   );
 
   const visibleDays = computed(() => days.value.slice(startIndex.value, endIndex.value + 1));
+  const tablePage = ref(0);
+  const pages = computed(() => Math.ceil(visibleDays.value.length / 40));
+  const displayDays = computed(() => {
+    const end = visibleDays.value.length - tablePage.value * 40;
+    return visibleDays.value.slice(Math.max(0, end - 40), end).reverse();
+  });
+  watch([startIndex, endIndex], () => (tablePage.value = 0));
+
+  const motionPlot = ref<SVGElement>();
+  const reveal = useChartReveal(motionPlot);
+  watch(
+    [data, preset, showPrice, mode],
+    (current, previous) => {
+      if (
+        current[1] === null &&
+        previous &&
+        current[0] === previous[0] &&
+        current[2] === previous[2] &&
+        current[3] === previous[3]
+      )
+        return;
+      void reveal(visibleDays.value.length * 2);
+    },
+    { flush: 'post' },
+  );
 
   const chart = computed(() => {
     const width = 920;
@@ -437,12 +475,6 @@
     };
   });
 
-  function formatDate(iso?: string): string {
-    if (!iso) return '—';
-    const [, m, d] = iso.split('-');
-    return `${Number(m)}/${Number(d)}`;
-  }
-
   function setPreset(size: number | null) {
     preset.value = size;
     endIndex.value = maxIndex.value;
@@ -460,6 +492,7 @@
   }
 
   function onStartInput(event: Event) {
+    reveal.cancel();
     const value = Number((event.target as HTMLInputElement).value);
     if (!Number.isFinite(value)) return;
     preset.value = null;
@@ -467,6 +500,7 @@
   }
 
   function onEndInput(event: Event) {
+    reveal.cancel();
     const value = Number((event.target as HTMLInputElement).value);
     if (!Number.isFinite(value)) return;
     preset.value = null;
@@ -573,9 +607,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 34px;
-    height: 30px;
-    padding: 0;
+    min-height: 30px;
+    padding: 0 10px;
     border: 0;
     border-right: 1px solid var(--strategy-border, #dfe7f0);
     background: transparent;
@@ -585,23 +618,22 @@
     cursor: pointer;
   }
 
-  .etf-flow-panel__mode button:last-child {
-    border-right: 0;
-  }
-
-  .etf-flow-panel__mode button.is-active {
+  .etf-flow-panel__mode button[aria-pressed='true'] {
     background: var(--strategy-accent-soft, #eaf1ff);
     color: var(--strategy-accent-strong, #315bb8);
   }
 
-  .etf-flow-panel__mode svg {
-    width: 14px;
-    height: 14px;
-    stroke-width: 1.35;
-    stroke-linecap: round;
-    stroke: currentcolor;
-    fill: none;
-    stroke-linejoin: round;
+  .etf-table-meta {
+    margin-bottom: 6px;
+    color: #5e7186;
+    font-size: 12px;
+  }
+
+  .etf-table-pages {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
   }
 
   .etf-flow-panel__chart {

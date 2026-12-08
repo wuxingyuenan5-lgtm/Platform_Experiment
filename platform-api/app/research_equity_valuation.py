@@ -1,12 +1,14 @@
 """Index valuation charts built from separately attributed source series."""
 
 import json
+import sqlite3
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from app.research_choice_index_catalog import CSS_INDEX_SPECS
 from app.research_equity_metrics import number
 
 US_INDICES = [
@@ -20,6 +22,17 @@ CN_CHARTS = [
     ("000016", "上证50"),
     ("399006", "创业板指"),
     ("000688", "科创50"),
+    ("000905", "中证500"),
+    ("000852", "中证1000"),
+    ("000906", "中证800"),
+    ("399303", "国证2000"),
+    ("000015", "上证红利"),
+    ("399324", "深证红利"),
+    ("000010", "上证180"),
+    ("000009", "上证380"),
+    ("000903", "中证100"),
+    ("000922", "中证红利"),
+    ("000510", "中证A500"),
 ]
 
 
@@ -193,13 +206,14 @@ try:
     login=c.start()
     if login.ErrorCode: raise RuntimeError('Choice login:'+str(login.ErrorCode))
     result=c.csd(
-        '000300.SH,000016.SH,399006.SZ,000688.SH',
-        'CLOSE,PETTM,PBMRQ,PSTTM,PCFTTM,DIVIDENDYIELDTTM',sys.argv[1],sys.argv[2],
-        'Period=1,AdjustFlag=1,Order=1,Market=CNSESH,FillData=0,'
+        sys.argv[3],
+        'CLOSE,PETTM,PELYR,PBMRQ,PSTTM,PCFTTM,DIVIDENDYIELDTTM',sys.argv[1],sys.argv[2],
+        'Period='+sys.argv[4]+',AdjustFlag=1,Order=1,Market=CNSESH,FillData=0,'
         'DelType=1,RowIndex=2,RECVtimeout=60,Ispandas=1')
     if not isinstance(result,pd.DataFrame): raise RuntimeError('Choice csd:'+str(result.ErrorCode))
     records=[]
-    fields={'CLOSE':'close','PETTM':'pe','PBMRQ':'pb','PSTTM':'ps','PCFTTM':'pcf','DIVIDENDYIELDTTM':'dividend'}
+    fields={'CLOSE':'close','PETTM':'pe','PELYR':'peLyr','PBMRQ':'pb',
+            'PSTTM':'ps','PCFTTM':'pcf','DIVIDENDYIELDTTM':'dividend'}
     for column in fields: result[column]=pd.to_numeric(result[column],errors='coerce')
     for day,row in result.iterrows():
         record={'date':str(day)[:10].replace('/','-'),'code':row['CODES']}
@@ -207,8 +221,35 @@ try:
                        for col,field in fields.items()})
         records.append(record)
     print(json.dumps({'ok':True,'records':records},allow_nan=False))
+except Exception as exc:
+    print(json.dumps({'ok':False,'error':str(exc)}))
 finally:c.stop()
 """
+
+
+def query_choice_history(codes, start, end, *, period=1):
+    child = subprocess.run(
+        [
+            str(Path(sys.base_prefix) / "python.exe"), "-c", CHOICE_CHILD,
+            start.isoformat(), end.isoformat(), ",".join(codes), str(period),
+        ],
+        cwd=Path.home() / ".choice/EMQuantAPI_Python/python3",
+        capture_output=True,
+        text=True,
+        encoding="utf8",
+        errors="replace",
+        timeout=90,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    messages = [
+        json.loads(line) for line in child.stdout.splitlines() if line.startswith('{"ok":')
+    ]
+    if not messages:
+        raise RuntimeError("Choice child returned no structured response")
+    payload = messages[-1]
+    if not payload.get("ok"):
+        raise RuntimeError(payload.get("error", "Choice query failed"))
+    return payload
 
 
 def collect_choice_indices():
@@ -217,55 +258,67 @@ def collect_choice_indices():
     now = datetime.now(UTC)
     keys = ["choice_index_" + code for code, _ in CN_CHARTS]
     old = {key: read_artifact("sources/" + key) for key in keys}
-    if all(
-        d.get("fetchedAt") and now - datetime.fromisoformat(d["fetchedAt"]) < timedelta(hours=20)
-        for d in old.values()
-    ):
+    due = [
+        (code, name)
+        for code, name in CN_CHARTS
+        if choice_source_due(old["choice_index_" + code], now)
+    ]
+    if not due:
         return old
     local_now = datetime.now(ZoneInfo("Asia/Shanghai"))
     end = local_now.date()
     if (local_now.hour, local_now.minute) < (16, 15):
         end -= timedelta(days=1)
-    # Clamp the anniversary for a leap-day observation.
-    import calendar
-
-    start = end.replace(
-        year=end.year - 3, day=min(end.day, calendar.monthrange(end.year - 3, end.month)[1])
-    )
-    start += timedelta(days=1)
+    while end.weekday() >= 5:
+        end -= timedelta(days=1)
+    # Reuse the exchange calendar if available; do not query holiday gaps.
     try:
-        child = subprocess.run(
-            [
-                str(Path(sys.base_prefix) / "python.exe"),
-                "-c",
-                CHOICE_CHILD,
-                start.isoformat(),
-                end.isoformat(),
-            ],
-            cwd=Path.home() / ".choice/EMQuantAPI_Python/python3",
-            capture_output=True,
-            text=True,
-            encoding="utf8",
-            errors="replace",
-            timeout=90,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        payload = next(
-            json.loads(line) for line in child.stdout.splitlines() if line.startswith('{"ok": true')
-        )
+        from app.data_audit_calendar import calendar_snapshot
+        from app.database_connection import read_only_connection
+
+        with read_only_connection() as db:
+            calendar = calendar_snapshot(db, local_now.date().isoformat())
+        if calendar:
+            end = date.fromisoformat(max(d for d in calendar["days"] if d <= end.isoformat()))
+    except (ValueError, RuntimeError, OSError, sqlite3.Error):
+        pass
+    due = [
+        (code, name)
+        for code, name in due
+        if old["choice_index_" + code].get("schemaVersion") != 2
+        or old["choice_index_" + code].get("observationDate", "") < end.isoformat()
+    ]
+    if not due:
+        return old
+    start = choice_window_start(old, due, end)
+    try:
+        codes = [
+            code + (".CSI" if code == "000510" else ".SZ" if code.startswith("399") else ".SH")
+            for code, _ in due
+        ]
+        payload = query_choice_history(codes, start, end)
         digest = archive("choice_index_valuation", json.dumps(payload).encode(), now.isoformat())
-        for code, name in CN_CHARTS:
+        for code, name in due:
             rows = [
                 {k: v for k, v in r.items() if k != "code"}
                 for r in payload["records"]
                 if r["code"].split(".")[0] == code and r["close"] is not None
             ]
-            if not rows:
-                raise ValueError("Choice index history empty")
             key = "choice_index_" + code
+            if not rows:
+                old[key].update(
+                    status="stale" if old[key].get("rows") else "error",
+                    attemptedAt=now.isoformat(),
+                    error="Choice index history empty",
+                )
+                continue
             merged = {r["date"]: r for r in old[key].get("rows", [])}
-            merged.update({r["date"]: r for r in rows})
+            for row in rows:
+                merged.setdefault(row["date"], {}).update(
+                    {key: value for key, value in row.items() if value is not None}
+                )
             rows = [merged[d] for d in sorted(merged)]
+            backfill_digest = old[key].get("historyBackfillSha256")
             old[key] = dict(
                 id=key,
                 name="Choice / " + name,
@@ -275,17 +328,56 @@ def collect_choice_indices():
                 fetchedAt=now.isoformat(),
                 observationDate=rows[-1]["date"],
                 rawSha256=digest,
+                schemaVersion=2,
             )
+            if backfill_digest:
+                old[key]["historyBackfillSha256"] = backfill_digest
     except Exception as exc:
-        for d in old.values():
+        for code, _ in due:
+            d = old["choice_index_" + code]
             d.update(
                 status="stale" if d.get("rows") else "error",
                 attemptedAt=now.isoformat(),
-                error=type(exc).__name__,
+                error=type(exc).__name__ + ": " + str(exc)[:600],
             )
     for key, d in old.items():
         publish_artifact("sources/" + key, d)
     return old
+
+
+def choice_window_start(old, due, end):
+    """Testing bootstrap <=30 calendar days; existing histories are incremental."""
+    floor = end - timedelta(days=29)
+    starts = []
+    for code, _ in due:
+        document = old["choice_index_" + code]
+        latest = document.get("observationDate") or max(
+            (row["date"] for row in document.get("rows", [])), default=None
+        )
+        start = date.fromisoformat(latest) + timedelta(days=1) if latest else floor
+        # A new metric needs a small bootstrap, never another full history pull.
+        if document.get("schemaVersion") != 2:
+            start = floor
+        starts.append(max(floor, min(start, end)))
+    return min(starts)
+
+
+def choice_source_due(document, now):
+    attempt = document.get("attemptedAt")
+    retry_hours = 20 if "10001029" in document.get("error", "") else 1
+    if attempt and document.get("status") != "ready":
+        if timedelta(0) <= now - datetime.fromisoformat(attempt) < timedelta(hours=retry_hours):
+            return False
+    fetched = document.get("fetchedAt")
+    local = now.astimezone(ZoneInfo("Asia/Shanghai"))
+    close = local.replace(hour=16, minute=15, second=0, microsecond=0)
+    if fetched and local >= close and datetime.fromisoformat(fetched) < close:
+        return True
+    return not (
+        document.get("schemaVersion") == 2
+        and fetched
+        and timedelta(0) <= now - datetime.fromisoformat(fetched) < timedelta(hours=20)
+    )
 
 
 def build_valuation_charts(sources, market):
@@ -307,32 +399,114 @@ def build_valuation_charts(sources, market):
             status=doc.get("status", "no_data"),
         )
 
+    def closing_prices(doc):
+        return [
+            dict(date=r["date"], value=r["close"])
+            for r in doc.get("rows", [])
+            if (close := number(r.get("close"))) is not None and close > 0
+        ]
+
+    def pair_with_prices(item, prices, *, shared=False):
+        price_dates = {point["date"] for point in prices}
+        paired = [point for point in item["history"] if point["date"] in price_dates]
+        if paired:
+            item["history"] = paired
+            if not shared or len(paired) != len(prices):
+                paired_dates = {point["date"] for point in paired}
+                item["prices"] = [point for point in prices if point["date"] in paired_dates]
+        elif item["history"]:
+            item["prices"] = []
+        return item
+
     if market == "cn":
         for code, name in CN_CHARTS:
             official = sources.get("csi_history_" + code, {})
             choice = sources.get("choice_index_" + code, {})
-            primary = official if official.get("rows") else choice
-            metrics = [metric(primary, "pe", "历史 PE TTM", "pe")]
+            official_prices = closing_prices(official)
+            choice_prices = closing_prices(choice)
+            official_pe = pair_with_prices(
+                metric(official, "official_pe", "中证官方 PE TTM", "pe"), official_prices
+            )
+            choice_pe = pair_with_prices(
+                metric(choice, "pe", "历史 PE TTM · Choice", "pe"), choice_prices
+            )
+            # Coverage can differ across providers and their PE formulas differ.
+            # Use a whole series for each version, never append one PE series to another.
+            use_choice = not official.get("rows") or (
+                choice_pe.get("prices")
+                and official_pe.get("prices")
+                and choice_pe["history"][0]["date"] < official_pe["history"][0]["date"]
+            )
+            if use_choice:
+                metrics = [choice_pe]
+                prices = choice_prices
+                if len(choice_pe.get("prices", [])) == len(prices):
+                    choice_pe.pop("prices", None)
+            else:
+                metrics = [{**official_pe, "id": "pe", "label": "历史 PE TTM"}]
+                prices = official_prices
             metrics += [
-                metric(choice, k, label, k, "%" if k == "dividend" else "倍")
+                pair_with_prices(
+                    metric(choice, k, label, k, "%" if k == "dividend" else "倍"),
+                    prices,
+                    shared=True,
+                )
                 for k, label in [
                     ("pb", "PB MRQ"),
                     ("ps", "PS TTM"),
                     ("pcf", "PCF TTM"),
                     ("dividend", "股息率 TTM"),
+                    ("peLyr", "静态 PE LYR"),
                 ]
             ]
-            prices = [
-                dict(date=r["date"], value=r.get("close"))
-                for r in primary.get("rows", [])
-                if r.get("close") is not None
+            if use_choice and official_pe["history"]:
+                metrics.append(official_pe)
+            if code == "000510" and use_choice:
+                for item in metrics:
+                    if item["id"] != "official_pe":
+                        item["description"] = "中证A500于2024-09-23发布，发布前的观测为来源回算。"
+            charts.append(dict(id=code, name=name, prices=prices, metrics=metrics))
+        for code, name, _, _ in CSS_INDEX_SPECS:
+            document = sources.get("choice_index_" + code, {})
+            if not document.get("rows"):
+                continue
+            prices = closing_prices(document)
+            metrics = [
+                {
+                    **pair_with_prices(metric(document, key, label, key, unit), prices, shared=True),
+                    "rankFrequency": "month",
+                }
+                for key, label, unit in (
+                    ("pe", "PE TTM · Choice CSS", "倍"),
+                    ("peLyr", "PE LYR · Choice CSS", "倍"),
+                    ("pb", "PB MRQ · Choice CSS", "倍"),
+                    ("ps", "PS TTM · Choice CSS", "倍"),
+                    ("dividend", "近12个月股息率 · Choice CSS", "%"),
+                )
             ]
             charts.append(dict(id=code, name=name, prices=prices, metrics=metrics))
     else:
+        factset = sources.get("us_earnings", {})
+        forward_pe = [
+            {"date": report["reportDate"], "value": report["valuation"]["forward12mPe"]}
+            for report in reversed(factset.get("reports", []))
+            if number(report.get("valuation", {}).get("forward12mPe")) is not None
+        ]
         for key, name, _ in US_INDICES:
             metrics = []
             if key == "sp500":
                 metrics = [metric(sources.get("us_pe", {}), "pe", "历史 PE TTM", "pe")]
+                if forward_pe:
+                    factset_source = {
+                        "rows": forward_pe,
+                        "name": "FactSet Earnings Insight",
+                        "url": "https://www.factset.com/earningsinsight",
+                        "status": factset.get("status", "no_data"),
+                    }
+                    metrics.append(
+                        metric(factset_source, "peForwardNtm", "前瞻 PE NTM")
+                        | {"rankFrequency": "week"}
+                    )
                 metrics += [
                     metric(
                         sources.get("us_sp500_" + k, {}),

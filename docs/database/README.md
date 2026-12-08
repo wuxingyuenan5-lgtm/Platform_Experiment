@@ -6,7 +6,7 @@ SQLite remains the approved local Platform database. This document owns persiste
 
 | Class | Examples |
 |---|---|
-| Reference/master | legal entity, fund, strategy, venue, account, instrument |
+| Reference/master | legal entity, fund, strategy, venue, account, instrument, contract specification and bindings |
 | Identity/access | users, sessions and recovery tickets |
 | Command/execution | trade commands, orders, batches and Runtime evidence |
 | Operational projection | monitoring positions, PnL and exit plans |
@@ -14,8 +14,18 @@ SQLite remains the approved local Platform database. This document owns persiste
 | Formal projection | formal positions, PnL and NAV |
 | Risk/approval | Kill Switch, execution risk and Live Trading Session |
 | Reconciliation/operations | differences, reports, alerts and recovery evidence |
+| Read model/cache | freshness-labelled dashboard summaries and replaceable provider caches |
 
-A table has one owner and one authority class.
+A table has one owner and one authority class. Platform-owned reference and master records retain audited mutations.
+
+Command and journal records preserve idempotent lifecycle evidence and explicit unknown results. Immutable financial facts retain source identities and content-hash conflict detection. Operational projections support low-latency monitoring. Formal projections are rebuildable from immutable facts and keep the rules in the [financial facts contract](../contracts/FINANCIAL_FACTS.md). SQL snapshots under `references/database/` preserve historical evidence.
+
+## Numerical and temporal rules
+
+- Exchange money, price, quantity, multiplier and FX values as exact decimal strings with explicit currencies or units.
+- Keep source time, ingestion time and data-quality state on financial and external records. Preserve missing values, native timestamps and trading calendars.
+- Treat stablecoin and fiat amounts as separate currencies unless the owning contract defines the conversion.
+- Record corrections as new facts, differences or audited adjustments. Display and caching preserve financial fact authority.
 
 ## Shared infrastructure
 
@@ -55,6 +65,14 @@ concurrent identical request returns the winning persisted plan; it cannot publi
 second batch. This changes transaction duration, not schema or financial facts.
 
 ## Migration rules
+
+Migration 48 (`trade-command-symbol-identity`) adds nullable `trade_commands.symbol`.
+New commands store the submitted symbol before dispatch. Existing commands are
+backfilled only when their order evidence contains one distinct symbol; absent or
+ambiguous evidence remains NULL and replay fails closed. Orders and financial
+facts remain unchanged. Apply through the normal initializer; forward-fix rather
+than editing applied migration checksums. The 11月4日 repair was verified on isolated
+databases; this does not assert that the resident business database was migrated.
 
 1. Never edit an applied migration.
 2. Add one monotonic version with a stable name and checksum.
@@ -108,6 +126,8 @@ inspection; never merge or delete them as part of a structure check.
 
 ## A-share schema version 21
 
+The refresh-run table records each collection attempt. The dataset snapshots hold the latest normalized payloads, and the history table holds chart, hot-stock, Shenwan and BTC/gold intraday cumulative-volatility observations. These records retain source, fetch time, status and refresh-run provenance. The frontend reads this research projection exclusively through Platform API.
+
 Version 20 remains immutable. Version 21 rebuilds the three research tables under their status checks and refresh-run foreign keys, repairing databases originally created by the retired repository DDL guard. Valid rows are copied unchanged; invalid statuses or orphan references abort and roll back the migration rather than being discarded. Migration DDL and its ledger entry share a savepoint.
 
 `research_a_share_pool_config` is a singleton configuration row with ordered codes, version and update time. It imports the existing core-pool membership once. Market snapshots retain their own source and observation times; membership edits do not manufacture fresh prices. Personal focus uses authenticated `user_id` and optimistic `row_version` in the existing watchlist owner. The legacy global focus snapshot is retained but is not distributed to every account.
@@ -137,6 +157,10 @@ The Owner-authorized local maintenance on 2026-09-08 subsequently backed up both
 Version 24 adds `account_capital_movements` (native evidence, scope and nullable classified amount), `account_capital_coverage` (successful bounded reads), `account_capital_sync` (independent attempt/error state), and `account_valuation_rates` (timestamped USD rates). Version 25 records valuation source provenance. Amounts/rates remain decimal strings and timestamps UTC; unknown classification is null. Additive migrations preserve existing account, execution and accounting rows. Bybit UTA/Funding and MT5 history backfill starts at the earliest local equity observation. These tables support monitoring only; calculation semantics belong to `../contracts/LIVE_ACCOUNT_OBSERVABILITY.md`.
 
 
+## Account history read progress version 29
+
+Migration 29 adds `account_read_jobs`, keyed by `(account_id, job)`, for attempt/success times and failure state in history and settlement reads. Current observation status stays in `account_sync_status` and capital-history health in `account_capital_sync`. Snapshots retain coverage, full-audit time, observed read time and window duration for incremental reads across restarts. These records report read progress.
+
 ## Strategy research schema version 30
 
 Migration 30 is additive under the existing initializer and checksum ledger. `strategy_research_repository.py` owns `research_strategy_parts`, `research_strategy_capture`, `research_strategy_experiments` and `research_strategy_drafts`. They are research metadata, not financial facts, commands or a second trading ledger. Runtime never opens the Platform database.
@@ -147,9 +171,11 @@ The 2026-10-28 approved reclamation only removes sealed active-spool segments st
 
 SQLite journal mode and synchronous settings are not weakened. The ingest guard requires FULL or stronger; WAL additionally requires an upstream WAL-reset-fixed SQLite release (3.51.3+, the 3.50.7 branch or the 3.44.6 branch). Check the actually loaded library, not the sqlite CLI version. Existing DELETE/FULL installations need no WAL migration.
 
-Research backup first snapshots the configured research SQLite, then copies exactly its sealed shard and experiment-artifact references with checksums. `scripts/strategy_research_ops.py verify-backup` checks integrity and manifest consistency in an isolated read-only restore. It does not copy an active spool as if it were sealed, or roll back a live trading database. Large result payloads remain in Parquet; SQLite keeps task status/summary/reference. Cancellation is checked during bounded computation; interrupted running tasks return to queued on restart. Rollback is disabling the two research lifecycle flags while preserving additive tables/files; original business database restoration requires controlled maintenance.
+Research backup first snapshots the configured research SQLite and reads its sealed shard and experiment-artifact references. Under a backup parent, each SHA-256 is stored once in `.research-backup-objects/`. Each new package contains its own `platform.db` and `manifest.json`, with the original shard filenames hard-linked to read-only objects on the same filesystem. The archive inputs and the packaged bytes are verified against the catalog. Existing flat packages with independent files use the same verification and restore layout. Operators can make independent byte copies for an isolated restore or a separate backup device.
 
 `VG_STRATEGY_RESEARCH_DATABASE_PATH`, when set, selects the separate research catalog, projections, cursors, private drafts and experiments through `strategy_research_database.py`; unset hosts retain their existing business-store location. A configured missing destination fails instead of creating empty history. Cutover is an explicit offline copy that preserves source tables, indexes and manifest rowids; it is not a new service or trading ledger. Business initialization still owns its ordered schema migrations; the copy does not introduce an independent migration authority. Back up both business and research databases plus referenced Parquet. The research package's legacy filename `platform.db` does not establish business backup coverage. Current host paths, verified backup locations and recovery across reclaimed spool coverage belong to the [Runbook](../operations/RUNBOOK.md#research-database-and-acknowledged-spool-recovery-2026-10-28).
+
+The API applies the funding basis conversion once to the configured research SQLite before serving research or starting its worker. The transaction converts projections, their cursor tail, draft parameters and experiment inputs, then records `funding-spot-minus-perpetual.v1` in `research_strategy_storage_migrations`. Create and verify an online backup of the configured research SQLite before the first restart with this change. Original Parquet remains sealed, so historical artifact readers convert the prior sign according to the [research data contract](../contracts/RESEARCH_DATA.md#strategy-pretrade-research-v1).
 
 
 ## Strategy research serving projection version 31
@@ -186,15 +212,19 @@ Migration 44 adds date/window indexes and the audit-owned `data_audit_history_ch
 
 `data_audit_history.py` owns these rebuildable audit records and the private research-table copy/report. A failed copy or scan cannot replace the last completed snapshot; source identity and baseline age are checked when results are consumed. Full scans never open account or execution tables. The research copy is not a full business backup and its structure check does not prove original-database physical integrity. Rollback preserves additive tables and triggers or uses a forward migration; applied migration SQL/checksums must not be edited. No source observations, trading facts, authentication policies, journal mode or synchronous settings change. Scheduling and coverage boundaries are owned by the [Runbook](../operations/RUNBOOK.md#persisted-audit-results).
 
-## Execution step timeline migration 46
+## Personal workspace migration 47
 
-Migration 46 adds `execution_steps`, an append-only table owned by `app/execution_steps.py`. One row is written per execution stage for one attempt: `trace_id`, optional `batch_id` / `order_id` / `command_id`, a per-trace `sequence`, `stage`, `status` (`passed`, `blocked`, `failed`, `info`), stable `reason_code`, original `reason_detail`, `status_code`, `duration_ms`, a small `payload_json` context and `occurred_at`. Three indexes cover trace, batch and order lookups.
+Migration 47 adds `user_workspace_documents(user_id, kind, payload_json, row_version, updated_at)` with the authenticated user foreign key and `(user_id,kind)` primary key. `cards` and `events` are private display/editor configuration, never shared market observations. Saves use a short optimistic-version transaction; stale writes return409 and retain previous data. Permission loss hides stored cards in both read and save responses without removing their original configuration. No historical research or financial rows are rewritten; standard business backup includes this table.
+
+## Execution step timeline migration 51
+
+Migration 51 adds `execution_steps`, an append-only table owned by `app/execution_steps.py`. One row is written per execution stage for one attempt: `trace_id`, optional `batch_id` / `order_id` / `command_id`, a per-trace `sequence`, `stage`, `status` (`passed`, `blocked`, `failed`, `info`), stable `reason_code`, original `reason_detail`, `status_code`, `duration_ms`, a small `payload_json` context and `occurred_at`. Three indexes cover trace, batch and order lookups.
 
 The rows are diagnostic evidence, not trading state: the trading path never reads them back and the recorder is fail-open, so a failed write cannot change an order outcome. Rejected attempts are recorded even when no order row exists, which is why the table has no foreign key to `orders`. `GET /api/v1/trading/execution-steps` returns the ordered timeline; retention follows the same local maintenance window as other operational logs.
 
-## Execution record migration 47
+## Execution record migration 52
 
-Migration 47 makes the full open/close chain durable and queryable instead of leaving it to be re-joined from six tables at read time.
+Migration 52 makes the full open/close chain durable and queryable instead of leaving it to be re-joined from six tables at read time.
 
 `execution_records` holds one row per execution batch across both strategy lines. It stores the strategy key, action, direction, status, primary-leg symbol/quantity/average price, fee total and currency, the per-currency fee breakdown, notional, leg counts, ordered leg details, the batch risk row, the owning instruction, the correlated trace id and a peer record id that links a close back to its open (and vice versa). `total_fees` is always the sum of the legs: a fee charged in the base asset (a spot buy paying in BTC) is valued at its fill price and kept as `fee_breakdown_json` with the native receipt, the converted amount and an `estimated` flag. `realized_pnl`, `funding_fees` and `accounting_json` (v50) cache the bookkeeping snapshot computed by `app/funding_accounting.py`: gross fill, quote-asset fee, base-asset fee, net inventory, cash flow and all-in unit price per leg, the funding settlement (or the reason it is not known yet) and, when the counterpart exists, the open/close basis comparison with the realised result. They are a cache — the detail endpoint recomputes the same block from current evidence. A unique index on `batch_id` makes projection idempotent; `app/execution_records.py` upserts and is fail-open, so a projection error can never change an order outcome. Rows are refreshed when a batch reaches a terminal stage and again whenever the list or detail endpoint runs, which covers a crashed worker or an interrupted recovery; the detail endpoint also projects a batch that has no row yet instead of answering 404, and projecting a close refreshes the cached books of its open.
 
@@ -204,8 +234,12 @@ Migration 47 makes the full open/close chain durable and queryable instead of le
 
 The tables are additive. Rollback is a forward migration, not an edit to applied SQL: projection can simply be stopped without touching trading facts.
 
-## Funding attempt quote snapshot migration 48
+## Funding attempt quote snapshot migration 53
 
-Migration 48 adds `quote_bid`, `quote_ask` and `quote_at` to `funding_perpetual_attempts`. The orchestrator already read an authoritative book to price an attempt and then discarded it, so a completed chase or FOK could not be reviewed against the quote it was priced from. Each attempt now records the bid/ask and the read time in the same insert that declares the attempt, before any order is dispatched.
+Migration 53 adds `quote_bid`, `quote_ask` and `quote_at` to `funding_perpetual_attempts`. The orchestrator already read an authoritative book to price an attempt and then discarded it, so a completed chase or FOK could not be reviewed against the quote it was priced from. Each attempt now records the bid/ask and the read time in the same insert that declares the attempt, before any order is dispatched.
 
 The columns are nullable and historical rows stay empty, which the execution-record detail reports as `unverified` rather than compliant or non-compliant. They are read-time evidence only: nothing prices, sizes, retries or reconciles from them, and the attempt's own `limit_price` remains the submitted value. Additive; rollback is a forward migration.
+> Renumbered from 46–48: main published its own 46–48 (research-history index,
+> personal workspace documents, trade-command symbol identity) while this branch was
+> out, so the dev-side migrations moved above the shared range.
+

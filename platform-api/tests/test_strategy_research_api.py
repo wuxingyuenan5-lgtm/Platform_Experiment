@@ -21,8 +21,6 @@ def publish(batch):
     return result
 
 
-
-
 @pytest.fixture
 def client(tmp_path):
     get_settings().strategy_research_path = str(tmp_path / "archive")
@@ -53,7 +51,65 @@ def test_empty_data_and_scenario_without_fake_market(client):
     }
     response = client.post("/api/v1/research/strategies/scenario", json=body)
     assert response.status_code == 200, response.text
-    assert response.json()["data"]["netPnl"] == "4.000000000000000002"
+    assert response.json()["data"]["netPnl"] == "-4.000000000000000002"
+
+
+def test_funding_analysis_windows_pair_only_matching_prices_and_keep_borrow_missing(client):
+    import json
+
+    from app.strategy_research_database import connection
+    from app.strategy_research_projection import DAY_MS, HOUR_MS
+
+    url = "/api/v1/research/strategies/funding/analysis"
+    groups = client.get(url).json()["data"]["groups"]
+    assert [group["label"] for group in groups] == ["主流加密", "商品", "美股及ETF", "A股相关"]
+    assert sum(len(group["symbols"]) for group in groups) == 16
+    assert client.get(url, params={"symbol": "UNKNOWN"}).status_code == 422
+    stamp = (int(datetime.now(UTC).timestamp() * 1000) // DAY_MS - 1) * DAY_MS
+    with connection() as db:
+        for kind, entity, at, value in (
+            ("funding_research_candle", "ETHUSDT:spot:trade:60", stamp, "3001.25"),
+            ("funding_research_candle", "ETHUSDT:linear:trade:60", stamp, "3000.00"),
+            ("funding_research_candle", "ETHUSDT:linear:index:60", stamp, "3000.25"),
+            ("funding_research_candle", "ETHUSDT:linear:trade:60", stamp + HOUR_MS, "3003"),
+            ("funding_research_candle", "ETHUSDT:linear:trade:D", stamp - 100 * DAY_MS, "2500"),
+            ("funding_settlement", "ETHUSDT", stamp - 15 * DAY_MS, "0.0003"),
+            ("funding_settlement", "ETHUSDT", stamp - 1_000, "0.0001"),
+        ):
+            payload = (
+                {"close": value, "closeTimeMs": at}
+                if kind == "funding_research_candle"
+                else {"payload": {"fundingRateTimestamp": at, "fundingRate": value}}
+            )
+            db.execute(
+                "INSERT INTO research_strategy_projection VALUES (?,?,?,?)",
+                (kind, entity, at, json.dumps(payload)),
+            )
+    params = {"symbol": "ETH", "window": "7d"}
+    trend = client.get(url, params={**params, "view": "trend"}).json()["data"]
+    assert len(trend["funding"]) == 1 and trend["stats"]["total"] == "0.0004"
+    assert len(trend["price"]) == 2
+    basis = client.get(url, params={**params, "view": "basis"}).json()["data"]
+    assert basis["bucketMs"] == 900_000
+    assert basis["basis"] == [
+        {"at": stamp - 900_000, "closeBasis": "1.25", "spotIndex": "1.00", "perpIndex": "-0.25"}
+    ]
+    for resolution, millis in [
+        ("5m", 300_000),
+        ("15m", 900_000),
+        ("1h", HOUR_MS),
+        ("4h", 4 * HOUR_MS),
+        ("1d", DAY_MS),
+    ]:
+        for view in ("trend", "basis", "borrow", "oi"):
+            data = client.get(
+                url, params={**params, "view": view, "resolution": resolution}
+            ).json()["data"]
+            assert data["bucketMs"] == millis
+    assert client.get(url, params={**params, "resolution": "1m"}).status_code == 422
+    long = client.get(url, params={**params, "view": "trend", "window": "3y"}).json()["data"]
+    assert long["price"][0][1] == "2500"
+    assert client.get(url, params={**params, "view": "borrow"}).json()["data"]["borrow"] == []
 
 
 def test_funding_basis_all_series_are_returned_from_one_backend_route(client, monkeypatch):
@@ -69,11 +125,15 @@ def test_funding_basis_all_series_are_returned_from_one_backend_route(client, mo
     monkeypatch.setattr(
         routes,
         "read_projection",
-        lambda kind, entity=None, *args, **kwargs: [btc_row]
-        if kind in {"spread_valid", "spread_all"}
-        else ([dict(btc_row, ohlc={"midSpread": {"close": "2.5"}})]
-              if kind == "funding_basis" and entity == "ETH"
-              else [])
+        lambda kind, entity=None, *args, **kwargs: (
+            [btc_row]
+            if kind in {"spread_valid", "spread_all"}
+            else (
+                [dict(btc_row, ohlc={"midSpread": {"close": "2.5"}})]
+                if kind == "funding_basis" and entity == "ETH"
+                else []
+            )
+        ),
     )
 
     response = client.get(

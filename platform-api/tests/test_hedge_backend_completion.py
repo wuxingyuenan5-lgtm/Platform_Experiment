@@ -125,6 +125,8 @@ def test_partial_refresh_keeps_missing_symbol_stale(db, monkeypatch):
     ],
 )
 def test_artifact_failure_marks_cached_values_stale(monkeypatch, module, provider_class):
+    revision = [1]
+    monkeypatch.setattr(module, "local_json_revision", lambda _: ("fixture", revision[0], 1, 1))
     payload = {
         "schemaVersion": "1.0",
         "status": "ready",
@@ -154,6 +156,7 @@ def test_artifact_failure_marks_cached_values_stale(monkeypatch, module, provide
         raise ResearchProviderError("missing")
 
     monkeypatch.setattr(module, "read_local_json", fail)
+    revision[0] += 1
     retained = asyncio.run(provider.get())
     assert retained.status == "stale"
     assert retained.groups["test"][0].is_stale
@@ -224,6 +227,51 @@ def test_layout_routes_use_authenticated_owner_and_validate_market(db):
     assert client.get(path).json()["groups"] is None
     app.dependency_overrides[require_principal] = lambda: Principal("other", (), "session")
     assert client.get(path).status_code == 403
+
+
+def test_saved_cn_layout_backfills_history_and_joins_next_close(db, monkeypatch):
+    from app import research_a_share_refresh as cn
+    from app.research_a_share_repository import read_dataset, read_index_history, start_refresh, write_dataset
+    from app.research_cn_market_layout import market_detail_definitions, resolve_layout_instrument
+    from app.research_data_schemas import AShareIndexHistoryPoint, AShareIndexSnapshot
+    from app.research_provider_a_share import MARKET_DETAIL_DEFINITIONS
+
+    user = create_initial_ceo(username="cn-layout-owner", password="correct horse battery staple")
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_principal] = lambda: Principal(user.id, ("admin",), "session")
+    data = [
+        {"code": code, "history": [{"observedAt": "2026-11-27", "close": "100"}]}
+        for code, _, _ in MARKET_DETAIL_DEFINITIONS
+    ]
+    start_refresh("market-layout-fixture", None)
+    write_dataset("market_detail", data, source="fixture", run_id="market-layout-fixture", observed_at="2026-11-27")
+    monkeypatch.setattr(cn, "_REFRESH_LOCK", asyncio.Lock())
+    monkeypatch.setattr(cn, "_MARKET_LAYOUT_CHANGED", asyncio.Event())
+    monkeypatch.setattr(cn, "RESEARCH_DB_WRITE_LOCK", asyncio.Lock())
+    path = "/api/v1/me/research-market-layout/aShare"
+    response = TestClient(app).put(path, json={"expectedVersion": 0, "groups": [{
+        "label": "个股",
+        "rows": [{"id": "pingan", "name": "平安银行", "symbol": "000001.SZ"}],
+    }]})
+    assert response.status_code == 200
+    assert cn._MARKET_LAYOUT_CHANGED.is_set()
+    assert resolve_layout_instrument({"symbol": "000001"})[2] == "sh000001"
+    assert resolve_layout_instrument({"symbol": "000001", "tvSymbol": "SZSE:000001"})[2] == "sz000001"
+
+    async def collect(definitions):
+        assert definitions == (("000001.SZ", "000001", "sz000001"),)
+        return [AShareIndexSnapshot(
+            code="000001.SZ", name="000001", source_symbol="sz000001", close=Decimal("12"),
+            history=[AShareIndexHistoryPoint(observed_at=date(2026, 11, 27), close=Decimal("12"))],
+        )]
+
+    monkeypatch.setattr(cn._PROVIDER, "index_snapshots", collect)
+    asyncio.run(cn.refresh_new_market_rows())
+    current = read_dataset("market_detail")
+    assert not cn._stale_index_codes(current, "2026-11-27", market_detail_definitions())
+    assert "000001.SZ" in cn._stale_index_codes(current, "2026-11-30", market_detail_definitions())
+    assert read_index_history("000001.SZ")[0]["observedAt"] == "2026-11-27"
 
 
 def test_partial_market_snapshot_has_one_source_specific_audit_check(db, monkeypatch):

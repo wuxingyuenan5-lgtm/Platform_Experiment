@@ -95,8 +95,12 @@ class FreeResearchProvider:
     async def market_activity(self) -> AShareBreadthSnapshot:
         return await self._a_share.market_activity()
 
-    async def index_snapshots(self) -> list[AShareIndexSnapshot]:
-        return await self._a_share.index_snapshots()
+    async def index_snapshots(
+        self, definitions: tuple[tuple[str, str, str], ...] | None = None
+    ) -> list[AShareIndexSnapshot]:
+        if definitions is None:
+            return await self._a_share.index_snapshots()
+        return await self._a_share.index_snapshots(definitions)
 
     async def shenwan_memberships(self) -> list[ShenwanMembership]:
         return await self._a_share.shenwan_memberships()

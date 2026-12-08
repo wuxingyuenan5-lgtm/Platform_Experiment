@@ -3,10 +3,32 @@
 from datetime import timedelta
 from decimal import ROUND_CEILING, Decimal
 
-from app.strategy_research_schemas import Scenario
-from app.strategy_research_series import exact_math
+from app.strategy_research_schemas import CrossSpreadScenario, Scenario
+from app.strategy_research_series import buys_pair_value, exact_math
 
 ZERO = Decimal("0")
+
+
+def price_cash(quantity, entry, exit, buy):
+    return quantity * (exit - entry) * (1 if buy else -1)
+
+
+def break_even(quantity, entry, other_cash, buy):
+    return entry - other_cash / quantity * (1 if buy else -1)
+
+
+@exact_math
+def cross_spread_scenario(request: CrossSpreadScenario):
+    buy = buys_pair_value("cross-gold", request.direction)
+    q, entry = request.quantity, request.entrySpread
+    price = price_cash(q, entry, request.exitSpread, buy)
+    fees, execution, carry = request.tradingFees, request.additionalExecutionCost, request.carryCash
+    other = carry - fees - execution if None not in (carry, fees, execution) else None
+    return {
+        "pricePnl": str(price),
+        "netPnl": str(price + other) if other is not None else None,
+        "breakEvenExitSpread": str(break_even(q, entry, other, buy)) if other is not None else None,
+    }
 
 
 @exact_math
@@ -40,8 +62,9 @@ def borrow_cash(profile, opened, closed):
 @exact_math
 def scenario(request: Scenario):
     q = request.quantity
-    buy = request.direction == "buy_spread"
-    price = q * (request.exitSpread - request.entrySpread) * (1 if buy else -1)
+    buy_perpetual = request.direction == "buy_spread"
+    buy = buys_pair_value(request.pairId, request.direction)
+    price = price_cash(q, request.entrySpread, request.exitSpread, buy)
     warnings = ["touch_is_not_fill", "scenario_not_realized_performance"]
     if request.fxAssumption == "explicit_1_to_1":
         warnings.append("USD_USDT_1_to_1_assumption_not_observed_cash_fx")
@@ -82,7 +105,7 @@ def scenario(request: Scenario):
             known = False
             warnings.append("settlement_mark_unknown_normalized_rate_only")
             continue
-        cash = q * event.mark * event.rate * (-1 if buy else 1)
+        cash = q * event.mark * event.rate * (-1 if buy_perpetual else 1)
         if event.markQuality != "exact":
             warnings.append("funding_mark_estimated_or_scenario")
         if boundary:
@@ -149,7 +172,7 @@ def scenario(request: Scenario):
             net_range = [str(price + other + low), str(price + other + high)]
         if funding is not None:
             net = price + funding + other
-            breakeven = request.entrySpread - (funding + other) / q * (1 if buy else -1)
+            breakeven = break_even(q, request.entrySpread, funding + other, buy)
     else:
         warnings.append("cost_coverage_incomplete")
     return {

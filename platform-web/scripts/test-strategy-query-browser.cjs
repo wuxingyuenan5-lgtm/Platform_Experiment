@@ -15,6 +15,7 @@ async function main() {
       writes = [],
       reads = [];
     let contextReads = 0;
+    let previewUnavailable = true;
     let instructionState = 'executing';
     page.on('pageerror', (error) => errors.push(error.message));
     const now = new Date().toISOString();
@@ -87,8 +88,11 @@ async function main() {
         });
       if (url.pathname.endsWith('/funding/execution-context')) {
         contextReads++;
+        if (previewUnavailable) return json({ detail: 'Private venue read failed' }, 502);
         return json(context);
       }
+      if (url.pathname.endsWith('/funding/quotes'))
+        return json({ ...context, executableSpread: {}, asOf: new Date().toISOString() });
       if (url.pathname.endsWith('/funding/positions')) return json([]);
       if (url.pathname.includes('/funding/instructions')) {
         if (request.method() === 'POST') {
@@ -121,9 +125,13 @@ async function main() {
     await page.locator('[data-testid="funding-order-panel"]').waitFor({ timeout: 20_000 });
     const submit = page.locator('[data-testid="funding-order-panel"] .submit-btn--green');
     await submit.waitFor();
-    await page.waitForFunction(() => !document.querySelector('.submit-btn--green')?.disabled);
+    await page.getByText('交易校验暂不可用', { exact: true }).waitFor();
+    await page.getByText('80000.123456789012345678', { exact: true }).waitFor();
+    assert.equal(await submit.isEnabled(), false);
     assert.ok(await page.getByText('80000.123456789012345678', { exact: true }).count());
     assert.ok(contextReads <= 2, `Unexpected initial context fanout: ${contextReads}`);
+    previewUnavailable = false;
+    await page.waitForFunction(() => !document.querySelector('.submit-btn--green')?.disabled);
     await page.screenshot({ path: path.join(output, 'funding-ready.png'), fullPage: true });
     await submit.click();
     await page.getByRole('button', { name: '确认提交', exact: true }).click();

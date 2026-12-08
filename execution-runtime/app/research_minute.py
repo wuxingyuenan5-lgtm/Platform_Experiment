@@ -32,7 +32,7 @@ class MinuteHistory:
             self.latest[stream] = quote
             self._add("quote_minute", stream, bucket, at_ms, {"bid": bid, "ask": ask}, quality)
             for pair, left, right in (
-                ("funding-btc", "bybit:linear:BTCUSDT", "bybit:spot:BTCUSDT"),
+                ("funding-btc", "bybit:spot:BTCUSDT", "bybit:linear:BTCUSDT"),
                 ("cross-gold", "bybit:linear:XAUTUSDT", "mt5:XAUUSD"),
             ):
                 if (
@@ -110,6 +110,8 @@ class MinuteHistory:
                 )
                 invalid_key = (row["entity"], row["bucketStartMs"])
                 result["invalidQuoteCount"] = self.invalid_counts.get(invalid_key, 0)
+                if row["entity"] == "funding-btc":
+                    result["basisDefinition"] = "funding-spot-minus-perpetual.v1"
                 if result["invalidQuoteCount"]:
                     result["quality"] = sorted(set(result["quality"] + ["numeric_invalid"]))
                 if result["maxGapMs"] > 2000:

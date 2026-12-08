@@ -12,14 +12,27 @@ if (-not (Test-Path -LiteralPath $ApiPython) -or -not (Test-Path -LiteralPath $R
 }
 Push-Location $ApiRoot
 try {
-  & $ApiPython (Join-Path $ApiRoot 'scripts\strategy_research_ops.py') check
+  $PreflightJson = & $ApiPython (Join-Path $ApiRoot 'scripts\strategy_research_ops.py') check
   if ($LASTEXITCODE -ne 0) { throw 'Database preflight failed.' }
+  $Preflight = $PreflightJson | ConvertFrom-Json
+  if ($Preflight.migrationPending -isnot [bool]) { throw 'Migration preflight returned an invalid status.' }
+  if ($Action -eq 'check') { Write-Output $PreflightJson }
   & $ApiPython -c "import pyarrow; print('PyArrow', pyarrow.__version__)"
   if ($LASTEXITCODE -ne 0) { throw 'Parquet dependency unavailable.' }
 } finally { Pop-Location }
 Push-Location $RuntimeRoot
 try {
-  & $RuntimePython -c 'from app.config import get_settings; s=get_settings(); print("owner", s.gateway_name, "capture", s.research_capture_enabled, "fixed_account", s.mt5_primary_account_id); assert not s.live_write_enabled, "Live Write active"; assert s.gateway_name=="bybit_mt5", "Real gateway required"; assert s.mt5_primary_account_id in s.mt5_accounts, "Fixed Worker account required"; assert s.research_bybit_account_id in s.bybit_accounts, "Select the configured Bybit request owner"'
+  $RuntimePreflight = @'
+from app.config import get_settings
+
+settings = get_settings()
+assert not settings.live_write_enabled, "Live Write active"
+assert settings.gateway_name == "bybit_mt5", "Real gateway required"
+assert settings.mt5_primary_account_id in settings.mt5_accounts, "Fixed Worker account required"
+assert settings.research_bybit_account_id in settings.bybit_accounts, "Select the configured Bybit request owner"
+print("Runtime owner mapping verified")
+'@
+  $RuntimePreflight | & $RuntimePython -
   if ($LASTEXITCODE -ne 0) { throw 'Runtime owner preflight failed.' }
 } finally { Pop-Location }
 if ($Action -eq 'start') {
@@ -31,21 +44,23 @@ if ($Action -eq 'start') {
   }
   Push-Location $ApiRoot
   try {
-    $ResearchBackup=Join-Path $ApiRoot ('data\backups\research-'+(Get-Date -Format 'yyyyMMddTHHmmss'))
-    & $ApiPython (Join-Path $ApiRoot 'scripts\strategy_research_ops.py') backup --destination $ResearchBackup
-    if ($LASTEXITCODE -ne 0) { throw 'Backup failed.' }
-    & $ApiPython (Join-Path $ApiRoot 'scripts\strategy_research_ops.py') verify-backup --destination $ResearchBackup
-    if ($LASTEXITCODE -ne 0) { throw 'Backup verification failed.' }
+    if ($Preflight.migrationPending) {
+      # A pending migration mutates the business SQLite during the managed launch.
+      # Seal both catalogs first; failed startup leaves these recoverable artifacts.
+      $ResearchBackup=Join-Path $ApiRoot ('data\backups\research-'+(Get-Date -Format 'yyyyMMddTHHmmssfff'))
+      & $ApiPython (Join-Path $ApiRoot 'scripts\strategy_research_ops.py') backup --destination $ResearchBackup
+      if ($LASTEXITCODE -ne 0) { throw 'Research backup failed; migration was not started.' }
+      & $ApiPython (Join-Path $ApiRoot 'scripts\strategy_research_ops.py') verify-backup --destination $ResearchBackup
+      if ($LASTEXITCODE -ne 0) { throw 'Research backup verification failed; migration was not started.' }
+      $BusinessBackup=Join-Path $ResearchBackup 'business'
+      & $ApiPython (Join-Path $ApiRoot 'scripts\strategy_research_ops.py') backup-business --destination $BusinessBackup
+      if ($LASTEXITCODE -ne 0) { throw 'Business backup failed; migration was not started.' }
+    }
   } finally { Pop-Location }
   $env:VG_RUNTIME_RESEARCH_CAPTURE_ENABLED='true'
   $env:VG_STRATEGY_RESEARCH_ENABLED='true'
   $env:VG_STRATEGY_RESEARCH_WORKER_ENABLED='true'
   $env:VG_STRATEGY_RESEARCH_PROJECTION_ENABLED='true'
-  Push-Location $ApiRoot
-  try {
-    & $ApiPython -c 'from app.database import initialize_database; initialize_database()'
-    if ($LASTEXITCODE -ne 0) { throw 'Migration failed; backup retained.' }
-  } finally { Pop-Location }
   # The existing launcher owns all three processes and preserves its identity checks.
   & (Join-Path $PSScriptRoot 'dev-platform.ps1') -Action start
 }

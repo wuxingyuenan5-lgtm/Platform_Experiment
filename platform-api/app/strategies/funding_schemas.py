@@ -3,7 +3,7 @@
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 class FundingExitPlanRequest(BaseModel):
@@ -66,6 +66,29 @@ class FundingOpenSizingResponse(BaseModel):
     estimatedNotional: Decimal | None
     valid: bool
     reason: str | None
+
+
+class FundingMarketQuoteLeg(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    bid: Decimal
+    ask: Decimal
+    mid: Decimal
+
+
+class FundingMarketQuotesResponse(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    venue: str
+    spotSymbol: str
+    perpetualSymbol: str
+    symbolOptions: list[FundingSymbolOption]
+    spotQuote: FundingMarketQuoteLeg
+    perpetualQuote: FundingMarketQuoteLeg
+    fundingRate: Decimal | None
+    nextFundingTime: str | None
+    basis: Decimal
+    executableSpread: dict[str, Decimal | None]
+    dataQualityState: str
+    asOf: AwareDatetime
 
 
 class FundingExecutionContextResponse(BaseModel):

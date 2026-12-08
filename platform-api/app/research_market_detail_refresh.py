@@ -15,6 +15,7 @@ from app.research_a_share_repository import (
 )
 from app.research_provider_market_detail import (
     MARKET_SYMBOLS,
+    US_RETIRED_SYMBOLS,
     MarketDetailProvider,
     MarketDetailResponse,
 )
@@ -24,12 +25,16 @@ _LOCK = asyncio.Lock()
 _PROVIDER = MarketDetailProvider(timeout_seconds=15, user_agent="VariableGlobalResearch/1.0")
 
 
-async def refresh_market_details(*, force: bool = False) -> dict[str, str]:
+async def refresh_market_details(
+    *, force: bool = False, only_market: str | None = None
+) -> dict[str, str]:
+    if only_market is not None and only_market not in MARKET_SYMBOLS:
+        raise ValueError(f"Unsupported market: {only_market}")
     if _LOCK.locked():
         return {"status": "busy"}
     results: dict[str, str] = {}
     async with _LOCK:
-        for market_id in MARKET_SYMBOLS:
+        for market_id in MARKET_SYMBOLS if only_market is None else (only_market,):
             dataset = f"market_detail_{market_id}"
             metadata = await asyncio.to_thread(read_dataset_metadata, dataset)
             if not force and metadata:
@@ -51,6 +56,13 @@ async def refresh_market_details(*, force: bool = False) -> dict[str, str]:
                 present = {row.id for row in snapshot.rows}
                 if previous:
                     for row in MarketDetailResponse.model_validate(previous).rows:
+                        if market_id == "us" and row.symbol in US_RETIRED_SYMBOLS:
+                            if "trading_ended" not in row.quality_flags:
+                                row.quality_flags.append("trading_ended")
+                            row.status = "stale"
+                            if row.id not in present:
+                                snapshot.rows.append(row)
+                            continue
                         expected_symbol = MARKET_SYMBOLS[market_id].get(row.id)
                         if expected_symbol and row.symbol != expected_symbol.replace("%5E", "^"):
                             continue
@@ -70,9 +82,11 @@ async def refresh_market_details(*, force: bool = False) -> dict[str, str]:
                     row.status = "stale"
             async with RESEARCH_DB_WRITE_LOCK:
                 try:
-                    from app.research_market_history import archive_snapshot
+                    from app.research_market_history import archive_snapshot, extend_us_price_history
 
                     await asyncio.to_thread(archive_snapshot, market_id, snapshot, run_id)
+                    if market_id == "us":
+                        await asyncio.to_thread(extend_us_price_history, snapshot)
                     await asyncio.to_thread(
                         write_dataset,
                         dataset,

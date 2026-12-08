@@ -23,7 +23,7 @@ SEED_TABLES = (
     "contract_specifications",
     "instrument_mappings",
 )
-EXPECTED_SEED_SHA256 = "d42f7e4f95a6efa9044b1e91b4e603f1d87f515923a57d941ee16e75109e6183"
+EXPECTED_SEED_SHA256 = "65f9fda6af22bcc0d12f34ca7237e3713dd3cd0223c651f65d7a91fbc1bc51db"
 
 
 def canonical_seed_snapshot(database_file: Path) -> tuple[str, dict[str, list[dict[str, object]]]]:
@@ -64,8 +64,8 @@ def test_fixed_seed_snapshot_and_safety_defaults(tmp_path: Path) -> None:
     assert instances["strategy_funding_arbitrage_instance_default"]["status"] == "active"
     assert instances["strategy_home_abroad_spread_instance_default"]["status"] == "paused"
     assert accounts["account_sim_usdt"]["status"] == "active"
-    assert accounts["account_crypto_test"]["status"] == "paused"
-    assert accounts["account_mt5_demo"]["status"] == "paused"
+    assert accounts["account_crypto_test"]["status"] == "inactive"
+    assert accounts["account_mt5_demo"]["status"] == "inactive"
     assert contracts["instrument_xau_usd"]["min_order_quantity"] == "0.01"
     assert contracts["instrument_xau_usd"]["quantity_step"] == "0.01"
     assert contracts["instrument_xau_usd"]["contract_multiplier"] == "100"
