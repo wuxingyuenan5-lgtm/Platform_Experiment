@@ -1,4 +1,28 @@
-import type { MacroDashboardSeries } from '@/api/hedgeResearch';
+import type { MacroDashboardObservation, MacroDashboardSeries } from '@/api/hedgeResearch';
+
+const DAY_MS = 86_400_000;
+
+function observationLineData(observations: MacroDashboardObservation[]) {
+  const dated = observations.some((point) => point.frequency !== undefined);
+  const data: Array<[number, number | null, number?]> = [];
+  const continuous = (a?: MacroDashboardObservation, b?: MacroDashboardObservation) =>
+    a?.frequency === 'daily' &&
+    b?.frequency === 'daily' &&
+    a.value != null &&
+    b.value != null &&
+    Date.parse(b.date) - Date.parse(a.date) === DAY_MS;
+  for (const [index, point] of observations.entries()) {
+    const previous = observations[index - 1];
+    const time = Date.parse(point.date);
+    if (dated && previous && !continuous(previous, point)) {
+      data.push([(time + Date.parse(previous.date)) / 2, null, 0]);
+    }
+    const value = point.value == null ? null : Number(point.value);
+    const isolated = !continuous(previous, point) && !continuous(point, observations[index + 1]);
+    data.push(dated ? [time, value, isolated ? 1 : 0] : [time, value]);
+  }
+  return { data, dated };
+}
 
 export function buildSourceCurveOptions(
   rows: MacroDashboardSeries[],
@@ -113,6 +137,7 @@ export const frequencyText = (frequency: string) =>
     hourly: '小时',
     intraday: '日内',
     event: '政策调整',
+    disclosure_event: '持仓变动',
   }[frequency] ?? frequency);
 
 export function buildSourceSeriesOptions(
@@ -161,12 +186,14 @@ export function buildSourceSeriesOptions(
             const source = series[p.seriesIndex];
             if (!source || !Array.isArray(p.data)) return '';
             const observation = source.observations.find((r) => Date.parse(r.date) === p.data[0]);
+            if (!observation && p.data[1] == null) return '';
             const day = observation?.date ?? new Date(p.data[0]).toISOString().slice(0, 10);
             const original = observation?.value;
             const label = source.label.match(/.{1,24}/gu)?.join('\n') ?? source.label;
+            const provenance = observation?.source ? `\n${observation.source}` : '';
             return `${day}\n${label}\n${original == null ? '—' : original} ${unitText(
               source.unit,
-            )}`;
+            )}${provenance}`;
           })
           .filter(Boolean)
           .join('\n\n');
@@ -220,45 +247,46 @@ export function buildSourceSeriesOptions(
         showDetail: true,
       },
     ],
-    series: series.map((item, index) => ({
-      id: item.seriesId,
-      name: item.label,
-      type: barSeriesIds.includes(item.seriesId) ? 'bar' : 'line',
-      step: item.frequency === 'event' ? 'end' : false,
-      barMaxWidth: 24,
-      barMinWidth: item.frequency === 'monthly' ? 5 : 1,
-      yAxisIndex: axisKeys.indexOf(axisKey(item)),
-      data: item.observations.map((r) => [
-        Date.parse(r.date),
-        r.value == null ? null : Number(r.value),
-      ]),
-      connectNulls: false,
-      smooth: false,
-      showSymbol: item.observations.filter((r) => r.value != null).length <= 1,
-      symbol: 'circle',
-      symbolSize: 6,
-      lineStyle: {
-        width: item.seriesId === 'xauusd_daily_close' ? 2.2 : 1.6,
-        color: item.seriesId === 'xauusd_daily_close' ? '#111111' : colors[index],
-      },
-      itemStyle: {
-        color:
-          barSeriesIds.includes(item.seriesId) &&
-          !['us_nonfarm_change', 'us_adp_change'].includes(item.seriesId)
-            ? (point: { value: [number, number | null] }) =>
-                item.seriesId === 'wgc_central_bank_quarterly_purchases'
-                  ? '#32aed4'
-                  : Number(point.value[1]) > 0
-                  ? '#df4b47'
-                  : Number(point.value[1]) < 0
-                  ? '#0e9f78'
-                  : '#778da3'
-            : item.seriesId === 'xauusd_daily_close'
-            ? '#111111'
-            : colors[index],
-      },
-      emphasis: { focus: 'series' },
-    })),
+    series: series.map((item, index) => {
+      const { data, dated } = observationLineData(item.observations);
+      return {
+        id: item.seriesId,
+        name: item.label,
+        type: barSeriesIds.includes(item.seriesId) ? 'bar' : 'line',
+        step: ['event', 'disclosure_event'].includes(item.frequency) ? 'end' : false,
+        barMaxWidth: 24,
+        barMinWidth: item.frequency === 'monthly' ? 5 : 1,
+        yAxisIndex: axisKeys.indexOf(axisKey(item)),
+        data,
+        ...(dated ? { encode: { x: 0, y: 1 } } : {}),
+        connectNulls: false,
+        smooth: false,
+        showSymbol: dated || item.observations.filter((r) => r.value != null).length <= 1,
+        symbol: 'circle',
+        symbolSize: dated ? (value: [number, number | null, number]) => (value[2] ? 5 : 0) : 6,
+        lineStyle: {
+          width: item.seriesId === 'xauusd_daily_close' ? 2.2 : 1.6,
+          color: item.seriesId === 'xauusd_daily_close' ? '#111111' : colors[index],
+        },
+        itemStyle: {
+          color:
+            barSeriesIds.includes(item.seriesId) &&
+            !['us_nonfarm_change', 'us_adp_change'].includes(item.seriesId)
+              ? (point: { value: [number, number | null] }) =>
+                  item.seriesId === 'wgc_central_bank_quarterly_purchases'
+                    ? '#32aed4'
+                    : Number(point.value[1]) > 0
+                    ? '#df4b47'
+                    : Number(point.value[1]) < 0
+                    ? '#0e9f78'
+                    : '#778da3'
+              : item.seriesId === 'xauusd_daily_close'
+              ? '#111111'
+              : colors[index],
+        },
+        emphasis: { focus: 'series' },
+      };
+    }),
   };
 }
 
@@ -307,7 +335,7 @@ export function buildIndependentSeriesOptions(
   const times = series
     .flatMap((item) => item.observations.map((row) => Date.parse(row.date)))
     .filter(Number.isFinite);
-  const rowHeight = 78 / Math.max(series.length, 1);
+  const rowHeight = 89 / Math.max(series.length, 1);
   return {
     ...base,
     title: series.map((item, index) => ({
@@ -497,8 +525,20 @@ export function buildDistributionOptions(series: MacroDashboardSeries[]) {
 }
 
 export function buildBinanceOptions(series: MacroDashboardSeries[], colors: string[]) {
+  const windowSeries = series.map((item) => {
+    if (!item.seriesId.includes('open_interest') || item.observations.length < 2) return item;
+    const byDate = new Map(item.observations.map(({ date, value }) => [date, value]));
+    const first = Date.parse(item.observations[0].date);
+    const last = Date.parse(item.observations.at(-1)!.date);
+    if (!Number.isFinite(first) || !Number.isFinite(last) || last < first) return item;
+    const observations = Array.from({ length: (last - first) / 86_400_000 + 1 }, (_, offset) => {
+      const date = new Date(first + offset * 86_400_000).toISOString().slice(0, 10);
+      return { date, value: byDate.get(date) ?? null };
+    });
+    return { ...item, unit: 'USDT', observations };
+  });
   const base = buildSourceSeriesOptions(
-    series,
+    windowSeries,
     colors,
     undefined,
     series.filter((s) => s.seriesId.includes('funding')).map((s) => s.seriesId),
@@ -528,7 +568,7 @@ export function buildBinanceOptions(series: MacroDashboardSeries[], colors: stri
       gridIndex,
       scale: gridIndex !== 2,
       splitNumber: 3,
-      name: ['价格 · USDT', '未平仓量 · USD', '资金费率 · %'][gridIndex],
+      name: ['价格 · USDT', '未平仓量 · USDT', '资金费率 · %'][gridIndex],
     })),
     dataZoom: base.dataZoom.map((z) => ({ ...z, xAxisIndex: [0, 1, 2] })),
     series: base.series.map((item, i) => ({

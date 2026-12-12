@@ -11,12 +11,11 @@
           <button
             type="button"
             class="meta-action"
-            :disabled="!marketAmountRows.length"
-            title="点击查看全A成交额历史统计"
+            title="查看全A成交额历史和当日预测"
             @click="marketAmountHistoryOpen = true"
             ><span>全A成交额</span
             ><strong>{{ formatHundredMillion(latestHistory?.total_amount_100m) }}</strong
-            ><small>点击查看历史</small></button
+            ><small>历史与预测</small></button
           >
           <button
             type="button"
@@ -305,84 +304,118 @@
       <Modal
         v-if="marketAmountHistoryOpen"
         v-model:open="marketAmountHistoryOpen"
-        title="全A成交额 · 历史统计"
+        title="全A成交额"
         :footer="null"
         width="min(960px, calc(100vw - 32px))"
         :get-container="false"
       >
-        <article class="panel">
-          <div class="market-amount-summary">
-            <strong>{{ marketAmountData?.tradingDays ?? marketAmountRows.length }} 个交易日</strong>
-            <span>
-              {{ marketAmountData?.coverageStart || marketAmountRows.at(-1)?.observedAt || '—' }} 至
-              {{ marketAmountData?.coverageEnd || marketAmountRows[0]?.observedAt || '—' }} ·
-              单位：亿元 · 最新日期在最上方
-            </span>
-          </div>
-          <div v-if="marketAmountRows.length" class="table-shell market-amount-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>交易日</th>
-                  <th title="括号内为成交额相对20日日均的变化率">全A成交额（亿元）</th>
-                  <th>20日日均（亿元）</th>
-                  <th>数据来源</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in pagedMarketAmountRows" :key="row.observedAt">
-                  <td>{{ row.observedAt }}</td>
-                  <td>
-                    {{
-                      formatHundredMillion(
-                        row.totalAmountYuan == null ? null : Number(row.totalAmountYuan) / 1e8,
-                      )
-                    }}
-                    <span
-                      v-if="row.deviationFromAverage != null"
-                      class="market-amount-deviation"
-                      :class="tone(row.deviationFromAverage)"
-                      title="相对20日日均"
-                      >（{{ formatPct(row.deviationFromAverage, true) }}）</span
-                    >
-                  </td>
-                  <td>
-                    {{
-                      formatHundredMillion(
-                        row.amount20dAverageYuan == null
-                          ? null
-                          : Number(row.amount20dAverageYuan) / 1e8,
-                      )
-                    }}
-                  </td>
-                  <td class="source-cell" :title="row.source || '来源未记录'">
-                    {{ row.source || '来源缺失' }}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div
-            v-if="marketAmountPageCount > 1"
-            class="market-amount-pagination"
-            aria-label="全A成交额历史分页"
-          >
-            <button type="button" :disabled="marketAmountPage <= 1" @click="marketAmountPage -= 1"
-              >上一页</button
-            >
-            <span>第 {{ marketAmountPage }} / {{ marketAmountPageCount }} 页</span>
+        <ChartExpand
+          v-slot="{ expanded }"
+          class="market-amount-view"
+          :title="marketAmountView === 'history' ? '全A成交额 · 历史统计' : '全A当日成交额预测'"
+          :kind="marketAmountView === 'history' ? 'table' : 'chart'"
+        >
+          <div class="market-amount-views" role="group" aria-label="全A成交额视图">
             <button
               type="button"
-              :disabled="marketAmountPage >= marketAmountPageCount"
-              @click="marketAmountPage += 1"
-              >下一页</button
+              :aria-pressed="marketAmountView === 'history'"
+              @click="marketAmountView = 'history'"
             >
+              历史统计
+            </button>
+            <button
+              type="button"
+              :aria-pressed="marketAmountView === 'forecast'"
+              @click="marketAmountView = 'forecast'"
+            >
+              当日预测
+            </button>
           </div>
-          <div v-if="!marketAmountRows.length" class="empty">{{
-            marketAmountError ||
-            (marketAmountLoading ? '正在加载全A成交额历史' : '暂无全A成交额历史数据')
-          }}</div>
-        </article>
+          <AllATurnoverForecast
+            v-if="marketAmountView === 'forecast'"
+            :refresh-key="refreshKey"
+            :expanded="expanded"
+          />
+          <article v-else class="panel">
+            <div class="market-amount-summary">
+              <strong
+                >{{ marketAmountData?.tradingDays ?? marketAmountRows.length }} 个交易日</strong
+              >
+              <span>
+                {{ marketAmountData?.coverageStart || marketAmountRows.at(-1)?.observedAt || '—' }}
+                至 {{ marketAmountData?.coverageEnd || marketAmountRows[0]?.observedAt || '—' }} ·
+                单位：亿元 · 最新日期在最上方
+              </span>
+            </div>
+            <div
+              v-if="marketAmountRows.length"
+              class="table-shell market-amount-table"
+              :class="{ 'is-expanded': expanded }"
+            >
+              <table>
+                <thead>
+                  <tr>
+                    <th>交易日</th>
+                    <th title="括号内为成交额相对20日日均的变化率">全A成交额（亿元）</th>
+                    <th>20日日均（亿元）</th>
+                    <th>数据来源</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in pagedMarketAmountRows" :key="row.observedAt">
+                    <td>{{ row.observedAt }}</td>
+                    <td>
+                      {{
+                        formatHundredMillion(
+                          row.totalAmountYuan == null ? null : Number(row.totalAmountYuan) / 1e8,
+                        )
+                      }}
+                      <span
+                        v-if="row.deviationFromAverage != null"
+                        class="market-amount-deviation"
+                        :class="tone(row.deviationFromAverage)"
+                        title="相对20日日均"
+                        >（{{ formatPct(row.deviationFromAverage, true) }}）</span
+                      >
+                    </td>
+                    <td>
+                      {{
+                        formatHundredMillion(
+                          row.amount20dAverageYuan == null
+                            ? null
+                            : Number(row.amount20dAverageYuan) / 1e8,
+                        )
+                      }}
+                    </td>
+                    <td class="source-cell" :title="row.source || '来源未记录'">
+                      {{ row.source || '来源缺失' }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div
+              v-if="marketAmountPageCount > 1"
+              class="market-amount-pagination"
+              aria-label="全A成交额历史分页"
+            >
+              <button type="button" :disabled="marketAmountPage <= 1" @click="marketAmountPage -= 1"
+                >上一页</button
+              >
+              <span>第 {{ marketAmountPage }} / {{ marketAmountPageCount }} 页</span>
+              <button
+                type="button"
+                :disabled="marketAmountPage >= marketAmountPageCount"
+                @click="marketAmountPage += 1"
+                >下一页</button
+              >
+            </div>
+            <div v-if="!marketAmountRows.length" class="empty">{{
+              marketAmountError ||
+              (marketAmountLoading ? '正在加载全A成交额历史' : '暂无全A成交额历史数据')
+            }}</div>
+          </article>
+        </ChartExpand>
       </Modal>
       <Modal
         v-if="ladderOpen"
@@ -444,8 +477,10 @@
     type ResearchSourceMeta,
   } from '@/api/hedgeResearch';
   import { Modal } from 'ant-design-vue';
+  import ChartExpand from '../../components/ChartExpand.vue';
   import ResearchSourceState from '../../research/components/ResearchSourceState.vue';
   import AShareLegacyTerminalSection from './AShareLegacyTerminalSection.vue';
+  import AllATurnoverForecast from './AllATurnoverForecast.vue';
   import VibeTrendCharts from './VibeTrendCharts.vue';
   import VibeTimeChart from './VibeTimeChart.vue';
 
@@ -497,6 +532,7 @@
   const ladderOpen = ref(false);
   const hotMatrixOpen = ref(false);
   const marketAmountHistoryOpen = ref(false);
+  const marketAmountView = ref<'history' | 'forecast'>('history');
   const marketAmountPage = useResearchViewState('marketAmountPage', 1);
   const marketAmountData = shallowRef<AShareMarketHistoryResponse | null>(null);
   const marketAmountLoading = ref(false);
@@ -586,12 +622,14 @@
       if (!requestController.signal.aborted) marketAmountLoading.value = false;
     }
   }
-  watch(marketAmountHistoryOpen, (open) => {
-    if (open) void loadMarketAmountHistory();
-    else historyController?.abort();
-  });
-  watch(marketAmountPage, () => {
-    if (marketAmountHistoryOpen.value) void loadMarketAmountHistory();
+  watch([marketAmountHistoryOpen, marketAmountView, marketAmountPage], ([open, view]) => {
+    if (open && view === 'history') {
+      void loadMarketAmountHistory();
+      return;
+    }
+    historyController?.abort();
+    marketAmountLoading.value = false;
+    if (!open) marketAmountView.value = 'history';
   });
   const latestHistory = computed(() => allHistoryRows.value.at(-1) || null);
   const hotStockCount = computed(() => turnoverData.value?.highTurnoverCount ?? null);
@@ -1440,6 +1478,36 @@
     border-radius: 10px;
   }
 
+  .market-amount-views {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-height: 38px;
+    margin-bottom: 10px;
+    padding-right: 48px;
+  }
+
+  .market-amount-views button {
+    padding: 5px 10px;
+    border: 1px solid var(--strategy-border);
+    border-radius: 6px;
+    background: var(--strategy-surface-2);
+    color: var(--strategy-text-2);
+    cursor: pointer;
+  }
+
+  .market-amount-views button[aria-pressed='true'] {
+    border-color: #b7ccff;
+    background: #edf4ff;
+    color: #165dff;
+  }
+
+  .market-amount-view :deep(.chart-expand__surface:not(:modal) > .chart-expand__toggle) {
+    top: 4px;
+    right: 0;
+  }
+
   .market-amount-summary {
     display: flex;
     flex-wrap: wrap;
@@ -1458,6 +1526,10 @@
   .market-amount-table {
     max-height: min(65vh, 680px);
     overflow: auto;
+  }
+
+  .market-amount-table.is-expanded {
+    max-height: calc(100dvh - 180px);
   }
 
   .market-amount-table thead th {

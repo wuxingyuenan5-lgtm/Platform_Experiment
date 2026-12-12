@@ -138,7 +138,7 @@
               :class="{ active: executionPolicy === method.value }"
               :aria-pressed="executionPolicy === method.value"
               :disabled="submitting || !!pendingDraft"
-              @click="$emit('update:execution-policy', method.value)"
+              @click="$emit('update:executionPolicy', method.value)"
               >{{ method.label }}</button
             >
           </div>
@@ -523,7 +523,7 @@
     (event: 'update:notional-input', value: string): void;
     (event: 'update:quantity-input', value: string): void;
     (event: 'update:close-quantity-input', value: string): void;
-    (event: 'update:execution-policy', value: FundingExecutionPolicy): void;
+    (event: 'update:executionPolicy', value: FundingExecutionPolicy): void;
     (event: 'select-close-fraction', percent: number): void;
     (event: 'submit-open'): void;
     (event: 'submit-close'): void;

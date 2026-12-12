@@ -2,6 +2,44 @@ export interface SeasonalPoint {
   date: string;
   value?: number | string | null;
 }
+
+export function indexMonthlyRows(
+  input: {
+    year: number;
+    months: Record<string, number | string | null>;
+    annual: number | string | null;
+  }[],
+  asOf: string,
+) {
+  const toPercent = (value: number | string | null | undefined) =>
+    value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value) * 100;
+  const yearAsOf = Number(asOf.slice(0, 4));
+  const monthAsOf = Number(asOf.slice(5, 7));
+  return [...input]
+    .filter((row) => row.year <= yearAsOf)
+    .sort((a, b) => a.year - b.year)
+    .map((row) => {
+      const partial = row.year === yearAsOf;
+      const months = Array.from({ length: 12 }, (_, i) =>
+        partial && i + 1 > monthAsOf ? null : toPercent(row.months[String(i + 1)]),
+      );
+      let level = 1;
+      const curve: { date: string; value: number }[] = [];
+      for (const [i, value] of months.entries()) {
+        if (value == null) break;
+        level *= 1 + value / 100;
+        curve.push({ date: `${String(i + 1).padStart(2, '0')}-01`, value: (level - 1) * 100 });
+      }
+      return {
+        year: row.year,
+        months,
+        annual: toPercent(row.annual),
+        partial,
+        latest: asOf,
+        curve,
+      };
+    });
+}
 export function seasonalRows(input: SeasonalPoint[]) {
   const points = input
     .filter(

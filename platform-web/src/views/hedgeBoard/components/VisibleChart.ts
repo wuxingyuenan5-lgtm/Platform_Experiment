@@ -11,7 +11,7 @@ import {
 /** Mount expensive local charts only when their card approaches the viewport. */
 export default defineComponent({
   name: 'VisibleChart',
-  props: { height: { type: Number, default: 360 } },
+  props: { height: { type: Number, default: 360 }, fitContent: Boolean },
   setup(props, { slots }) {
     const host = ref<HTMLElement>();
     const loaded = ref(false);
@@ -51,7 +51,7 @@ export default defineComponent({
           ref: host,
           class: 'visible-chart',
           'data-loaded': loaded.value,
-          style: { minHeight: `${props.height}px` },
+          style: { minHeight: loaded.value && props.fitContent ? undefined : `${props.height}px` },
         },
         [
           loaded.value

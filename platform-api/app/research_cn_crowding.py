@@ -132,10 +132,11 @@ async def collect_industry_crowding(force=False):
         now = datetime.now(UTC)
         stamp = now.isoformat()
         old = read_artifact("cn-crowding-industry") or {}
+        delay = timedelta(hours=20 if old.get("status") == "ready" else 1)
         if (
             not force
             and old.get("attemptedAt")
-            and now - datetime.fromisoformat(old["attemptedAt"]) < timedelta(hours=20)
+            and now - datetime.fromisoformat(old["attemptedAt"]) < delay
         ):
             return old
         catalogue = (
@@ -145,10 +146,16 @@ async def collect_industry_crowding(force=False):
             .get("data", [])
         )
         try:
-            if len(catalogue) != 31 or len({r["code"] for r in catalogue}) != 31:
+            codes = {row["code"] for row in catalogue}
+            if len(catalogue) != 31 or len(codes) != 31 or any(
+                not re.fullmatch(r"\d{6}\.SI", code) for code in codes
+            ):
                 raise ValueError("industry_catalogue_incomplete")
-            result = []
             previous = {r["code"]: r for r in old.get("data", [])}
+            result = dict(previous)
+            failed = {}
+            successful = 0
+            deferred_error = None
             cache = (
                 hedge_board_data_root()
                 / "raw/equity/crowding_industry_cache"
@@ -162,55 +169,75 @@ async def collect_industry_crowding(force=False):
                 headers={"User-Agent": "Mozilla/5.0"},
             ) as client:
                 csrf = None
-                for item in catalogue:
+                # Reuse today's successful responses before attempting missing codes.
+                for item in sorted(
+                    catalogue, key=lambda row: not (cache / (row["code"] + ".json")).exists()
+                ):
                     code = item["code"]
-                    if not re.fullmatch(r"\d{6}\.SI", code):
-                        raise ValueError("industry_code_invalid")
                     page_url = "https://legulegu.com/stockdata/sw-industry-2021"
                     path = cache / (code + ".json")
-                    if path.exists():
-                        content = path.read_bytes()
-                    else:
-                        if csrf is None:
-                            page = await client.get(page_url, params={"industryCode": code})
-                            page.raise_for_status()
-                            csrf = BeautifulSoup(page.content, "html.parser").select_one(
-                                'meta[name="_csrf"]'
-                            )["content"]
-                        await asyncio.sleep(6)
-                        response = await client.get(
-                            "https://legulegu.com/api/stockdata/sw-industry-2021",
-                            params={
-                                "industryCode": code,
-                                "freq": "week",
-                                "token": hashlib.md5(
-                                    now.astimezone(ZoneInfo("Asia/Shanghai"))
-                                    .date()
-                                    .isoformat()
-                                    .encode()
-                                ).hexdigest(),
-                            },
-                            headers={"X-CSRF-Token": csrf},
-                        )
-                        response.raise_for_status()
-                        content = response.content
-                    history = parse_industry_weekly(json.loads(content, parse_float=Decimal))
-                    if len(history) < 104:
-                        raise ValueError("industry_weekly_history_short")
-                    path.write_bytes(content)
-                    digest = archive("crowding_industry_weekly", content, stamp)
-                    result.append(
-                        {
-                            "code": code,
-                            "name": item["name"],
-                            "history": merge_history(
-                                previous.get(code, {}).get("history", []), history
-                            ),
-                            "sourceUrl": page_url + "?industryCode=" + code,
-                            "rawSha256": digest,
-                        }
-                    )
-            doc = {"status": "ready", "data": result, "fetchedAt": stamp, "attemptedAt": stamp}
+                    cached = path.exists()
+                    if not cached and deferred_error:
+                        failed[code] = deferred_error
+                        continue
+                    try:
+                        if cached:
+                            content = path.read_bytes()
+                        else:
+                            if csrf is None:
+                                page = await client.get(page_url, params={"industryCode": code})
+                                page.raise_for_status()
+                                meta = BeautifulSoup(page.content, "html.parser").select_one(
+                                    'meta[name="_csrf"]'
+                                )
+                                if meta is None:
+                                    raise ValueError("industry_session_missing")
+                                csrf = meta["content"]
+                            await asyncio.sleep(6)
+                            response = await client.get(
+                                "https://legulegu.com/api/stockdata/sw-industry-2021",
+                                params={
+                                    "industryCode": code,
+                                    "freq": "week",
+                                    "token": hashlib.md5(cache.name.encode()).hexdigest(),
+                                },
+                                headers={"X-CSRF-Token": csrf},
+                            )
+                            response.raise_for_status()
+                            content = response.content
+                        history = parse_industry_weekly(json.loads(content, parse_float=Decimal))
+                        if len(history) < 104:
+                            raise ValueError("industry_weekly_history_short")
+                    except httpx.HTTPStatusError as exc:
+                        status = exc.response.status_code
+                        failed[code] = f"http_{status}"
+                        if csrf is None or status == 429:
+                            deferred_error = failed[code]
+                        continue
+                    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+                        failed[code] = type(exc).__name__
+                        if not cached and csrf is None:
+                            deferred_error = failed[code]
+                        continue
+                    if not cached:
+                        path.write_bytes(content)
+                    result[code] = {
+                        "code": code,
+                        "name": item["name"],
+                        "history": merge_history(previous.get(code, {}).get("history", []), history),
+                        "sourceUrl": page_url + "?industryCode=" + code,
+                        "rawSha256": archive("crowding_industry_weekly", content, stamp),
+                    }
+                    successful += 1
+            if failed:
+                logging.getLogger(__name__).warning("Industry weekly incomplete: %s", failed)
+            doc = {
+                "status": "ready" if not failed else "partial" if successful else "error",
+                "data": [result[item["code"]] for item in catalogue if item["code"] in result],
+                "fetchedAt": stamp if successful else old.get("fetchedAt"),
+                "attemptedAt": stamp,
+                "failedIndustries": failed,
+            }
         except Exception as exc:
             logging.getLogger(__name__).warning("Industry weekly history: %s", exc)
             doc = {**old, "status": "error", "attemptedAt": stamp, "error": type(exc).__name__}

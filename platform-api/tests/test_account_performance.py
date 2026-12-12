@@ -1,10 +1,15 @@
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
 
-from app.account_performance import adjusted_drawdowns, daily_pnl, persist_capital_window
+from app.account_performance import (
+    adjusted_drawdowns,
+    daily_pnl,
+    daily_risk_closes,
+    persist_capital_window,
+)
 from app.schema_migrations import PLATFORM_MIGRATIONS
 from app.schemas import StrategyEquityHistoryPointResponse as Point
 
@@ -61,6 +66,50 @@ def test_daily_gap_uses_beijing_midnight(db):
     rows[0].as_of = START + timedelta(hours=15, minutes=59)
     rows[1].as_of = START + timedelta(days=1, hours=16)
     assert daily_pnl(db, "a", rows, "mt5_trading", "equity")[1][2] == "missing_daily_baseline"
+
+
+def test_daily_risk_closes_preserve_exact_instants_and_reporting_days(db):
+    db.executescript(
+        "CREATE TABLE account_risk_snapshots (account_id, as_of, currency, equity, asset_scope);"
+        "CREATE INDEX idx_account_risk_observed_time ON account_risk_snapshots"
+        "(account_id,julianday(as_of) DESC,asset_scope);"
+    )
+    midnight = datetime.now(UTC).replace(hour=16, minute=0, second=0, microsecond=0)
+    last_in_day = midnight - timedelta(microseconds=100)
+    cutoff = midnight + timedelta(seconds=1, microseconds=50)
+    same_close_at_east_offset = last_in_day.astimezone(timezone(timedelta(hours=8)))
+    samples = [
+        (last_in_day - timedelta(microseconds=100), "usd", "90", "mt5_trading"),
+        (last_in_day, "USD", "100", "mt5_trading"),
+        (same_close_at_east_offset, "USD", "200", "mt5_trading"),
+        (midnight, "USD", "110", "mt5_trading"),
+        (cutoff, "Usd", "120", "mt5_trading"),
+        (cutoff + timedelta(microseconds=10), "USD", "130", "mt5_trading"),
+        (cutoff, "USD", "140", "full_account"),
+        (cutoff, "HKD", "150", "mt5_trading"),
+        (midnight - timedelta(days=3), "USD", "80", "mt5_trading"),
+    ]
+    db.executemany(
+        "INSERT INTO account_risk_snapshots VALUES ('a', ?, ?, ?, ?)",
+        [(at.isoformat(), currency, equity, scope) for at, currency, equity, scope in samples],
+    )
+    db.executemany(
+        "INSERT INTO account_risk_snapshots VALUES ('a', ?, 'USD', '1', 'mt5_trading')",
+        (
+            ((midnight - timedelta(days=days, seconds=i)).isoformat(),)
+            for days in (0, 500)
+            for i in range(1, 14_001)
+        ),
+    )
+    steps = []
+    db.set_progress_handler(lambda: steps.append(1) or 0, 1_000)
+    try:
+        closes = daily_risk_closes(db, "a", "mt5_trading", "USD", cutoff)
+    finally:
+        db.set_progress_handler(None, 0)
+    assert [row["equity"] for row in closes] == ["80", "100", "120"]
+    # Either an intraday scan or a scan before the reporting window exceeds the budget.
+    assert len(steps) < 10
 
 
 def window(db, movements=()):

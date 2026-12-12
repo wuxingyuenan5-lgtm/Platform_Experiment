@@ -146,7 +146,10 @@ def test_overview_matches_broad_chart_categories_while_intraday_keeps_25_funds(o
 def test_flow_observation_projection_preserves_chart_inputs_without_live_payload(monkeypatch):
     full = {
         "reference": {
-            "broadData": {"dates": ["2026-11-03"], "cats": ["A"], "series": {"A": ["1"]}},
+            "broadData": {
+                "dates": ["2026-11-03"], "cats": ["A"], "colors": ["#2563eb"],
+                "series": {"A": ["1"]},
+            },
             "indexPrices": {"hs300": {"rows": [{"date": "2026-11-03", "close": "4000"}]}},
             "nativeCoverage": {"broad": {}},
             "broadInnovationRatio": {"rows": [{"date": "2026-11-03"}]},
@@ -161,7 +164,7 @@ def test_flow_observation_projection_preserves_chart_inputs_without_live_payload
     result = etf.read_flow_observation()
     assert result["reference"]["broadData"] == {
         key: full["reference"]["broadData"][key]
-        for key in ("dates", "cats", "series")
+        for key in ("dates", "cats", "colors", "series")
     }
     assert result["reference"]["indexPrices"] == full["reference"]["indexPrices"]
     assert result["reference"]["nativeCoverage"] == full["reference"]["nativeCoverage"]

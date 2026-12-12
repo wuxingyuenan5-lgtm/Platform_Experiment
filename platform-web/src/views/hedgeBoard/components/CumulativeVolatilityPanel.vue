@@ -52,6 +52,7 @@
     </div>
     <div v-else class="cumulative-volatility__stage">
       <div class="cumulative-volatility__legend" aria-label="盘口颜色与时间说明">
+        <span class="cumulative-volatility__legend-note">UTC</span>
         <button
           v-for="series in sessionSeries"
           :key="series.key"
@@ -72,7 +73,6 @@
         >
           <i></i>价格
         </button>
-        <span class="cumulative-volatility__legend-note">UTC</span>
       </div>
       <div class="cumulative-volatility__plot">
         <svg
@@ -290,8 +290,8 @@
     { value: '1h', label: '1小时' },
     { value: '4h', label: '4小时' },
   ];
-  const days = ref<number>(365);
-  const precision = ref<CumulativeVolatilityInterval>('15m');
+  const days = ref<number>(90);
+  const precision = ref<CumulativeVolatilityInterval>('1h');
   const response = shallowRef<CumulativeVolatilityData | null>(null);
   const fullResponse = shallowRef<CumulativeVolatilityData | null>(null);
   const status = ref<'loading' | 'ready' | 'error'>('loading');
@@ -819,6 +819,7 @@
   }
 
   .cumulative-volatility__legend {
+    justify-content: center;
     margin: 12px 0 4px;
     gap: 6px 14px;
   }
@@ -852,7 +853,6 @@
   }
 
   .cumulative-volatility__legend-note {
-    margin-left: auto;
     color: #627488;
     font-size: 11px;
   }

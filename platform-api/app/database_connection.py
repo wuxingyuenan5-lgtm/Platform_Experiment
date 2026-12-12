@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from app.config import get_settings
+from app.request_timing import TimedConnection, active_timing
 
 
 def database_path() -> Path:
@@ -15,16 +16,18 @@ def database_path() -> Path:
 
 
 @contextmanager
-def connection() -> Iterator[sqlite3.Connection]:
+def connection(*, timeout: float = 30) -> Iterator[sqlite3.Connection]:
     # The platform API and its read-only account workers can legitimately
     # overlap a short writer transaction.  The previous default five-second
     # SQLite wait turned ordinary contention into failed sync jobs and made
     # the service look unavailable.  Keep the existing rollback/commit
     # boundary, but wait long enough for the bounded writer to finish.
-    db = sqlite3.connect(database_path(), timeout=30)
+    db = sqlite3.connect(
+        database_path(), timeout=timeout,
+        factory=TimedConnection if active_timing.get() is not None else sqlite3.Connection,
+    )
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
-    db.execute("PRAGMA busy_timeout = 30000")
     try:
         yield db
         db.commit()
@@ -36,7 +39,7 @@ def connection() -> Iterator[sqlite3.Connection]:
 
 
 @contextmanager
-def read_only_connection() -> Iterator[sqlite3.Connection]:
+def read_only_connection(*, timeout: float = 30) -> Iterator[sqlite3.Connection]:
     """Open a query-only handle without a commit boundary.
 
     The local database uses rollback journaling for SQLite-version safety. A
@@ -45,10 +48,12 @@ def read_only_connection() -> Iterator[sqlite3.Connection]:
     projections are read-only consumers and should not do that.
     """
     path = database_path()
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+    db = sqlite3.connect(
+        path.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout,
+        factory=TimedConnection if active_timing.get() is not None else sqlite3.Connection,
+    )
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA query_only = ON")
-    db.execute("PRAGMA busy_timeout = 30000")
     try:
         yield db
     finally:

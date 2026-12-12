@@ -1,9 +1,9 @@
 <template>
   <div class="iv-panel">
     <div v-if="loading" class="iv-panel__state">加载中…</div>
-    <div v-else-if="error" class="iv-panel__state iv-panel__state--error">{{ error }}</div>
-    <div v-else-if="!snapshot || snapshot.tenors.length === 0" class="iv-panel__state">
-      暂无 IV 数据
+    <div v-else-if="!snapshot" class="iv-panel__state iv-panel__state--error">
+      {{ error || '暂无 IV 数据' }}
+      <button type="button" class="iv-panel__action" @click="refresh(true)">重试</button>
     </div>
     <div v-else class="iv-panel__body">
       <!-- 顶部标题 + 时间戳 + 视图切换按钮 -->
@@ -30,7 +30,7 @@
             :class="{ 'iv-panel__mode-btn--active': mode === 'chart' }"
             aria-label="折线视图"
             :aria-pressed="mode === 'chart'"
-            @click="onSwitchToChart"
+            @click="mode = 'chart'"
           >
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
               <polyline
@@ -45,18 +45,52 @@
           </button>
         </div>
       </header>
-      <p class="iv-panel__timestamp">{{ formatTs(snapshot.observedAt) }}</p>
-      <div class="iv-panel__meta">
-        <span
-          v-for="t in snapshot.tenors"
-          :key="t.tenor"
-          class="iv-panel__legend"
-          :style="{ color: TENOR_COLORS[t.tenor] }"
+      <div class="iv-panel__toolbar">
+        <div role="group" aria-label="IV 历史范围">
+          <button
+            v-for="range in RANGES"
+            :key="range.days"
+            type="button"
+            class="iv-panel__action"
+            :aria-pressed="days === range.days"
+            @click="days = range.days"
+            >{{ range.label }}</button
+          >
+        </div>
+        <button
+          type="button"
+          class="iv-panel__action"
+          :disabled="refreshing"
+          @click="refresh(true)"
         >
-          <span class="iv-panel__legend-dot" :style="{ background: TENOR_COLORS[t.tenor] }"></span>
-          <span class="iv-panel__legend-name">{{ t.tenor }}</span>
-          <strong>{{ t.iv.toFixed(2) }}%</strong>
-        </span>
+          {{ refreshing ? '检查中…' : '检查更新' }}
+        </button>
+      </div>
+      <p class="iv-panel__timestamp">{{ fetchedLabel }}</p>
+      <p v-if="hasMonthly" class="iv-panel__timestamp">
+        日度用线，<a
+          href="https://docs.tardis.dev/historical-data-details/deribit"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Tardis 月初样本</a
+        >用圆点。
+      </p>
+      <p v-if="notice" class="iv-panel__notice" role="status">{{ notice }}</p>
+      <div class="iv-panel__meta">
+        <button
+          v-for="tenor in TENORS"
+          :key="tenor"
+          type="button"
+          class="iv-panel__legend"
+          :aria-pressed="visibleTenors.includes(tenor)"
+          :disabled="visibleTenors.length === 1 && visibleTenors.includes(tenor)"
+          @click="toggleTenor(tenor)"
+        >
+          <span class="iv-panel__legend-dot" :style="{ background: TENOR_COLORS[tenor] }"></span>
+          <span class="iv-panel__legend-name">{{ tenor }}</span>
+          <strong>{{ formatIv(current.get(tenor)?.iv) }}</strong>
+          <small v-if="current.get(tenor)">到期 {{ current.get(tenor)?.expiry }}</small>
+        </button>
       </div>
       <details v-if="missingDates.length" class="iv-panel__coverage"
         ><summary>历史有 {{ missingDates.length }} 个日期存在缺失</summary
@@ -72,130 +106,194 @@
               <th>当前</th>
               <th>区间最低</th>
               <th>区间最高</th>
-              <th>历史最低</th>
+              <th>已归档最低</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="t in snapshot.tenors" :key="t.tenor">
-              <td class="iv-panel__tenor" :style="{ color: TENOR_COLORS[t.tenor] }">
+            <tr v-for="tenor in visibleTenors" :key="tenor">
+              <td class="iv-panel__tenor" :style="{ color: TENOR_COLORS[tenor] }">
                 <span
                   class="iv-panel__tenor-dot"
-                  :style="{ background: TENOR_COLORS[t.tenor] }"
+                  :style="{ background: TENOR_COLORS[tenor] }"
                 ></span>
-                {{ t.tenor }}
+                {{ tenor }}
               </td>
-              <td class="iv-panel__iv">{{ formatIv(t.iv) }}</td>
-              <td class="iv-panel__iv iv-panel__iv--low">{{
-                formatIv(stats[t.tenor]?.rangeLow)
-              }}</td>
+              <td class="iv-panel__iv">{{ formatIv(current.get(tenor)?.iv) }}</td>
+              <td class="iv-panel__iv iv-panel__iv--low">{{ formatIv(stats[tenor]?.rangeLow) }}</td>
               <td class="iv-panel__iv iv-panel__iv--high">{{
-                formatIv(stats[t.tenor]?.rangeHigh)
+                formatIv(stats[tenor]?.rangeHigh)
               }}</td>
               <td class="iv-panel__iv iv-panel__iv--lowest">{{
-                formatIv(stats[t.tenor]?.historyLow)
+                formatIv(stats[tenor]?.historyLow)
               }}</td>
             </tr>
           </tbody>
         </table>
-        <p class="iv-panel__footnote">
-          统计范围为已有的每日 IV 历史；缺失期限保留为空，不代表全市场历史极值。
-        </p>
+        <p class="iv-panel__footnote">区间统计使用选定范围内的日度观测及月初样本，缺失期限留空。</p>
       </div>
 
       <!-- 折线视图 -->
       <div v-else class="iv-panel__chart-wrap">
-        <div v-if="historyLoading" class="iv-panel__state">历史加载中…</div>
-        <div v-if="historyError" class="iv-panel__state iv-panel__state--error">
-          {{ historyError }}
-        </div>
         <SourceSeriesPlot
-          v-if="!historyLoading && chartSeries.some((item) => item.observations.length)"
+          v-if="chartSeries.some((item) => item.observations.some(({ value }) => value !== null))"
+          :key="days"
+          :state-key="`btc-iv:${days}`"
           :series="chartSeries"
           :colors="chartSeries.map((item) => TENOR_COLORS[item.label])"
           unit-label="%"
         />
-        <p v-else-if="!historyLoading && !historyError" class="iv-panel__state">暂无 IV 历史数据</p>
-        <p class="iv-panel__footnote">
-          Deribit 1M / 3M / 6M / 1Y ATM IV · 可拖动时间范围，悬停查看原始数值。
-        </p>
+        <p v-else class="iv-panel__state">{{
+          refreshing ? '历史加载中…' : '所选范围暂无 IV 历史'
+        }}</p>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-  import { computed, onMounted, ref } from 'vue';
+  import { computed, ref } from 'vue';
 
   import {
+    getCryptoDashboardV1,
     getCryptoIvHistory,
     getCryptoIvSnapshot,
     type CryptoIvHistoryPoint,
-    type CryptoIvHistoryStats,
     type CryptoIvSnapshotData,
     type MacroDashboardSeries,
   } from '@/api/hedgeResearch';
 
   import SourceSeriesPlot from '../charts/SourceSeriesPlot.vue';
+  import { useDashboardRefresh } from '../useDashboardRefresh';
 
-  // Stable colors for option tenors.
+  const TENORS = ['1M', '3M', '6M', '1Y'] as const;
+  type Tenor = (typeof TENORS)[number];
+  const RANGES = [
+    { days: 30, label: '近30日' },
+    { days: 90, label: '近90日' },
+    { days: 0, label: '全部' },
+  ];
   const TENOR_COLORS: Record<string, string> = {
-    '1M': '#5b8def',
-    '3M': '#e6c34a',
-    '6M': '#5fc76f',
-    '1Y': '#e88a3f',
+    '1M': '#165dff',
+    '3M': '#b77700',
+    '6M': '#058568',
+    '1Y': '#8554c6',
   };
 
   const loading = ref(true);
   const error = ref('');
   const snapshot = ref<CryptoIvSnapshotData | null>(null);
-  const stats = ref<Record<string, CryptoIvHistoryStats>>({});
-
-  type Mode = 'table' | 'chart';
-  const mode = ref<Mode>('chart');
-  const historyLoading = ref(false);
+  const days = ref(90);
+  const mode = ref<'table' | 'chart'>('chart');
+  const visibleTenors = ref<Tenor[]>([...TENORS]);
+  const refreshing = ref(false);
   const historyError = ref('');
-  const histories = ref<Record<string, CryptoIvHistoryPoint[]>>({});
+  const histories = ref<Partial<Record<Tenor, CryptoIvHistoryPoint[]>>>({});
+  const monthlyHistory = ref<MacroDashboardSeries[]>([]);
+  const hasMonthly = computed(() => monthlyHistory.value.length > 0);
+  let loadedCapture: string | null = null;
+  const current = computed(() => new Map(snapshot.value?.tenors.map((item) => [item.tenor, item])));
+  const cutoff = computed(() => {
+    const end = snapshot.value?.observedAt;
+    return end && days.value ? Date.parse(end) - (days.value - 1) * 86_400_000 : -Infinity;
+  });
+  type IvPoint = CryptoIvHistoryPoint & { frequency?: 'daily' | 'monthly'; source?: string };
+  const inRange = (rows: IvPoint[]) =>
+    rows.filter(({ observedAt }) => Date.parse(observedAt) >= cutoff.value);
+  const merged = computed(() => {
+    const result = new Map<Tenor, IvPoint[]>();
+    for (const tenor of TENORS) {
+      const days = new Map<string, IvPoint>();
+      const archive = monthlyHistory.value.find((item) => item.label === tenor);
+      for (const point of archive?.observations ?? []) {
+        days.set(point.date, {
+          observedAt: point.date,
+          iv: point.value == null ? null : Number(point.value),
+          frequency: 'monthly',
+          source: 'Tardis · 月初',
+        });
+      }
+      for (const point of histories.value[tenor] ?? []) {
+        if (point.iv != null || !days.has(point.observedAt)) {
+          days.set(point.observedAt, { ...point, frequency: 'daily', source: 'Deribit · 日度' });
+        }
+      }
+      result.set(
+        tenor,
+        [...days.values()].sort((a, b) => a.observedAt.localeCompare(b.observedAt)),
+      );
+    }
+    return result;
+  });
+  const validValues = (rows: CryptoIvHistoryPoint[]) =>
+    rows.flatMap(({ iv }) => (iv == null ? [] : [iv]));
+  const stats = computed(() =>
+    Object.fromEntries(
+      TENORS.map((tenor) => {
+        const rows = merged.value.get(tenor) ?? [];
+        const range = validValues(inRange(rows));
+        const all = validValues(rows);
+        return [
+          tenor,
+          {
+            rangeLow: range.length ? Math.min(...range) : null,
+            rangeHigh: range.length ? Math.max(...range) : null,
+            historyLow: all.length ? Math.min(...all) : null,
+          },
+        ];
+      }),
+    ),
+  );
   const missingDates = computed(() =>
     [
       ...new Set(
-        Object.values(histories.value).flatMap((rows) =>
-          rows.filter((row) => row.iv == null).map((row) => row.observedAt),
+        visibleTenors.value.flatMap((tenor) =>
+          inRange(merged.value.get(tenor) ?? [])
+            .filter((row) => row.iv == null)
+            .map((row) => row.observedAt),
         ),
       ),
     ].sort(),
   );
 
-  async function loadSnapshot() {
-    const r = await getCryptoIvSnapshot();
-    snapshot.value = r.data;
-    await loadHistories();
+  function toggleTenor(tenor: Tenor) {
+    const selected = visibleTenors.value;
+    visibleTenors.value = selected.includes(tenor)
+      ? selected.filter((item) => item !== tenor)
+      : TENORS.filter((item) => item === tenor || selected.includes(item));
   }
 
-  async function loadHistories() {
-    if (historyLoading.value) return;
-    const missing = (snapshot.value?.tenors ?? []).filter((item) => !histories.value[item.tenor]);
-    if (!missing.length) return;
-    historyLoading.value = true;
-    const failures: string[] = [];
-    await Promise.all(
-      missing.map(async (item) => {
-        try {
-          const result = await getCryptoIvHistory(item.tenor as '1M' | '3M' | '6M' | '1Y', 365);
-          histories.value[item.tenor] = result.data.history;
-          stats.value[item.tenor] = result.data.stats;
-        } catch {
-          failures.push(item.tenor);
-        }
-      }),
-    );
-    historyError.value = failures.length
-      ? `${failures.join(' / ')} 历史暂不可用；再次切换折线视图可重试。`
-      : '';
-    historyLoading.value = false;
-  }
-  function onSwitchToChart() {
-    mode.value = 'chart';
-    loadHistories();
+  async function refresh(reloadHistories = false) {
+    if (refreshing.value) return;
+    refreshing.value = true;
+    try {
+      const { data } = await getCryptoIvSnapshot();
+      snapshot.value = data;
+      error.value = '';
+      const capture = data.fetchedAt ?? data.observedAt ?? '';
+      if (!reloadHistories && loadedCapture === capture) return;
+      const [results, archive] = await Promise.all([
+        Promise.allSettled(TENORS.map((t) => getCryptoIvHistory(t, 730))),
+        getCryptoDashboardV1(['deribitIvMonthly']).catch(() => null),
+      ]);
+      if (archive) monthlyHistory.value = archive.groups.deribitIvMonthly ?? [];
+      const next = { ...histories.value };
+      const failed: Tenor[] = [];
+      results.forEach((result, index) => {
+        const tenor = TENORS[index];
+        if (result.status === 'fulfilled') next[tenor] = result.value.data.history;
+        else failed.push(tenor);
+      });
+      histories.value = next;
+      historyError.value = failed.length
+        ? `${failed.join(' / ')} 历史读取失败，可检查更新重试。`
+        : '';
+      if (!failed.length && archive) loadedCapture = capture;
+    } catch {
+      error.value = 'IV 更新读取失败，可检查更新重试。';
+    } finally {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 
   function formatIv(v: number | null | undefined): string {
@@ -203,21 +301,29 @@
     return `${v.toFixed(2)}%`;
   }
 
-  function formatTs(iso: string | null | undefined): string {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (isNaN(d.getTime())) return iso;
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mm = String(d.getMinutes()).padStart(2, '0');
-    return `${m}-${dd} ${hh}:${mm}`;
-  }
+  const fetchedLabel = computed(() => {
+    const fetched = snapshot.value?.fetchedAt;
+    if (!fetched)
+      return snapshot.value?.observedAt ? `观测日 ${snapshot.value.observedAt}` : '暂无快照';
+    return `采集于 ${new Date(fetched).toLocaleString('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      hour12: false,
+    })}（北京时间）`;
+  });
+  const notice = computed(() => {
+    if (error.value || historyError.value) return error.value || historyError.value;
+    const value = snapshot.value;
+    if (value?.status === 'no_data') return '尚未采集到 IV 快照。';
+    if (value?.status === 'stale') return '最近采集失败，保留最后成功快照。';
+    if (value?.fetchedAt && Date.now() - Date.parse(value.fetchedAt) > 30 * 3_600_000)
+      return '日度 IV 快照待更新。';
+    return '';
+  });
 
   const chartSeries = computed<MacroDashboardSeries[]>(() =>
-    (snapshot.value?.tenors ?? []).map((tenor) => ({
-      seriesId: `deribit_iv_${tenor.tenor}`,
-      label: tenor.tenor,
+    visibleTenors.value.map((tenor) => ({
+      seriesId: `deribit_iv_${tenor}`,
+      label: tenor,
       status: 'ready',
       unit: 'percent',
       frequency: 'daily',
@@ -227,21 +333,15 @@
       isStale: false,
       methodologyVersion: 'iv-history',
       qualityFlags: [],
-      observations: (histories.value[tenor.tenor] ?? []).map((point) => ({
+      observations: inRange(merged.value.get(tenor) ?? []).map((point) => ({
         date: point.observedAt,
         value: point.iv,
+        frequency: point.frequency,
+        source: point.source,
       })),
     })),
   );
-  onMounted(async () => {
-    try {
-      await loadSnapshot();
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : 'IV 数据获取失败';
-    } finally {
-      loading.value = false;
-    }
-  });
+  useDashboardRefresh(refresh);
 </script>
 
 <style scoped lang="less">
@@ -254,10 +354,6 @@
       margin: 0;
       color: var(--strategy-text-faint);
       font-size: 12px;
-    }
-
-    .iv-panel__meta {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .iv-panel__legend {
@@ -347,7 +443,7 @@
 
   .iv-panel__meta {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
     gap: 8px;
     margin: 2px 0 4px;
     color: var(--strategy-text-faint, #667085);
@@ -359,17 +455,54 @@
     font-weight: 600;
   }
 
+  .iv-panel__toolbar,
+  .iv-panel__toolbar [role='group'] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .iv-panel__toolbar {
+    justify-content: space-between;
+  }
+
+  .iv-panel__action {
+    padding: 5px 10px;
+    border: 1px solid #dbe4ea;
+    border-radius: 7px;
+    background: #fff;
+    color: #405870;
+    cursor: pointer;
+  }
+
+  .iv-panel__action[aria-pressed='true'] {
+    background: #edf4ff;
+    color: #165dff;
+  }
+
+  .iv-panel__notice {
+    margin: 0;
+    color: #8b641d;
+    font-size: 12px;
+  }
+
   .iv-panel__legend {
     display: grid;
     grid-template-columns: 8px minmax(0, 1fr);
     align-content: start;
-    gap: 3px 8px;
     min-height: 72px;
     padding: 10px 12px;
     border: 1px solid #e5ecf3;
     border-radius: 8px;
     background: #f8fafc;
+    text-align: left;
+    cursor: pointer;
+    gap: 3px 8px;
     font-variant-numeric: tabular-nums;
+  }
+
+  .iv-panel__legend[aria-pressed='false'] {
+    opacity: 0.5;
   }
 
   .iv-panel__legend strong,

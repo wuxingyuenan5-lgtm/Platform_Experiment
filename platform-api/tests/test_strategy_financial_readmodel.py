@@ -1257,11 +1257,12 @@ def test_background_projection_http_read_never_recomputes_and_preserves_failure(
     app.include_router(create_catalog_router("/api/v1"))
     # Another producer owns the writer reservation, but published reads still work.
     with connection() as writer:
-        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("BEGIN EXCLUSIVE")
         response = TestClient(app).get(f"/api/v1/strategies/instances/{FUNDING}/pnl")
     assert response.status_code == 200
     assert response.json()["netPnl"] == "2.9"
-    with connection() as db:
+    from app.management_history import store
+    with store() as db:
         db.execute("UPDATE strategy_management_projection SET error_code='upstream_failure'")
     stale = read_projection(FUNDING)
     assert stale.net_pnl == Decimal("2.9")
@@ -1293,7 +1294,7 @@ def test_monitor_database_checks_do_not_run_on_event_loop(
         with connection() as db:
             yield db
 
-    def finished(*args):
+    def finished(*args, **kwargs):
         raise asyncio.CancelledError
 
     monkeypatch.setattr(module, "connection", observed_connection)
@@ -1305,6 +1306,18 @@ def test_monitor_database_checks_do_not_run_on_event_loop(
         # Keep this test's patched connection visible to the executor.
         monkeypatch.setattr(module, "ProcessPoolExecutor", lambda **_: ThreadPoolExecutor(max_workers=1))
         monkeypatch.setattr(module, "prepare_keys", lambda: None)
+        from app.management_history import prepare_store
+        prepare_store()
+        real_store = module.store
+
+        @contextmanager
+        def observed_store(**kwargs):
+            database_threads.append(threading.get_ident())
+            with real_store(**kwargs) as db:
+                yield db
+
+        monkeypatch.setattr(module, "store", observed_store)
+        monkeypatch.setattr(module, "prune_applied_changes", lambda: None)
     monkeypatch.setattr(module.monitor_health, "finish", finished)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(getattr(module, monitor)())
@@ -1319,6 +1332,7 @@ def test_detail_demand_renews_after_read_without_blocking_published_payload():
     from fastapi.testclient import TestClient
 
     from app.catalog_routes import create_catalog_router
+    from app.management_history import store
     from app.schemas import StrategyAccountSnapshotResponse
     from app.strategy_management_projection import read_projection, request_projection
 
@@ -1327,13 +1341,13 @@ def test_detail_demand_renews_after_read_without_blocking_published_payload():
     payload = StrategyAccountSnapshotResponse(
         strategyInstanceId=FUNDING, dataQualityState="complete", isStale=False
     )
-    with connection() as db:
+    with store() as db:
         db.execute(
             "UPDATE strategy_management_projection SET payload_json=?,updated_at=?,requested_at=?",
             (payload.model_dump_json(by_alias=True), datetime.now(UTC).isoformat(), old),
         )
     tasks = BackgroundTasks()
-    with connection() as writer:
+    with store() as writer:
         writer.execute("BEGIN IMMEDIATE")
         result = read_projection(FUNDING, kind="detail", background_tasks=tasks)
         assert result.strategy_instance_id == FUNDING
@@ -1343,7 +1357,7 @@ def test_detail_demand_renews_after_read_without_blocking_published_payload():
         )
     assert len(tasks.tasks) == 1
     asyncio.run(tasks())
-    with connection() as db:
+    with store() as db:
         assert (
             db.execute("SELECT requested_at FROM strategy_management_projection").fetchone()[0]
             > old
@@ -1353,7 +1367,7 @@ def test_detail_demand_renews_after_read_without_blocking_published_payload():
     app.include_router(create_catalog_router("/api/v1"))
     response = TestClient(app).get(f"/api/v1/strategies/instances/{FUNDING}/account-snapshot")
     assert response.status_code == 200
-    with connection() as db:
+    with store() as db:
         assert (
             db.execute("SELECT requested_at FROM strategy_management_projection").fetchone()[0]
             > old

@@ -4,53 +4,51 @@
       <header class="trend-header">
         <div>
           <h3>跨所价差走势</h3>
-          <p>Bybit XAUTUSDT − MT5 XAUUSD <span>·</span> U/oz（USD≈USDT）</p>
+          <p>Bybit XAUTUSDT − MT5 XAUUSD+ <span>·</span> U/oz（USD≈USDT）</p>
         </div>
         <div class="trend-controls">
+          <div class="ranges" role="group" aria-label="价差模式">
+            <button
+              v-for="item in modes"
+              :key="item.value"
+              type="button"
+              :aria-pressed="mode === item.value"
+              @click="mode = item.value"
+              >{{ item.label }}</button
+            >
+          </div>
           <div class="ranges" role="group" aria-label="价差时间范围">
             <button
               v-for="item in windows"
               :key="item.value"
               type="button"
               :aria-pressed="range === item.value"
-              @click="range = item.value"
+              @click="selectWindow(item.value)"
               >{{ item.label }}</button
             >
           </div>
           <ResearchResolutionSelect v-model="resolution" label="跨所价差时间级别" />
+          <template v-if="closePoints.length">
+            <button v-if="hasBand" type="button" @click="focusBand">P10–P90</button>
+            <button type="button" @click="axis.setRange()">重置纵轴</button>
+          </template>
         </div>
       </header>
-      <div class="quote-row" aria-label="最新配对报价">
-        <template v-if="liveQuote">
-          <span>{{ liveQuote.time }} 北京时间 · {{ liveQuote.status }}</span>
-          <button type="button" @click="useQuote('buy_spread', liveQuote.buy, liveQuote.time)">
-            买入价差 <strong>{{ formatQuote(liveQuote.buy) }}</strong>
-          </button>
-          <button type="button" @click="useQuote('sell_spread', liveQuote.sell, liveQuote.time)">
-            卖出价差 <strong>{{ formatQuote(liveQuote.sell) }}</strong>
-          </button>
-        </template>
-        <span v-else>{{ quotePending ? '正在读取最新配对报价…' : '暂无有效的最新配对报价' }}</span>
-      </div>
       <div class="plot-frame" :aria-busy="loading">
         <div
           ref="plotRef"
-          v-show="points.length > 0 || closePoints.length > 0"
+          v-show="closePoints.length > 0"
           class="trend-plot"
           role="img"
-          aria-label="跨所报价与K线收盘价差时间序列"
-          @click="selectPlot"
+          aria-label="跨所K线收盘价差时间序列"
         ></div>
+        <SpreadAxisGesture v-if="closePoints.length && !loading" :axis="axis" />
         <div v-if="loading" class="plot-empty" role="status">正在读取价差历史…</div>
         <div v-else-if="failed" class="plot-empty" role="alert">
           <strong>价差历史暂时无法读取</strong>
           <button type="button" @click="load">重试</button>
         </div>
-        <div
-          v-else-if="history && !points.length && !closePoints.length"
-          class="plot-empty"
-          role="status"
-        >
+        <div v-else-if="history && !closePoints.length" class="plot-empty" role="status">
           <strong>所选范围内没有可核验的双腿价差</strong>
           <span v-if="history.archiveThrough"
             >最近可用观测：{{ dateTime(history.archiveThrough) }}</span
@@ -58,54 +56,23 @@
           <button
             v-if="history.archiveThrough && range !== 'all'"
             type="button"
-            @click="range = 'all'"
+            @click="selectWindow('all')"
             >查看全部已归档价差</button
           >
         </div>
       </div>
-      <footer v-if="points.length" class="chart-foot">
-        <span>样本：{{ shortDate(points[0].at) }} – {{ shortDate(lastPoint!.at) }}（UTC+8）</span>
-        <span v-if="distribution?.sampleCount">
-          {{ distribution.sampleCount }} 个有效样本 · 中位 {{ formatQuote(distribution.p50) }}
-          <template v-if="hasBand">
-            · P10–P90 {{ formatQuote(distribution.p10) }} 至
-            {{ formatQuote(distribution.p90) }}</template
-          >
-        </span>
-        <span
-          >{{ intervalLabel }} · 缺口断线<span v-if="hasPartial"> · 空心菱形：部分分钟</span></span
-        >
-        <span v-if="coverageEndsEarly" class="coverage-gap">所选区间末段无可核验报价</span>
-      </footer>
       <footer v-if="closePoints.length" class="chart-foot">
         <span
           >K线收盘价差：{{ shortDate(closePoints[0].at) }} –
           {{ shortDate(closePoints.at(-1)!.at) }}（UTC+8）</span
         >
-        <span>同一时点的 XAUTUSDT 与 XAUUSD+ 收盘价之差，仅供行情研究。</span>
+        <span v-if="mode === 'raw'"
+          >{{ carryCount }} 个休市估算点 · 沿用最后 MT5 收盘价，仅供风控参考。</span
+        >
+        <span v-else-if="mode === 'filtered'">压缩休市时段，并剔除开盘后、收盘前各 5 分钟。</span>
+        <span v-else>双腿同期收盘价差，横轴压缩 MT5 休市时段。</span>
         <span v-if="hasTickCloses">早期 MT5 收盘值由历史报价聚合至 5 分钟。</span>
       </footer>
-      <div v-if="activePoint" class="quote-row chart-quote" aria-label="图中历史报价">
-        <span
-          >{{ dateTime(activePoint.at) }} ·
-          {{ selectedPoint ? '图中选点' : '最近有效历史点' }}</span
-        >
-        <template v-if="activePoint.sample !== 'partial_minute_close'">
-          <button
-            type="button"
-            @click="useQuote('buy_spread', activePoint.buySpread, dateTime(activePoint.at))"
-          >
-            带入买入 {{ formatQuote(activePoint.buySpread) }}
-          </button>
-          <button
-            type="button"
-            @click="useQuote('sell_spread', activePoint.sellSpread, dateTime(activePoint.at))"
-          >
-            带入卖出 {{ formatQuote(activePoint.sellSpread) }}
-          </button>
-        </template>
-        <span v-else>部分分钟，请选择有效报价带入试算</span>
-      </div>
     </article>
 
     <article class="study-card">
@@ -113,7 +80,8 @@
         <h3>价差统计分析</h3>
         <p v-if="loading">读取统计样本…</p>
         <p v-else-if="distribution?.sampleCount">
-          中间价差 · {{ distribution.sampleCount }} 个有效抽样点 · U/oz
+          {{ modeLabel }} · {{ distribution.sampleCount }}
+          {{ mode === 'raw' ? '个风控观测点' : '个有效抽样点' }} · U/oz
         </p>
         <p v-else>所选范围暂无可用统计样本。</p>
       </header>
@@ -124,7 +92,7 @@
         </div>
       </dl>
       <table v-if="history?.sessionDistribution && distribution?.sampleCount">
-        <caption>北京时间 · 中间价差（U/oz）</caption>
+        <caption>北京时间 · {{ modeLabel }}（U/oz）</caption>
         <thead
           ><tr
             ><th scope="col">时段</th><th scope="col">样本</th><th scope="col">P10</th
@@ -146,6 +114,19 @@
       <p v-else-if="distribution?.sampleCount">请选择一小时或更细的时间级别比较盘中时段。</p>
     </article>
 
+    <CrossSpreadCarryTables />
+    <div class="quote-row" aria-label="最新配对报价">
+      <template v-if="liveQuote">
+        <span>{{ liveQuote.time }} 北京时间 · {{ liveQuote.status }}</span>
+        <button type="button" @click="useQuote('buy_spread', liveQuote.buy, liveQuote.time)">
+          买入价差 <strong>{{ formatQuote(liveQuote.buy) }}</strong>
+        </button>
+        <button type="button" @click="useQuote('sell_spread', liveQuote.sell, liveQuote.time)">
+          卖出价差 <strong>{{ formatQuote(liveQuote.sell) }}</strong>
+        </button>
+      </template>
+      <span v-else>{{ quotePending ? '正在读取最新配对报价…' : '暂无有效的最新配对报价' }}</span>
+    </div>
     <CrossSpreadScenarioCalculator ref="calculator" />
   </section>
 </template>
@@ -160,14 +141,25 @@
     researchCrossSpreadHistory,
     researchLatest,
     type CrossSpreadHistory,
+    type CrossSpreadMode,
     type CrossSpreadScenario,
     type CrossSpreadWindow,
     type ResearchResolution,
     type ResearchResponse,
   } from '@/api/platform/strategyResearch';
   import CrossSpreadScenarioCalculator from './CrossSpreadScenarioCalculator.vue';
+  import CrossSpreadCarryTables from './CrossSpreadCarryTables.vue';
   import ResearchResolutionSelect from '../../shared/ResearchResolutionSelect.vue';
+  import { formatSpreadAxisTick, useSpreadAxisRange } from '../../shared/spreadAxisZoom';
+  import SpreadAxisGesture from '../../shared/SpreadAxisGesture.vue';
 
+  const modes: { value: CrossSpreadMode; label: string }[] = [
+    { value: 'raw', label: '原始价差' },
+    { value: 'initial', label: '初始价差' },
+    { value: 'filtered', label: '过滤价差' },
+  ];
+  const mode = ref<CrossSpreadMode>('initial');
+  const modeLabel = computed(() => modes.find((item) => item.value === mode.value)!.label);
   const windows: { value: CrossSpreadWindow; label: string }[] = [
     { value: '7d', label: '近7日' },
     { value: '30d', label: '近30日' },
@@ -175,11 +167,6 @@
     { value: '3y', label: '近3年' },
     { value: 'all', label: '全部' },
   ];
-  const metrics = [
-    { key: 'midSpread', name: '中间价差', color: '#916a29' },
-    { key: 'buySpread', name: '买入价差', color: '#286a98' },
-    { key: 'sellSpread', name: '卖出价差', color: '#62766a' },
-  ] as const;
   const percentiles = [
     { key: 'p10', label: '10% 分位' },
     { key: 'p25', label: '25% 分位' },
@@ -206,15 +193,29 @@
   });
   const shortDate = (at: number) => dateFmt.format(at);
   const dateTime = (at: number) => shortDate(at) + ' ' + timeFmt.format(at);
+  const axisDate = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: '2-digit',
+    day: '2-digit',
+  });
   const formatQuote = (value?: string | null) => (value == null ? '—' : Number(value).toFixed(2));
 
-  const range = ref<CrossSpreadWindow>('30d');
+  const range = ref<CrossSpreadWindow>('90d');
   const resolution = ref<ResearchResolution>('15m');
+  let previousResolution: ResearchResolution = '15m';
+  function selectWindow(window: CrossSpreadWindow) {
+    if (range.value === window) return;
+    if (window === 'all') {
+      previousResolution = resolution.value;
+      resolution.value = '1d';
+    } else if (range.value === 'all') {
+      resolution.value = previousResolution;
+    }
+    range.value = window;
+  }
   const history = shallowRef<CrossSpreadHistory>();
   const loading = ref(false);
   const failed = ref(false);
-  type Point = CrossSpreadHistory['points'][number];
-  const selectedPoint = shallowRef<Point>();
   const calculator = ref<InstanceType<typeof CrossSpreadScenarioCalculator>>();
   function useQuote(direction: CrossSpreadScenario['direction'], value: string, time: string) {
     calculator.value?.useQuote(direction, value, time);
@@ -227,11 +228,11 @@
     loading.value = true;
     failed.value = false;
     history.value = undefined;
-    selectedPoint.value = undefined;
     try {
       const data = await researchCrossSpreadHistory(
         range.value,
         resolution.value,
+        mode.value,
         controller.signal,
       );
       if (!controller.signal.aborted) history.value = data;
@@ -241,13 +242,14 @@
       if (!controller.signal.aborted) loading.value = false;
     }
   }
-  watch([range, resolution], load, { immediate: true });
+  watch([range, resolution, mode], load, { immediate: true });
   onUnmounted(() => request?.abort());
 
-  const points = computed(() => history.value?.points ?? []);
   const closePoints = computed(() => history.value?.closePoints ?? []);
+  const carryCount = computed(
+    () => closePoints.value.filter((point) => point.mt5CarryAt != null).length,
+  );
   const hasTickCloses = computed(() => closePoints.value.some((point) => point.fromTicks));
-  const lastPoint = computed(() => points.value.at(-1));
   const distribution = computed(() => history.value?.distribution);
   const hasBand = computed(() => {
     const d = distribution.value;
@@ -259,12 +261,6 @@
       stats: history.value?.sessionDistribution?.[session.key],
     })),
   );
-  const activePoint = computed(
-    () =>
-      selectedPoint.value ??
-      [...points.value].reverse().find((point) => point.sample !== 'partial_minute_close'),
-  );
-
   const latest = shallowRef<ResearchResponse>();
   const quotePending = ref(true);
   const pageActive = useKeepAliveActive();
@@ -319,180 +315,120 @@
       status: response.status === 'provisional' ? '待归档' : '已归档',
     };
   });
-  const hasPartial = computed(() => points.value.some((p) => p.sample === 'partial_minute_close'));
-  const coverageEndsEarly = computed(
-    () =>
-      !!lastPoint.value &&
-      history.value!.windowEnd - lastPoint.value.at >
-        Math.max(86_400_000, history.value!.bucketMs * 2),
-  );
-  const intervalLabel = computed(() => {
-    const minutes = (history.value?.bucketMs ?? 0) / 60_000;
-    if (minutes >= 1440) return '每 ' + minutes / 1440 + ' 日取一个观测';
-    if (minutes >= 60) return '每 ' + minutes / 60 + ' 小时取一个观测';
-    return '每 ' + minutes + ' 分钟取一个观测';
-  });
-
   const plotRef = ref<HTMLDivElement>();
   const chart = useECharts(plotRef as Ref<HTMLDivElement>);
-  chart.echarts.use([MarkAreaComponent, MarkLineComponent]);
-  function selectPlot(event: MouseEvent) {
-    const instance = chart.getInstance();
-    const bounds = plotRef.value?.getBoundingClientRect();
-    if (!instance || !bounds) return;
-    const x = event.clientX - bounds.left;
-    const y = event.clientY - bounds.top;
-    if (!instance.containPixel({ gridIndex: 0 }, [x, y])) return;
-    const [at] = instance.convertFromPixel({ gridIndex: 0 }, [x, y]) as number[];
-    const point = points.value.reduce<Point | undefined>(
-      (nearest, item) =>
-        !nearest || Math.abs(item.at - at) < Math.abs(nearest.at - at) ? item : nearest,
-      undefined,
-    );
-    if (!point) return;
-    const column = Number(instance.convertToPixel({ xAxisIndex: 0 }, point.at));
-    if (Math.abs(column - x) > 14 || Math.abs(point.at - at) > (history.value?.bucketMs ?? 0))
-      return;
-    const legend = (instance.getOption().legend as { selected?: Record<string, boolean> }[])?.[0]
-      ?.selected;
-    if (
-      closePoints.value.length &&
-      !metrics.some(
-        ({ name, key }) =>
-          legend?.[name] &&
-          Math.abs(Number(instance.convertToPixel({ yAxisIndex: 0 }, Number(point[key]))) - y) < 10,
-      )
-    )
-      return;
-    selectedPoint.value = point;
-    if (point.sample === 'partial_minute_close') return;
-    const sides = metrics
-      .slice(1)
-      .filter(({ name }) => legend?.[name])
-      .map((side) => ({
-        ...side,
-        distance: Math.abs(
-          Number(instance.convertToPixel({ yAxisIndex: 0 }, Number(point[side.key]))) - y,
-        ),
-      }))
-      .sort((left, right) => left.distance - right.distance);
-    const side = sides[0];
-    if (side && side.distance <= 7 && side.distance !== sides[1]?.distance) {
-      useQuote(
-        side.key === 'buySpread' ? 'buy_spread' : 'sell_spread',
-        point[side.key],
-        dateTime(point.at),
-      );
-    }
+  const axis = useSpreadAxisRange(chart.getInstance);
+  function focusBand() {
+    const d = distribution.value;
+    if (d?.p10 == null || d.p90 == null) return;
+    axis.setRange([Number(d.p10), Number(d.p90)]);
   }
+  chart.echarts.use([MarkAreaComponent, MarkLineComponent]);
   watch(
     history,
     (value) => {
-      if (!value || (!value.points.length && !closePoints.value.length)) return;
-      const selected = (
-        chart.getInstance()?.getOption()?.legend as
-          | { selected?: Record<string, boolean> }[]
-          | undefined
-      )?.[0]?.selected;
-      const series = metrics.map<LineSeriesOption>(({ key, name, color }) => {
-        const data: { value: [number, number | '-']; symbol?: string; symbolSize?: number }[] = [];
-        let previous: number | undefined;
-        for (const point of value.points) {
-          if (previous !== undefined && point.bucket - previous > value.bucketMs) {
-            data.push({ value: [previous + value.bucketMs, '-'] });
-          }
-          const partial = point.sample === 'partial_minute_close';
-          data.push({
-            value: [point.at, Number(point[key])],
-            symbol: partial ? 'emptyDiamond' : 'circle',
-            symbolSize: partial ? 6 : 4,
-          });
-          previous = point.bucket;
+      if (!value || !value.closePoints?.length) return;
+      const raw = mode.value === 'raw';
+      const data: [string | number, number | '-'][] = [];
+      const categories: string[] = [];
+      const carried = new Map<number, number>();
+      for (const point of closePoints.value) {
+        if (point.breakBefore) {
+          const gap = raw ? point.at - 1 : `gap-${point.at}`;
+          data.push([gap, '-']);
+          if (!raw) categories.push(String(gap));
         }
-        const series: LineSeriesOption = {
-          type: 'line' as const,
-          name,
-          data,
-          color,
-          connectNulls: false,
-          lineStyle: { width: 1.6 },
-          showAllSymbol: true,
+        data.push([raw ? point.at : String(point.at), Number(point.spread)]);
+        if (!raw) categories.push(String(point.at));
+        if (point.mt5CarryAt != null) carried.set(point.at, point.mt5CarryAt);
+      }
+      const series: LineSeriesOption = {
+        type: 'line',
+        name: modeLabel.value,
+        data,
+        color: '#446a96',
+        showSymbol: false,
+        connectNulls: false,
+        sampling: 'lttb',
+        lineStyle: { width: 1.6 },
+      };
+      const stats = value.distribution;
+      if (stats.p50 != null) {
+        series.markLine = {
+          silent: true,
+          symbol: 'none',
+          label: { show: false },
+          lineStyle: { color: '#917847', type: 'dashed' },
+          data: [{ name: '历史中位数', yAxis: Number(stats.p50) }],
         };
-        if (key === 'midSpread' && value.distribution.p50 != null) {
-          series.markLine = {
-            silent: true,
-            symbol: 'none',
-            label: { show: false },
-            lineStyle: { color: '#917847', type: 'dashed', opacity: 0.8 },
-            data: [{ name: '历史中位数', yAxis: Number(value.distribution.p50) }],
-          };
-          if (hasBand.value)
-            series.markArea = {
-              silent: true,
-              label: { show: false },
-              itemStyle: { color: 'rgba(171, 130, 52, .12)' },
-              data: [
-                [
-                  { yAxis: Number(value.distribution.p10) },
-                  { yAxis: Number(value.distribution.p90) },
-                ],
-              ],
-            };
-        }
-        return series;
-      });
-      if (closePoints.value.length) {
-        const data: [number, number | '-'][] = [];
-        let previous: (typeof closePoints.value)[number] | undefined;
-        for (const point of closePoints.value) {
-          if (previous && point.bucket - previous.bucket > value.bucketMs) {
-            data.push([previous.at + 1, '-']);
-          }
-          data.push([point.at, Number(point.spread)]);
-          previous = point;
-        }
-        series.push({
-          type: 'line',
-          name: 'K线收盘价差',
-          data,
-          color: '#446a96',
-          showSymbol: false,
-          sampling: 'lttb',
-          lineStyle: { type: 'dashed', width: 1.4 },
-        });
+      }
+      if (hasBand.value) {
+        series.markArea = {
+          silent: true,
+          label: { show: false },
+          itemStyle: { color: 'rgba(171, 130, 52, .12)' },
+          data: [[{ yAxis: Number(stats.p10) }, { yAxis: Number(stats.p90) }]],
+        };
       }
       void chart.setOptions({
         animation: false,
-        grid: { left: 62, right: 25, top: 38, bottom: 65 },
-        legend: {
-          top: 0,
-          selected: selected ?? { 中间价差: true, 买入价差: false, 卖出价差: false },
+        grid: { left: 62, right: 62, top: 38, bottom: 65 },
+        legend: { top: 0 },
+        tooltip: {
+          trigger: 'axis',
+          formatter: (params) => {
+            const item = Array.isArray(params) ? params[0] : params;
+            if (!Array.isArray(item?.value)) return '';
+            const [stamp, spread] = item.value;
+            const at = Number(stamp);
+            if (!Number.isFinite(at) || spread === '-') return '';
+            const mt5At = carried.get(at);
+            return `${dateTime(at)}<br/>${modeLabel.value} ${formatQuote(String(spread))} U/oz${
+              mt5At === undefined ? '' : `<br/>MT5 休市 · 沿用 ${dateTime(mt5At)} 收盘价`
+            }`;
+          },
         },
-        tooltip: { trigger: 'axis', valueFormatter: (v) => formatQuote(String(v)) + ' U/oz' },
         xAxis: {
-          type: 'time',
+          ...(raw
+            ? { type: 'time' as const }
+            : { type: 'category' as const, data: categories, boundaryGap: false }),
           axisLabel: {
             hideOverlap: true,
-            formatter: (ms: number) =>
-              new Intl.DateTimeFormat('zh-CN', {
-                timeZone: 'Asia/Shanghai',
-                month: '2-digit',
-                day: '2-digit',
-              }).format(ms),
+            formatter: (stamp: number | string) => {
+              const at = Number(stamp);
+              if (!Number.isFinite(at)) return '';
+              const day = axisDate.format(at);
+              return !raw && value.bucketMs <= 3_600_000 ? `${day} ${timeFmt.format(at)}` : day;
+            },
           },
-          axisPointer: { label: { formatter: ({ value: at }) => dateTime(Number(at)) } },
+          axisPointer: {
+            label: {
+              formatter: ({ value: at }) =>
+                Number.isFinite(Number(at)) ? dateTime(Number(at)) : '',
+            },
+          },
         },
         yAxis: {
           type: 'value',
+          position: 'right',
+          axisLabel: { formatter: formatSpreadAxisTick },
+          ...axis.options(),
           scale: true,
           splitNumber: 5,
           splitLine: { lineStyle: { opacity: 0.4 } },
         },
         dataZoom: [
-          { type: 'inside', filterMode: 'none' },
-          { type: 'slider', bottom: 10, height: 20, filterMode: 'none', showDataShadow: false },
+          { type: 'inside', xAxisIndex: 0, filterMode: 'none', zoomOnMouseWheel: 'ctrl' },
+          {
+            type: 'slider',
+            xAxisIndex: 0,
+            bottom: 10,
+            height: 20,
+            filterMode: 'none',
+            showDataShadow: false,
+          },
         ],
-        series,
+        series: [series],
       });
     },
     { flush: 'post' },
@@ -554,11 +490,6 @@
     color: var(--strategy-text-1);
   }
 
-  .chart-quote {
-    padding-top: 9px;
-    border-top: 1px solid var(--strategy-border);
-  }
-
   h3 {
     margin: 0;
     font-size: 17px;
@@ -610,6 +541,10 @@
   }
 
   .plot-frame {
+    --spread-axis-top: 38px;
+    --spread-axis-bottom: 65px;
+
+    position: relative;
     margin-top: 19px;
   }
 
@@ -646,11 +581,6 @@
     color: var(--strategy-text-2);
     font-size: 12px;
     row-gap: 4px;
-  }
-
-  .coverage-gap {
-    color: var(--strategy-text-1);
-    font-weight: 700;
   }
 
   .study-card dl {

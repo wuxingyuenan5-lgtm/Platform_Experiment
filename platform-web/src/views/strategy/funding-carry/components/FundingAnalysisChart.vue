@@ -1,16 +1,27 @@
 <template>
-  <div ref="surface" class="funding-chart-surface" role="img" :aria-label="label"></div>
+  <div v-if="spreadScale" class="axis-controls" role="group" aria-label="资费基差纵轴">
+    <button v-if="typicalRange" type="button" @click="axis.setRange(typicalRange)">P10–P90</button>
+    <button type="button" @click="axis.setRange()">重置纵轴</button>
+  </div>
+  <div class="funding-plot">
+    <div ref="surface" class="funding-chart-surface" role="img" :aria-label="label"></div>
+    <SpreadAxisGesture v-if="spreadScale" :axis="axis" />
+  </div>
 </template>
 
 <script setup lang="ts">
   import { computed, ref, watch } from 'vue';
   import type { EChartsOption, LineSeriesOption, BarSeriesOption } from 'echarts';
   import { useECharts } from '@/hooks/web/useECharts';
+  import { formatSpreadAxisTick, useSpreadAxisRange } from '../../shared/spreadAxisZoom';
+  import SpreadAxisGesture from '../../shared/SpreadAxisGesture.vue';
 
   const props = defineProps<{
     label: string;
     unit: string;
     secondaryUnit?: string;
+    spreadScale?: boolean;
+    typicalRange?: [number, number];
     bucketMs: number;
     series: {
       name: string;
@@ -22,7 +33,8 @@
     }[];
   }>();
   const surface = ref<HTMLDivElement>() as import('vue').Ref<HTMLDivElement>;
-  const { setOptions } = useECharts(surface);
+  const { setOptions, getInstance } = useECharts(surface);
+  const axis = useSpreadAxisRange(getInstance);
   const options = computed<EChartsOption>(() => {
     const series: (LineSeriesOption | BarSeriesOption)[] = props.series.map((item) => {
       const common = {
@@ -35,8 +47,12 @@
           ...common,
           type: 'bar',
           barMaxWidth: 12,
+          barMinHeight: 2,
           itemStyle: {
-            color: (point) => (Number((point.value as number[])[1]) < 0 ? '#cc504f' : '#22856b'),
+            color: (point) => {
+              const value = Number((point.value as number[])[1]);
+              return value === 0 ? '#7b8798' : value < 0 ? '#cc504f' : '#22856b';
+            },
           },
         };
       }
@@ -77,11 +93,20 @@
             : Number(reading).toLocaleString('zh-CN', { maximumFractionDigits: 8 });
         },
       },
-      grid: { top: 55, left: 12, right: 12, bottom: 43, containLabel: true },
+      grid: {
+        top: 55,
+        left: 12,
+        right: props.spreadScale ? 62 : 12,
+        bottom: 43,
+        containLabel: !props.spreadScale,
+      },
       xAxis: { type: 'time', axisLine: { lineStyle: { color: '#dbe3ec' } } },
       yAxis: [
         {
           type: 'value',
+          ...(props.spreadScale
+            ? { position: 'right', axisLabel: { formatter: formatSpreadAxisTick } }
+            : {}),
           name: props.unit,
           scale: !props.series.some((item) => item.bars && !item.secondary),
           splitLine: { lineStyle: { color: '#edf1f5' } },
@@ -98,18 +123,47 @@
           : []),
       ],
       dataZoom: [
-        { type: 'inside', zoomOnMouseWheel: 'ctrl' },
-        { type: 'slider', height: 14, bottom: 6, borderColor: '#e0e8f1', showDetail: false },
+        { type: 'inside', xAxisIndex: 0, zoomOnMouseWheel: 'ctrl' },
+        {
+          type: 'slider',
+          xAxisIndex: 0,
+          height: 14,
+          bottom: 6,
+          borderColor: '#e0e8f1',
+          showDetail: false,
+        },
       ],
       series,
     };
   });
-  watch(options, (value) => setOptions(value, true), { immediate: true, flush: 'post' });
+  watch(
+    options,
+    (value) => {
+      if (props.spreadScale && Array.isArray(value.yAxis)) {
+        return setOptions({ ...value, yAxis: [{ ...value.yAxis[0], ...axis.options() }] }, true);
+      }
+      return setOptions(value, true);
+    },
+    { immediate: true, flush: 'post' },
+  );
 </script>
 
 <style scoped>
+  .funding-plot {
+    --spread-axis-top: 55px;
+    --spread-axis-bottom: 43px;
+
+    position: relative;
+  }
+
+  .axis-controls {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
   .funding-chart-surface {
     width: 100%;
-    height: 330px;
+    height: var(--funding-chart-height, 330px);
   }
 </style>

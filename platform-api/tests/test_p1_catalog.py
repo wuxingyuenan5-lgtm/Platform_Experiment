@@ -142,8 +142,13 @@ def test_strategy_nav_snapshot_uses_seed_balance_and_capital_base(tmp_path: Path
 
 
 def test_cross_strategy_pnl_uses_canonical_fills_and_contract_multiplier(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        "app.strategy_management_projection.run_management_projection_monitor", AsyncMock()
+    )
     get_settings().database_path = str(tmp_path / "cross-strategy-pnl.db")
     timestamp = "2026-09-04T12:00:00+00:00"
     strategy_id = "strategy_cross_venue_spread_instance_default"
@@ -253,8 +258,10 @@ def test_cross_strategy_pnl_uses_canonical_fills_and_contract_multiplier(
                 }), "bybit", "XAUTUSDT", "mt5", "XAUUSD.S", "available", timestamp),
             )
         from app.strategy_management_projection import request_projection, refresh_one
+        from app.management_history import prepare_store, store
         # The endpoint serves the background projection, not raw fill tables.
-        with connection() as db:
+        prepare_store()
+        with store() as db:
             db.execute("DELETE FROM strategy_management_projection")
         request_projection(strategy_id, None, "pnl")
         assert refresh_one(force=True)

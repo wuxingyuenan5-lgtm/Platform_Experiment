@@ -297,6 +297,7 @@ export function mergeMacroMarketDetail(
         spark: (remote.spark90d?.length ? remote.spark90d : remote.spark30d)
           .map(Number)
           .filter(Number.isFinite),
+        spark360d: (remote.spark360d ?? []).map(Number).filter(Number.isFinite),
         price: closeValue(close, remote.unit),
         d1: signed(remote.change1d, remote.changeUnit, remote.unit),
         ytd: signed(remote.changeYtd, remote.changeUnit, remote.unit),
@@ -356,6 +357,7 @@ export function mergeLiveMarketDetail(
         ...rowMetadata(remote),
         ...detailSignals(remote),
         spark,
+        spark360d: (remote.spark360d ?? []).map(Number).filter(Number.isFinite),
         price: closeValue(numeric(remote.close), remote.unit),
         d1: signed(remote.change1d, remote.changeUnit, remote.unit),
         w1: signed(remote.change1w, remote.changeUnit, remote.unit),

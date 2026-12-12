@@ -4,7 +4,7 @@ from pathlib import Path
 from app import database
 from app.config import get_settings
 
-# Reviewed bootstrap plus migrations through 48 (including user-product migrations).
+# Reviewed bootstrap plus migrations through 49 (including user-product migrations).
 EXPECTED_TABLES = {
     "account_capital_coverage",
     "account_capital_movements",
@@ -50,6 +50,8 @@ EXPECTED_TABLES = {
     "internal_capital_transfers",
     "kill_switch_commands",
     "legal_entities",
+    "management_history_changes",
+    "management_history_source",
     "market_spread_snapshots",
     "member_fund_holdings",
     "order_execution_intents",
@@ -98,6 +100,7 @@ EXPECTED_INDEXES = {
     "idx_execution_batch_legs_batch",
     "idx_execution_batches_account",
     "idx_execution_batches_idempotency",
+    "idx_management_capital_watermark",
     "idx_market_spread_snapshots_strategy_time",
     "idx_strategy_account_bindings_instance",
     "idx_strategy_instances_definition",

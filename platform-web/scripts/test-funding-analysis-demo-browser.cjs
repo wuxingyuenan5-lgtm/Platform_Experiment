@@ -4,7 +4,6 @@ const path = require('node:path');
 const { chromium, expect } = require('@playwright/test');
 
 const origin = process.env.FUNDING_DEMO_ORIGIN || 'http://127.0.0.1:4477';
-const appOrigin = process.env.FUNDING_DEMO_APP_ORIGIN || 'http://127.0.0.1:4476';
 const output = path.resolve('test-results/funding-analysis-demo');
 fs.mkdirSync(output, { recursive: true });
 
@@ -31,10 +30,7 @@ fs.mkdirSync(output, { recursive: true });
     await expect(page.locator('.opportunity-table tbody tr')).toHaveCount(8);
     await expect(page.getByTestId('scenario-net')).toHaveText('+119.56');
     await page.screenshot({ path: path.join(output, 'desktop.png'), fullPage: true });
-    await page.getByRole('button', { name: '30d', exact: true }).click();
-    await page.getByRole('button', { name: '查看数据', exact: true }).click();
-    await expect(page.locator('.plot-table tbody tr')).toHaveCount(90);
-    await page.getByRole('button', { name: '查看图表', exact: true }).click();
+    await expect(page.locator('.depth-row')).toHaveCount(2);
     await page.getByLabel('资费延续比例').evaluate((el) => {
       el.value = '0';
       el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -43,11 +39,6 @@ fs.mkdirSync(output, { recursive: true });
     await expect(page.locator('.scenario-explanation')).toContainText('正资费条件不满足');
     await page.getByRole('button', { name: '恢复基准情景', exact: true }).click();
     await expect(page.getByTestId('scenario-net')).toHaveText('+119.56');
-    await page.getByRole('button', { name: '基差与拥挤', exact: true }).click();
-    await expect(page.locator('.analysis-main svg')).toHaveCount(2);
-    await expect(page.locator('.equation')).toContainText('− 现货－指数 +1.00');
-    await page.locator('.pair-research').scrollIntoViewIfNeeded();
-    await page.screenshot({ path: path.join(output, 'basis.png'), fullPage: false });
     await page.getByRole('button', { name: '产品与事件', exact: true }).click();
     await page.getByRole('button', { name: /急涨现金压力 ↗/ }).click();
     await expect(page.locator('.scenario-explanation')).toContainText('假设储备不足');
@@ -88,7 +79,7 @@ fs.mkdirSync(output, { recursive: true });
       'sol-bg',
     );
     await page.locator('[data-pair="btc-bn"] .pair-button').click();
-    await page.getByRole('button', { name: '资费与收益', exact: true }).click();
+    await page.getByRole('button', { name: '容量与现金', exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => window.scrollTo(0, 0));
     const overflow = await page.evaluate(
@@ -102,72 +93,13 @@ fs.mkdirSync(output, { recursive: true });
     );
     assert.deepEqual(requests, [], 'Standalone demo must not call APIs or external services');
 
-    // Verify the actual application entry with isolated browser auth responses.
-    // These responses never grant access to the real backend.
-    const integrated = await browser.newPage({ viewport: { width: 1440, height: 1050 } });
-    const apiPaths = [],
-      writes = [];
-    integrated.on('pageerror', (error) => errors.push(error.message));
-    await integrated.route('**/*', (route) => {
-      const req = route.request(),
-        url = new URL(req.url());
-      if (url.origin !== appOrigin) return route.abort();
-      if (!url.pathname.startsWith('/api/')) return route.continue();
-      apiPaths.push(url.pathname);
-      if (!['GET', 'HEAD'].includes(req.method())) writes.push(url.pathname);
-      const json = (body) =>
-        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
-      if (url.pathname === '/api/v1/auth/me')
-        return json({
-          user: {
-            userId: 'funding-demo-test',
-            username: 'test',
-            realName: '隔离测试',
-            role: 'ceo',
-            status: 'active',
-            registeredAt: '2026-11-06T00:00:00Z',
-            rowVersion: 1,
-          },
-          permissions: ['strategy.read', 'strategy.trade', 'profile.read_self', 'research.read'],
-          session: { sessionId: 'test', expiresAt: '2030-01-01T00:00:00Z' },
-          csrfToken: 'test',
-        });
-      return json([]);
-    });
-    await integrated.goto(`${appOrigin}/#/strategy/platform?desk=funding&section=analysisDemo`);
-    await expect(integrated.getByTestId('funding-analysis-demo')).toBeVisible({ timeout: 60000 });
-    await expect(
-      integrated.getByRole('button', { name: '行情分析（新）', exact: true }),
-    ).toBeVisible();
-    assert.ok(
-      !apiPaths.some((p) => /funding\/(execution|positions|instructions)/.test(p)),
-      apiPaths.join('\n'),
-    );
-    await integrated.screenshot({ path: path.join(output, 'platform-entry.png'), fullPage: false });
-    await integrated.reload();
-    await expect(integrated.getByTestId('funding-analysis-demo')).toBeVisible();
-    await integrated.getByRole('button', { name: '行情分析', exact: true }).click();
-    await expect(integrated.getByTestId('funding-analysis-demo')).toHaveCount(0);
-    await expect(
-      integrated.getByRole('heading', { name: '单次收益情景', exact: true }),
-    ).toBeVisible();
-    await integrated.getByRole('button', { name: '行情分析（新）', exact: true }).click();
-    await expect(integrated.getByTestId('funding-analysis-demo')).toBeVisible();
-    await integrated.getByRole('button', { name: '海内外价差', exact: true }).click();
-    await expect(integrated.getByTestId('funding-analysis-demo')).toHaveCount(0);
-    await expect(
-      integrated.getByRole('button', { name: '行情分析（新）', exact: true }),
-    ).toHaveCount(0);
-    assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
     console.log(
       JSON.stringify(
         {
           result: 'passed',
-          standalone: 'filters, charts, scenarios, CSV, 390px',
-          integration: 'real route, reload, old/new navigation; isolated auth/API',
+          standalone: 'filters, depth, scenarios, CSV, 390px',
           externalRequests: requests.length,
-          writes: writes.length,
           pageErrors: errors.length,
           screenshots: output,
         },

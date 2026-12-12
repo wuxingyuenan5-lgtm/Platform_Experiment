@@ -60,6 +60,13 @@
         :refresh-key="refreshKey"
       />
     </KeepAlive>
+    <KeepAlive>
+      <LimitBoardWorkspace
+        v-if="tab === 'limit-board'"
+        :refresh-key="refreshKey"
+        @ready="emit('ready')"
+      />
+    </KeepAlive>
   </section>
 </template>
 <script setup lang="ts">
@@ -86,6 +93,7 @@
   );
   const ThemeResearchWorkspace = defineAsyncComponent(() => import('./ThemeResearchWorkspace.vue'));
   const IndexResearchWorkspace = defineAsyncComponent(() => import('./IndexResearchWorkspace.vue'));
+  const LimitBoardWorkspace = defineAsyncComponent(() => import('./LimitBoardWorkspace.vue'));
   provide('themeResearchAlwaysExpanded', true);
   provide(RESEARCH_HISTORY_RANGE_KEY, true);
   const props = defineProps<{ refreshKey: number }>();
@@ -97,6 +105,7 @@
     { key: 'indices', label: '指数与风格' },
     { key: 'industries', label: '行业研究' },
     { key: 'themes', label: '主题研究' },
+    { key: 'limit-board', label: '打板信息' },
   ];
   const legacyMarket = computed(
     () =>
@@ -235,8 +244,10 @@
     void router.replace({ query: { ...route.query, themeIndustry: undefined } });
   }
   watch(
-    () => props.refreshKey,
-    (_, previous) => void load(previous !== undefined),
+    () => [props.refreshKey, tab.value === 'limit-board'] as const,
+    ([, limitBoard], previous) => {
+      if (!limitBoard) void load(previous !== undefined && props.refreshKey !== previous[0]);
+    },
     { immediate: true },
   );
   watch(tab, async () => {
@@ -246,7 +257,7 @@
   });
   useDashboardRefresh(() => load(true), {
     immediate: false,
-    enabled: () => !loading.value,
+    enabled: () => tab.value !== 'limit-board' && !loading.value,
   });
   onBeforeUnmount(() => {
     controller?.abort();

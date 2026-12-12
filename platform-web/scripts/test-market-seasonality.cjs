@@ -7,7 +7,7 @@ const vue=require('vue');
 const {parse,compileScript}=require('@vue/compiler-sfc');
 const seasonal=require('./load-strategy-module.cjs')()('src/views/hedgeBoard/charts/seasonality.ts');
 
-function mount(reader,asset='cn-hs300') {
+function mount(reader,asset='cn-hs300',reference=async()=>undefined) {
  let refresh,unmount,options;
  const filename=path.resolve(__dirname,'../src/views/hedgeBoard/components/SeasonalityPanel.vue');
  const script=compileScript(parse(fs.readFileSync(filename,'utf8')).descriptor,{id:'monthly-market'}).content;
@@ -16,6 +16,7 @@ function mount(reader,asset='cn-hs300') {
  new Function('require','module','exports',code)(name=>{
   if(name==='vue')return {...vue,onBeforeUnmount:fn=>{unmount=fn;}};
   if(name==='@/api/seasonality')return {readSeasonalHistory:reader};
+  if(name==='@/api/hedgeResearch')return {researchRequest:reference};
   if(name==='@/hooks/web/useECharts')return {useECharts:()=>({setOptions:o=>{options=o;}})};
   if(name==='../useDashboardRefresh')return {useDashboardRefresh:fn=>{refresh=fn;}};
   if(name==='../charts/seasonality')return seasonal;
@@ -27,6 +28,27 @@ function mount(reader,asset='cn-hs300') {
  return {state,refresh:()=>refresh(),get options(){return options;},close(){unmount();scope.stop();}};
 }
 const flush=async()=>{await vue.nextTick();await new Promise(setImmediate);};
+
+test('SPX uses its own monthly source and shares the year window across chart and table', async()=>{
+ const panel=mount(async()=>assert.fail('SPX must not read ETF daily closes'),'us-spx',async()=>({
+  sp_monthly:{updated:'2026-02-05',years:[
+   {year:2025,months:{1:'.10',2:'-.05',4:'.50'},annual:'.42'},
+   {year:2026,months:{1:'.02',2:'.01',3:'.99'},annual:'.03'},
+  ]},sources:[{id:'sp_monthly',status:'ready'}],
+ }));
+ try {
+  await panel.refresh();
+  const [prior,current]=panel.state.rows.value;
+  assert.deepEqual(prior.months.slice(0,4),[10,-5,null,50]);
+  assert.equal(prior.annual,42);
+  assert.equal(prior.curve.length,2);
+  assert.ok(Math.abs(prior.curve[1].value-4.5)<1e-9);
+  assert.equal(current.months[2],null);
+  panel.state.start.value=2026;panel.state.view.value='chart';await flush();
+  assert.equal(panel.options.xAxis.data.length,12);
+  assert.deepEqual(panel.options.series.map(row=>row.name),['2026']);
+ }finally{panel.close();}
+});
 
 test('selected market keeps native metadata and shares BTC monthly/annual calculations',async()=>{
  const observed=[];

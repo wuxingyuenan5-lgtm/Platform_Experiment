@@ -256,6 +256,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/research/strategies/cross-spread/inventory-fees': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Cross Spread Inventory Fees */
+    get: operations['cross_spread_inventory_fees_api_v1_research_strategies_cross_spread_inventory_fees_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/research/strategies/cross-spread/scenario': {
     parameters: {
       query?: never;
@@ -2123,6 +2140,11 @@ export interface components {
     CrossSpreadClosePoint: {
       /** At */
       at: number;
+      /**
+       * Breakbefore
+       * @default false
+       */
+      breakBefore: boolean;
       /** Bucket */
       bucket: number;
       /**
@@ -2130,6 +2152,8 @@ export interface components {
        * @default false
        */
       fromTicks: boolean;
+      /** Mt5Carryat */
+      mt5CarryAt?: number | null;
       /** Spread */
       spread: string;
     };
@@ -4059,6 +4083,19 @@ export interface components {
        */
       updatedAt: string;
     };
+    /** InventoryFeeRow */
+    InventoryFeeRow: {
+      /** Long */
+      long: string;
+      /** Mode */
+      mode: number;
+      /** Observedat */
+      observedAt: string;
+      /** Rolloverday */
+      rolloverDay: number;
+      /** Short */
+      short: string;
+    };
     /** KillSwitchResponse */
     KillSwitchResponse: {
       /** Actor */
@@ -4521,6 +4558,8 @@ export interface components {
       history?: components['schemas']['ResearchRow'][];
       /** Id */
       id?: string | null;
+      /** Inventoryfees */
+      inventoryFees?: components['schemas']['InventoryFeeRow'][] | null;
       /** Netpnl */
       netPnl?: string | null;
       /** Parameters */
@@ -5909,6 +5948,7 @@ export interface operations {
       query?: {
         window?: '7d' | '30d' | '90d' | '3y' | 'all';
         resolution?: '5m' | '15m' | '1h' | '4h' | '1d';
+        mode?: 'initial' | 'raw' | 'filtered';
       };
       header?: never;
       path?: never;
@@ -5923,6 +5963,37 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['CrossSpreadHistory'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  cross_spread_inventory_fees_api_v1_research_strategies_cross_spread_inventory_fees_get: {
+    parameters: {
+      query?: {
+        window?: '7d' | '30d' | '90d' | '3y' | 'all';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ResearchResponse'];
         };
       };
       /** @description Validation Error */
@@ -6217,10 +6288,10 @@ export interface operations {
   funding_analysis_api_v1_research_strategies_funding_analysis_get: {
     parameters: {
       query?: {
-        view?: 'board' | 'trend' | 'basis' | 'borrow' | 'oi';
+        view?: 'board' | 'trend' | 'basis' | 'borrow' | 'oi' | 'settlements';
         symbol?: string;
         window?: '7d' | '30d' | '90d' | '3y' | 'all';
-        resolution?: '5m' | '15m' | '1h' | '4h' | '1d';
+        resolution?: '5m' | '15m' | '1h' | '4h' | '8h' | '1d';
       };
       header?: never;
       path?: never;

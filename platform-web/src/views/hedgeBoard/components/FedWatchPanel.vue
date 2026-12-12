@@ -53,29 +53,6 @@
           >{{ data.missingMeetings.length }} 场远期会议待计算</span
         >
       </div>
-      <details v-if="data?.zqPricing?.length">
-        <summary>联邦基金期货结算价</summary>
-        <div class="object-table" tabindex="0" role="region" aria-label="联邦基金期货结算价">
-          <table>
-            <thead
-              ><tr
-                ><th scope="col">合约</th
-                ><th v-for="quote in data.zqPricing" :key="quote.code" scope="col">{{
-                  quote.code
-                }}</th></tr
-              ></thead
-            >
-            <tbody
-              ><tr
-                ><th scope="row">结算价</th
-                ><td v-for="quote in data.zqPricing" :key="quote.code">{{
-                  quote.settle == null ? '—' : quote.settle.toFixed(5).replace(/0$/, '')
-                }}</td></tr
-              ></tbody
-            >
-          </table>
-        </div>
-      </details>
     </template>
   </div>
 </template>
@@ -293,11 +270,5 @@
     margin: 4px 0;
     column-gap: 14px;
     row-gap: 0;
-  }
-
-  summary {
-    color: var(--strategy-text-3, #60758f);
-    font-size: 12px;
-    cursor: pointer;
   }
 </style>

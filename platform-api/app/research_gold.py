@@ -21,6 +21,7 @@ def _load(path: str, revision: tuple[str, int, int, int]):
 
 def read_gold(name: str):
     if name not in (
+        "central-bank-monthly",
         "gold-positioning",
         "gold-report",
         "analyst-views",
@@ -41,7 +42,7 @@ def read_gold(name: str):
             and (
                 datetime.now(UTC) - datetime.fromisoformat(retrieved.replace("Z", "+00:00"))
             ).total_seconds()
-            > 36 * 3600
+            > (8 * 86400 if name == "central-bank-monthly" else 36 * 3600)
         ):
             result["status"] = "stale"
         return result

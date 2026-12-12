@@ -14,6 +14,9 @@
             {{ days === 1095 ? '3年' : days ? `${days}天` : '全部' }}
           </button>
         </div>
+        <button v-if="ongoingPoint" @click="compareOngoing"
+          >本轮第 {{ ongoingPoint.day }} 天</button
+        >
         <button :aria-pressed="logScale" @click="logScale = !logScale">{{
           logScale ? '对数坐标' : '线性坐标'
         }}</button>
@@ -41,8 +44,12 @@
             :viewBox="`0 0 ${chartWidth} ${chartHeight}`"
             :style="{ height: `${chartHeight}px` }"
             role="img"
-            aria-label="BTC 四次减半后的价格表现"
-            @mousemove="moveCursor"
+            aria-label="BTC 减半后的价格表现，使用左右方向键逐日查看"
+            tabindex="0"
+            @pointermove="onChartPointerMove"
+            @click="moveCursor"
+            @keydown.left.prevent="moveCursorBy(-1)"
+            @keydown.right.prevent="moveCursorBy(1)"
           >
             <g v-for="tick in ticks" :key="tick">
               <line
@@ -98,55 +105,21 @@
               减半后天数
             </text>
           </svg>
-          <label class="halving-slider">
-            <span>显示起点：第 {{ rangeStart }} 天</span>
-            <input
-              type="range"
-              min="0"
-              :max="maxDay"
-              :value="rangeStart"
-              step="1"
-              aria-label="减半周期显示起点"
-              :aria-valuetext="`第 ${rangeStart} 天`"
-              @input="setRangeStart"
-            />
-          </label>
-          <label class="halving-slider">
-            <span>显示终点：第 {{ rangeEnd }} 天</span>
-            <input
-              type="range"
-              min="0"
-              :max="maxDay"
-              :value="rangeEnd"
-              step="1"
-              aria-label="减半周期显示终点"
-              :aria-valuetext="`第 ${rangeEnd} 天`"
-              @input="setRangeEnd"
-            />
-          </label>
-          <label class="halving-slider">
-            <span>减半后第 {{ cursorDay }} 天</span>
-            <input
-              v-model.number="cursorDay"
-              type="range"
-              :min="rangeStart"
-              :max="rangeEnd"
-              step="1"
-              aria-label="减半后天数"
-              :aria-valuetext="`第 ${cursorDay} 天`"
-            />
-          </label>
+          <div class="halving-range" role="group" aria-label="减半周期显示区间">
+            <ChartRangeSelector />
+          </div>
         </div>
         <div class="halving-table"
           ><table>
+            <caption>减半后第 {{ cursorDay }} 天</caption>
             <thead
-              ><tr><th>减半周期</th><th>对应日期</th><th>价格指数</th><th>累计涨跌</th></tr></thead
+              ><tr><th>减半周期</th><th>对应日期</th><th>累计涨跌</th><th>最大回撤</th></tr></thead
             >
             <tbody>
               <tr
                 v-for="(cycle, index) in cycles"
                 :key="cycle.seriesId"
-                :class="{ 'cycle-hidden': hiddenCycles.has(cycle.seriesId) }"
+                v-show="!hiddenCycles.has(cycle.seriesId)"
               >
                 <td
                   ><a
@@ -158,11 +131,13 @@
                   ></td
                 >
                 <td data-label="对应日期">{{ pointAt(cycle)?.date ?? '—' }}</td>
-                <td data-label="价格指数">{{ formatValue(pointAt(cycle)?.value) }}</td>
                 <td data-label="累计涨跌">{{
                   pointAt(cycle)?.value == null
                     ? '—'
                     : `${(Number(pointAt(cycle)?.value) - 100).toFixed(2)}%`
+                }}</td>
+                <td data-label="最大回撤" title="减半日到所选日，历史高点至随后低点的最深跌幅">{{
+                  formatPercent(pointAt(cycle)?.maxDrawdown)
                 }}</td>
               </tr>
             </tbody>
@@ -180,11 +155,13 @@
   import { useChartReveal } from '@/hooks/web/chartMotion';
   import { computed, ref, shallowRef, watch } from 'vue';
   import { getCryptoDashboardV1, type MacroDashboardSeries } from '@/api/hedgeResearch';
+  import { renderChartRangeSelector } from '../charts/chartRange';
 
   interface CyclePoint {
     date: string;
     day: number;
     value: number | null;
+    maxDrawdown: number | null;
   }
   interface Cycle extends MacroDashboardSeries {
     points: CyclePoint[];
@@ -206,7 +183,7 @@
     cursorDay = ref(365),
     logScale = ref(true);
   const colors = ['#20a5a5', '#369dc3', '#a14fba', '#cf8adb'];
-  const hiddenCycles = ref(new Set<string>());
+  const hiddenCycles = ref(new Set(['btc_halving_2012']));
   const visibleCycles = computed(() =>
     cycles.value.filter((cycle) => !hiddenCycles.value.has(cycle.seriesId)),
   );
@@ -229,17 +206,13 @@
     rangeEnd = ref(1);
   const clamp = (value: number, min: number, max: number) =>
     Math.max(min, Math.min(max, Math.round(value)));
-  function setRangeStart(event: Event) {
+  function setRangeStart(value: number) {
     reveal.cancel();
-    const input = event.currentTarget as HTMLInputElement;
-    rangeStart.value = clamp(Number(input.value), 0, rangeEnd.value - 1);
-    input.value = String(rangeStart.value);
+    rangeStart.value = clamp(value, 0, maxDay.value - 1);
   }
-  function setRangeEnd(event: Event) {
+  function setRangeEnd(value: number) {
     reveal.cancel();
-    const input = event.currentTarget as HTMLInputElement;
-    rangeEnd.value = clamp(Number(input.value), rangeStart.value + 1, maxDay.value);
-    input.value = String(rangeEnd.value);
+    rangeEnd.value = clamp(value, rangeStart.value + 1, maxDay.value);
   }
   function selectWindow(days: number) {
     windowDays.value = days;
@@ -259,8 +232,12 @@
     cursorDay.value = Math.max(rangeStart.value, Math.min(rangeEnd.value, cursorDay.value));
   });
   const dayTicks = computed(() =>
-    [0, 0.25, 0.5, 0.75, 1].map((fraction) =>
-      Math.round(rangeStart.value + (rangeEnd.value - rangeStart.value) * fraction),
+    Array.from(
+      new Set(
+        [0, 0.25, 0.5, 0.75, 1].map((fraction) =>
+          Math.round(rangeStart.value + (rangeEnd.value - rangeStart.value) * fraction),
+        ),
+      ),
     ),
   );
   const motionPlot = ref<SVGElement>();
@@ -278,6 +255,19 @@
         .at(-1) || '—',
   );
   const stale = computed(() => cycles.value.some((c) => c.isStale));
+  const ongoingPoint = computed(() =>
+    cycles.value
+      .find((cycle) => cycle.seriesId === 'btc_halving_2024')
+      ?.points.findLast(({ value }) => value != null),
+  );
+  function compareOngoing() {
+    const point = ongoingPoint.value;
+    if (!point) return;
+    if (point.day > maxDay.value) selectWindow(point.day <= 1095 ? 1095 : 0);
+    else if (point.day < rangeStart.value || point.day > rangeEnd.value)
+      selectWindow(windowDays.value);
+    cursorDay.value = point.day;
+  }
   const values = computed(() =>
     visibleCycles.value
       .flatMap((c) =>
@@ -310,10 +300,13 @@
   const y = (value: number) =>
     plotBottom.value -
     ((transform(value) - bounds.value.low) / bounds.value.span) * (plotBottom.value - 20);
-  function path(cycle: Cycle) {
+  function linePath(
+    points: CyclePoint[],
+    projectX: (day: number) => number,
+    projectY: (value: number) => number,
+  ) {
     let previous = -2;
-    return cycle.points
-      .filter((p) => p.day >= rangeStart.value && p.day <= rangeEnd.value)
+    return points
       .map((point) => {
         if (point.value === null || point.value <= 0) {
           previous = -2;
@@ -321,13 +314,49 @@
         }
         const command = point.day === previous + 1 ? 'L' : 'M';
         previous = point.day;
-        return `${command}${x(point.day).toFixed(2)},${y(point.value).toFixed(2)}`;
+        return `${command}${projectX(point.day).toFixed(2)},${projectY(point.value).toFixed(2)}`;
       })
       .join(' ');
   }
+  const path = (cycle: Cycle) =>
+    linePath(
+      cycle.points.filter((p) => p.day >= rangeStart.value && p.day <= rangeEnd.value),
+      x,
+      y,
+    );
+  const rangeLabels = computed(() =>
+    Array.from({ length: maxDay.value + 1 }, (_, day) => `第 ${day} 天`),
+  );
+  const rangeTimeline = computed(() => {
+    const points = (visibleCycles.value.at(-1)?.points ?? []).filter((p) => p.day <= maxDay.value);
+    const previewValues = points.flatMap((p) =>
+      p.value != null && p.value > 0 ? [transform(p.value)] : [],
+    );
+    const low = Math.min(...previewValues, transform(100));
+    const span = Math.max(...previewValues, transform(100)) - low || 1;
+    return {
+      positions: rangeLabels.value.map((_, day) => day / maxDay.value),
+      previewPath: linePath(
+        points,
+        (day) => (day / maxDay.value) * 360,
+        (value) => 18 - ((transform(value) - low) / span) * 12,
+      ),
+    };
+  });
+  const ChartRangeSelector = () =>
+    renderChartRangeSelector({
+      labels: rangeLabels.value,
+      values: [],
+      startIndex: rangeStart.value,
+      endIndex: rangeEnd.value,
+      minWindowSize: 2,
+      timeline: rangeTimeline.value,
+      onStartChange: setRangeStart,
+      onEndChange: setRangeEnd,
+    });
   const pointAt = (cycle: Cycle) => cycle.byDay.get(cursorDay.value);
-  const formatValue = (value: number | null | undefined) =>
-    value == null ? '—' : value.toFixed(2);
+  const formatPercent = (value: number | null | undefined) =>
+    value == null ? '—' : `${value.toFixed(2)}%`;
   function moveCursor(event: MouseEvent) {
     const rect = (event.currentTarget as SVGElement).getBoundingClientRect();
     cursorDay.value = Math.round(
@@ -343,12 +372,19 @@
         rangeStart.value,
     );
   }
+  function onChartPointerMove(event: PointerEvent) {
+    if (event.pointerType !== 'touch') moveCursor(event);
+  }
+  function moveCursorBy(days: number) {
+    cursorDay.value = clamp(cursorDay.value + days, rangeStart.value, rangeEnd.value);
+  }
   useDashboardRefresh(async () => {
     try {
       const result = await getCryptoDashboardV1(['halvingCycles']);
       error.value = '';
       const group = result.groups.halvingCycles ?? [];
       if (group.length !== 4) throw new Error('incomplete cycles');
+      const firstLoad = cycles.value.length === 0;
       cycles.value = group.map((series) => {
         const baseDate = series.qualityFlags
           .find((flag) => flag.startsWith('base_date:'))
@@ -358,11 +394,22 @@
           ?.slice(14);
         const start = Date.parse(`${baseDate}T00:00:00Z`);
         if (!Number.isFinite(start) || !height) throw new Error('missing cycle identity');
-        const points = series.observations.map((point) => ({
-          date: point.date,
-          day: Math.round((Date.parse(`${point.date}T00:00:00Z`) - start) / 86400000),
-          value: point.value === null ? null : Number(point.value),
-        }));
+        let peak = 100;
+        let maximumLoss = 0;
+        const points = series.observations.map((point) => {
+          const price = Number(point.value);
+          const value = Number.isFinite(price) && price > 0 ? price : null;
+          if (value != null) {
+            peak = Math.max(peak, value);
+            maximumLoss = Math.min(maximumLoss, 100 * (value / peak - 1));
+          }
+          return {
+            date: point.date,
+            day: Math.round((Date.parse(`${point.date}T00:00:00Z`) - start) / 86400000),
+            value,
+            maxDrawdown: value == null ? null : maximumLoss,
+          };
+        });
         return {
           ...series,
           label: `${baseDate?.slice(0, 4)} 周期`,
@@ -371,6 +418,9 @@
           blockUrl: `https://www.blockchain.com/explorer/blocks/btc/${height}`,
         };
       });
+      if (firstLoad && ongoingPoint.value) {
+        cursorDay.value = clamp(ongoingPoint.value.day, rangeStart.value, rangeEnd.value);
+      }
     } catch {
       error.value = '减半周期数据暂不可用。';
     } finally {
@@ -414,7 +464,7 @@
   }
 
   button:focus-visible,
-  input:focus-visible {
+  svg:focus-visible {
     outline: 2px solid #165dff;
     outline-offset: 3px;
   }
@@ -454,10 +504,6 @@
     border-left: 1px solid #e4ebf2;
   }
 
-  .cycle-hidden {
-    opacity: 0.45;
-  }
-
   .halving-note {
     margin: 12px 0 0;
     color: #64748b;
@@ -474,23 +520,26 @@
     font-size: 13px;
   }
 
-  .halving-slider {
-    display: grid;
-    grid-template-columns: 145px minmax(0, 1fr);
-    align-items: center;
-    gap: 12px;
-    font-size: 12px;
+  .halving-range {
+    margin: 0 22px 0 60px;
+    touch-action: none;
   }
 
-  .halving-slider span {
+  .halving-range :deep(.chart-range__preview) {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    height: 100%;
+    stroke: #a2b9dc;
+    pointer-events: none;
+  }
+
+  .halving-table caption {
+    display: block;
+    padding: 0 0 4px;
+    color: #64748b;
+    text-align: left;
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-
-  .halving-slider input {
-    width: 100%;
-    min-width: 0;
-    margin: 0;
   }
 
   table {
@@ -588,11 +637,6 @@
 
     .halving-table tbody {
       grid-template-columns: 1fr;
-    }
-
-    .halving-slider {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 4px;
     }
 
     svg {

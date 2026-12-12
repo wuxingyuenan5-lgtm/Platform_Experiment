@@ -141,21 +141,22 @@ test('superseded correlation requests cannot overwrite the latest window', async
   }
 });
 
-test('halving range clamps both handles, keeps cursor in view, and survives data refresh', async () => {
+test('halving range and legend selections survive refresh and keep the cursor visible', async () => {
   let lastDay = 1200;
   const s = setup(
     'components/BitcoinHalvingPanel.vue',
-    'selectWindow, setRangeStart, setRangeEnd, rangeStart, rangeEnd, maxDay, cursorDay, path, cycles',
+    'selectWindow, ChartRangeSelector, rangeStart, rangeEnd, maxDay, cursorDay, path, cycles, visibleCycles, toggleCycle, compareOngoing',
     {
+      '../charts/chartRange': { renderChartRangeSelector: (options) => options },
       '@/api/hedgeResearch': {
         getCryptoDashboardV1: async () => ({
           groups: {
             halvingCycles: [2012, 2016, 2020, 2024].map((year) => ({
-              seriesId: String(year),
+              seriesId: `btc_halving_${year}`,
               qualityFlags: [`base_date:${year}-01-01`, 'halving_block:210000'],
-              observations: [0, lastDay].map((day) => ({
+              observations: [0, 10, 20, lastDay].map((day, i) => ({
                 date: new Date(Date.UTC(year, 0, 1) + day * 86400000).toISOString().slice(0, 10),
-                value: '100',
+                value: ['100', '150', '120', '160'][i],
               })),
             })),
           },
@@ -163,37 +164,45 @@ test('halving range clamps both handles, keeps cursor in view, and survives data
       },
     },
   );
-  const input = (fn, value) => {
-    const target = { value: String(value) };
-    fn({ currentTarget: target });
-    return target.value;
-  };
   try {
     await s.hooks.refresh();
     await vue.nextTick();
+    assert.equal(s.visibleCycles.value.length, 3);
+    assert.ok(Math.abs(s.cycles.value[3].byDay.get(20).maxDrawdown + 20) < 1e-9);
+    assert.ok(Math.abs(s.cycles.value[3].byDay.get(lastDay).maxDrawdown + 20) < 1e-9);
+    assert.equal(s.visibleCycles.value.some((cycle) => cycle.seriesId === 'btc_halving_2012'), false);
+    s.toggleCycle('btc_halving_2012');
+    assert.equal(s.visibleCycles.value.length, 4);
     assert.equal(s.rangeEnd.value, 1095);
-    input(s.setRangeStart, 200);
-    input(s.setRangeEnd, 600);
+    const range = s.ChartRangeSelector();
+    assert.equal(range.labels[1095], '第 1095 天');
+    assert.equal(range.timeline.positions[1095], 1);
+    range.onStartChange(200);
+    range.onEndChange(600);
     s.cursorDay.value = 500;
-    assert.equal(input(s.setRangeStart, 900), '599');
+    range.onStartChange(650);
+    range.onEndChange(1050);
     await vue.nextTick();
-    assert.equal(s.cursorDay.value, 599);
-    assert.equal(input(s.setRangeEnd, 0), '600');
+    assert.equal(s.cursorDay.value, 650);
+    assert.equal(s.rangeEnd.value, 1050);
     assert.equal(s.path(s.cycles.value[0]).includes('NaN'), false);
     s.selectWindow(0);
-    input(s.setRangeStart, 200);
-    input(s.setRangeEnd, 600);
+    range.onStartChange(200);
+    range.onEndChange(600);
     lastDay++;
     await s.hooks.refresh();
     await vue.nextTick();
     assert.equal(s.maxDay.value, 1201);
     assert.equal(s.rangeStart.value, 200);
     assert.equal(s.rangeEnd.value, 600);
+    assert.equal(s.visibleCycles.value.length, 4);
     s.selectWindow(365);
     await vue.nextTick();
     assert.equal(s.rangeStart.value, 0);
     assert.equal(s.rangeEnd.value, 365);
     assert.equal(s.cursorDay.value <= 365, true);
+    s.compareOngoing();
+    assert.equal(s.cursorDay.value, lastDay);
     s.selectWindow(0);
     lastDay++;
     await s.hooks.refresh();

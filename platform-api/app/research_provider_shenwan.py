@@ -24,6 +24,7 @@ CLASSIFICATIONS_URL = (
 )
 TAXONOMY_URL = "https://www.swsresearch.com/swindex/pdf/SwClass2021/2014to2021.xlsx"
 INDEX_IDENTITIES_URL = "https://legulegu.com/stockdata/sw-industry-overview"
+LEVEL2_ITEMS_URL = INDEX_IDENTITIES_URL + "/items?level=2"
 
 
 def _name(value: Any) -> str:
@@ -37,16 +38,18 @@ def _code(value: Any) -> str:
     return value if len(value) == 6 and value.isdigit() else ""
 
 
-def index_identities(html: str) -> tuple[dict[str, str], dict[str, str]]:
+def index_identities(html: str, level2_html: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
     soup = BeautifulSoup(html, "lxml")
     mappings = []
     for level in (1, 2):
         section = soup.find(id=f"level{level}Items")
         if section is None:
             raise ResearchProviderError("shenwan_index_identity_missing")
+        if level == 2 and level2_html is not None:
+            section = BeautifulSoup(level2_html, "lxml")
         codes = section.select(".lg-industries-item-chinese-title")
         names = section.select(".lg-industries-item-number")
-        if len(codes) != len(names):
+        if not codes or len(codes) != len(names):
             raise ResearchProviderError("shenwan_index_identity_misaligned")
         mappings.append(
             {
@@ -125,9 +128,17 @@ async def collect_shenwan_memberships(*, timeout: float) -> list[ShenwanMembersh
                 response = client.get(url, headers={"Referer": url})
                 response.raise_for_status()
                 responses.append(response)
+            identities = responses[2].text
+            soup = BeautifulSoup(identities, "lxml")
+            level2 = soup.find(id="level2Items")
+            level2_html = None
+            if level2 is not None and level2.get("data-items-url") == "/stockdata/sw-industry-overview/items?level=2":
+                response = client.get(LEVEL2_ITEMS_URL, headers={"Referer": INDEX_IDENTITIES_URL})
+                response.raise_for_status()
+                level2_html = response.text
         records = pd.read_excel(BytesIO(responses[0].content), dtype=str).to_dict("records")
         taxonomy = pd.read_excel(BytesIO(responses[1].content), sheet_name=1, dtype=str)
-        l1, l2 = index_identities(responses[2].text)
+        l1, l2 = index_identities(identities, level2_html)
         digest = hashlib.sha256(responses[0].content + responses[1].content).hexdigest()[:16]
         return normalize_memberships(
             records,

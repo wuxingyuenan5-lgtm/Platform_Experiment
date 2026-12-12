@@ -327,3 +327,44 @@ def test_weekly_released_daily_fx_uses_publication_tolerance(monkeypatch):
     assert [c for c in audit.inspect_artifacts(now) if c["key"] == fx["key"]][0][
         "status"
     ] == "error"
+
+
+def test_recent_field_sample_continues_through_same_date_batches(monkeypatch):
+    import sqlite3
+    from contextlib import contextmanager
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute(
+        "CREATE TABLE research_a_share_history (id INTEGER PRIMARY KEY, dataset TEXT,"
+        " observed_at TEXT, entity_code TEXT, payload_json TEXT)"
+    )
+    db.executemany(
+        "INSERT INTO research_a_share_history VALUES (?, 'market', '2026-11-25', ?, '{}')",
+        ((value, str(value)) for value in range(100)),
+    )
+
+    @contextmanager
+    def read(**_):
+        yield db
+
+    monkeypatch.setattr(audit, "read_only_connection", read)
+    monkeypatch.setattr(audit, "history_row_valid", lambda _d, key, _p: key != "10")
+    market = next(iter(audit._recent_field_checks()))
+    assert market["status"] == "error"
+    assert market["evidence"]["checked"] == 100
+    assert market["evidence"]["complete"] is True
+    assert market["evidence"]["samples"] == [{"date": "2026-11-25", "entity": "10"}]
+    db.close()
+
+
+def test_startup_audit_preserves_persisted_cadence(store):
+    now = datetime.now(UTC)
+    assert audit._startup_audit_delay(now) == 15
+    with connection() as db:
+        db.execute(
+            "INSERT INTO data_audit_runs (checked_at,report_json) VALUES (?, '{}')",
+            ((now - timedelta(seconds=45)).isoformat(),),
+        )
+    assert audit._startup_audit_delay(now) == 255
+    assert audit._startup_audit_delay(now + timedelta(minutes=5)) == 15

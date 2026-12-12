@@ -3,6 +3,7 @@
   import MacroSeriesChart from '../charts/MacroSeriesChart';
 
   const view = ref('composition');
+  const defaultStablecoins = ['stablecoin_cap_1', 'stablecoin_cap_2'];
 </script>
 <template>
   <div class="stablecoin-panel">
@@ -10,6 +11,7 @@
       :key="view"
       data-domain="crypto"
       :group-id="view === 'total' ? 'stablecoins' : 'stablecoinComposition'"
+      :initially-visible-series-ids="view === 'composition' ? defaultStablecoins : undefined"
       :years="10"
     >
       <template #controls>

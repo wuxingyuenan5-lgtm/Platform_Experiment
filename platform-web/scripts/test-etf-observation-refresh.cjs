@@ -54,15 +54,34 @@ test('unchanged revisions retain the snapshot and hidden pages do no periodic re
   next.reference.dailyData.dates.push('2026-11-04'); next.reference.dailyData.amount.push(20);
   s.update(next); await s.events.get('visibilitychange')();
   assert.notEqual(s.output.snapshot.value, original);
-  assert.match(s.output.provenance.value, /宽基ETF统计 · 220只 · 净申购完整日至 2026-11-03/);
-  assert.doesNotMatch(s.output.provenance.value, /25只|成交额截至/);
+  assert.equal(s.output.provenance.value, '');
   s.hooks.unmount();
 });
 
 test('the existing refresh key rereads archived data', async () => {
   const s = setup(); s.hooks.mount(); await settle();
-  await s.hooks.refreshKey(); assert.equal(s.calls, 2);
+  s.hooks.refreshKey([2, false], [1, false]); await settle(); assert.equal(s.calls, 2);
   assert.deepEqual(s.emitted, ['ready', 'ready']);
+  s.hooks.unmount();
+});
+
+test('an empty daily refresh leaves the last usable chart snapshot mounted', async () => {
+  const s = setup();
+  s.hooks.mount();
+  await settle();
+  const original = s.output.snapshot.value;
+  const empty = structuredClone(s.data());
+  empty.reference.broadData = null;
+  empty.sources.reference.sha256 = 'empty';
+  s.update(empty);
+  await [...s.timers.values()][0]();
+  assert.equal(s.output.snapshot.value, original);
+  assert.match(s.output.error.value, /继续显示上次有效数据/);
+
+  s.update({ ...original, sources: { reference: { sha256: 'recovered' } } });
+  await s.events.get('visibilitychange')();
+  assert.equal(s.output.snapshot.value.sources.reference.sha256, 'recovered');
+  assert.equal(s.output.error.value, '');
   s.hooks.unmount();
 });
 

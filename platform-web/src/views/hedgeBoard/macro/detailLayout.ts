@@ -10,11 +10,22 @@ export interface DetailChartGroup {
 interface DetailLayout {
   primary: Array<LocalWidgetKey | DetailChartGroup>;
   secondaryGroups?: DetailChartGroup[];
+  showAllIndicators?: boolean;
 }
 
 const detailLayouts: Record<string, DetailLayout> = {
   'macro-growth:us': {
     primary: [
+      'macro-economic-pulse',
+      {
+        title: '美国就业',
+        views: [
+          ['macro-us-unemployment', '失业率'],
+          ['macro-us-employment', '非农与ADP'],
+          ['macro-us-claims', '失业金申领'],
+          ['macro-us-job-openings', '职位空缺'],
+        ],
+      },
       {
         title: '美国经济活动',
         views: [
@@ -29,6 +40,8 @@ const detailLayouts: Record<string, DetailLayout> = {
           ['macro-actual-inflation', '同比'],
           ['macro-actual-inflation-momentum', '季调环比'],
           ['macro-inflation-nowcast', 'Nowcast'],
+          ['macro-market-inflation', '市场隐含'],
+          ['macro-inflation-expectations', '消费者调查'],
         ],
       },
       {
@@ -38,32 +51,16 @@ const detailLayouts: Record<string, DetailLayout> = {
           ['macro-us-real-retail', '实际核心零售水平'],
         ],
       },
-      {
-        title: '美国就业',
-        views: [
-          ['macro-us-employment', '非农与ADP'],
-          ['macro-us-unemployment', '失业率'],
-          ['macro-us-claims', '失业金申领'],
-          ['macro-us-job-openings', '职位空缺'],
-        ],
-      },
-      {
-        title: '美国通胀预期',
-        views: [
-          ['macro-market-inflation', '市场隐含'],
-          ['macro-inflation-expectations', '消费者调查'],
-        ],
-      },
     ],
   },
   'macro-growth:cn': {
     primary: [
-      'macro-cn-pmi',
       {
         title: '中国经济活动与消费',
         views: [
           ['macro-cn-growth', 'GDP与工业生产'],
           ['macro-cn-retail', '社会消费品零售'],
+          ['macro-cn-pmi', '景气调查'],
         ],
       },
       {
@@ -75,24 +72,23 @@ const detailLayouts: Record<string, DetailLayout> = {
         ],
       },
       {
-        title: '中国投资与房地产',
-        views: [
-          ['macro-cn-investment', '投资结构'],
-          ['macro-cn-property', '房地产周期'],
-        ],
-      },
-      {
         title: '中国就业',
         views: [
           ['macro-cn-labor', '中国城镇就业'],
           ['macro-cn-youth-labor', '中国分年龄就业'],
         ],
       },
+      {
+        title: '中国投资与房地产',
+        views: [
+          ['macro-cn-investment', '投资结构'],
+          ['macro-cn-property', '房地产周期'],
+        ],
+      },
     ],
   },
   'macro-growth:other': {
     primary: [
-      'macro-economic-pulse',
       {
         title: '主要经济体 PMI',
         views: [
@@ -118,6 +114,7 @@ const detailLayouts: Record<string, DetailLayout> = {
     ],
   },
   'macro-risk-appetite:volatility': {
+    showAllIndicators: true,
     primary: [
       {
         title: '波动率',
@@ -138,6 +135,7 @@ const detailLayouts: Record<string, DetailLayout> = {
       {
         title: '美国金融状况',
         views: [
+          ['macro-financial-stress', '圣路易斯联储金融压力指数'],
           ['macro-nfci', 'NFCI 总指数'],
           ['macro-nfci-details', 'NFCI 分项'],
         ],
@@ -146,9 +144,14 @@ const detailLayouts: Record<string, DetailLayout> = {
   },
   'macro-fx:': {
     primary: [
-      'macro-dxy',
-      'macro-major-fx',
-      'macro-yen-fx',
+      {
+        title: '美元指数与主要汇率',
+        views: [
+          ['macro-dxy', 'DXY · 美元指数'],
+          ['macro-major-fx', 'EUR/USD、GBP/USD、AUD/USD'],
+          ['macro-yen-fx', 'USD/JPY'],
+        ],
+      },
       'macro-rmb-fx',
       'macro-jp10y',
       {

@@ -69,6 +69,33 @@ def test_core_startup_does_not_depend_on_external_account_snapshot() -> None:
     assert "/venue/account-snapshot?accountId=" not in source
 
 
+def test_web_switch_runs_without_backends_and_keeps_watchdog(tmp_path) -> None:
+    shell = shutil.which("powershell") or shutil.which("pwsh")
+    if not shell:
+        pytest.skip("PowerShell unavailable")
+    script = tmp_path / STARTUP_SCRIPT.name
+    shutil.copyfile(STARTUP_SCRIPT, script)
+    # Run the normal dispatcher, replacing only its OS and process operations.
+    (tmp_path / "platform-watchdog.ps1").write_text(
+        """
+function New-LifecycleLock { return [Threading.Mutex]::new() }
+function Get-ExistingLiveWrite { throw 'Unexpected trading mode probe' }
+function Stop-PlatformWatchdog { throw 'Unexpected watchdog stop' }
+function Start-PlatformWatchdog { throw 'Unexpected watchdog start' }
+function Assert-Dependencies($service) { if ($service.Key -ne 'web') { throw 'Unexpected backend' } }
+function Read-State { return @{services=@(@{key='runtime';pid=18},@{key='web';pid=20})} }
+function Get-PortListener($port) { if ($port -ne 4373) { throw 'Unexpected backend probe' } }
+function Start-ServiceManaged($service) { return @{key=$service.Key;pid=21} }
+function Write-State($ServiceRecords) { $ServiceRecords | ConvertTo-Json -Compress }
+""", encoding="utf-8",
+    )
+    result = subprocess.run(
+        [shell, "-NoProfile", "-File", str(script), "-Action", "restart-web"],
+        capture_output=True, text=True, check=True, timeout=20,
+    )
+    assert json.loads(result.stdout) == [{"key": "runtime", "pid": 18}, {"key": "web", "pid": 21}]
+
+
 @pytest.mark.parametrize(
     "running,platform_flag,runtime_flag,foreign,managed,expected",
     [

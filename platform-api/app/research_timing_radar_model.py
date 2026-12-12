@@ -133,16 +133,16 @@ def monthly_daily(calendar, months, values, lagged_release=True):
 
 
 def monthly_events(calendar, events):
+    """Emit a threshold event once, on the first session it can be observed."""
     result = []
     rows = iter(sorted(events.items()))
-    current = next(rows, None)
-    known_until = 0
-    for i, day in enumerate(calendar):
-        signal = 0 if i < known_until else None
-        while current and current[0] <= day:
-            if current[1] is not None:
-                signal, known_until = current[1], i + 35
-            current = next(rows, None)
+    upcoming = next(rows, None)
+    latest = None
+    for day in calendar:
+        signal = None if latest is None else 0
+        while upcoming and upcoming[0] <= day:
+            latest = signal = upcoming[1]
+            upcoming = next(rows, None)
         result.append(signal)
     return result
 

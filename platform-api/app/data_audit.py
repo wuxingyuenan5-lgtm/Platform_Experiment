@@ -48,7 +48,8 @@ strategy_account_bindings instruments instrument_mappings contract_specification
 external_order_references pnl_attribution_items strategy_nav_snapshots strategy_runs risk_decisions
 audit_events orders execution_batch_legs fills positions economic_events market_spread_snapshots
 pnl_results schema_migrations cross_spread_exit_plans users user_sessions password_reset_tickets
-member_fund_holdings fund_nav_snapshots user_research_watchlists user_research_market_layouts user_workspace_documents
+member_fund_holdings fund_nav_snapshots user_research_watchlists user_research_market_layouts
+user_workspace_documents
 trading_kill_switches
 kill_switch_commands execution_risk_policies execution_risk_policy_commands execution_batch_risk
 execution_risk_actions venue_reconciliation_runs reconciliation_differences live_trading_sessions
@@ -65,6 +66,7 @@ production_restore_drills account_capital_movements account_capital_coverage acc
 account_valuation_rates runtime_order_terminals cross_spread_open_triggers account_read_jobs
 research_strategy_parts research_strategy_capture research_strategy_experiments
 research_strategy_drafts strategy_management_projection research_strategy_projection
+management_history_source management_history_changes
 research_strategy_projection_cursor research_strategy_candle_cursor research_strategy_price_capture
 funding_basis_projection_cursor data_audit_runs data_audit_calendar
  data_audit_history_changes data_audit_history_cursor data_audit_history_findings""".split()
@@ -340,6 +342,63 @@ def history_inventory(db):
         previous = name
 
 
+def _recent_field_checks():
+    """Read small keyset pages so reports cannot hold a live archive read lock."""
+    with read_only_connection(timeout=0.075) as db:
+        for dataset in ("market", "macro_fedwatch", "hot_stock", "stock", "index"):
+            limit = 1000
+            checked = 0
+            invalid = 0
+            examples = []
+            cut = None
+            complete = True
+            deadline = time.monotonic() + 0.45
+            db.set_progress_handler(lambda stop=deadline: int(time.monotonic() > stop), 1000)
+            while checked < limit:
+                count = min(32, limit - checked)
+                try:
+                    rows = db.execute(
+                        "SELECT observed_at,entity_code,payload_json "
+                        "FROM research_a_share_history WHERE dataset=? "
+                        + ("AND (observed_at,entity_code)<(?,?) " if cut else "")
+                        + "ORDER BY observed_at DESC,entity_code DESC LIMIT ?",
+                        (dataset, *cut, count) if cut else (dataset, count),
+                    ).fetchall()
+                except sqlite3.OperationalError as exc:
+                    if (getattr(exc, "sqlite_errorcode", 0) & 255) not in (
+                        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT,
+                    ):
+                        raise
+                    complete = False
+                    break
+                for observed, entity, payload in rows:
+                    try:
+                        valid = history_row_valid(dataset, entity, json.loads(payload))
+                    except (ValueError, TypeError, AttributeError):
+                        valid = False
+                    if not valid:
+                        invalid += 1
+                        if len(examples) < 20:
+                            examples.append({"date": observed, "entity": entity})
+                checked += len(rows)
+                if len(rows) < count or checked == limit:
+                    break
+                if time.monotonic() > deadline:
+                    complete = False
+                    break
+                cut = tuple(rows[-1])[:2]
+                time.sleep(0.003)
+            yield check(
+                "fields." + dataset,
+                dataset + " 必需指标与范围",
+                "数据有效性",
+                "error" if invalid else "healthy" if complete and checked else "warning",
+                f"检查最近 {checked} 条；无效 {invalid} 条"
+                + ("" if complete else "；繁忙时本轮采样未完成"),
+                samples=examples, limit=limit, checked=checked, complete=complete,
+            )
+
+
 def inspect_database(now):
     checks = []
     with read_only_connection() as db:
@@ -525,34 +584,6 @@ def inspect_database(now):
                     )
                 )
         # A cross-table check is useful but cannot replace an independent exchange calendar.
-        for dataset in ["market", "macro_fedwatch", "hot_stock", "stock", "index"]:
-            samples = db.execute(
-                "SELECT observed_at,entity_code,payload_json "
-                "FROM research_a_share_history WHERE dataset=? "
-                "ORDER BY observed_at DESC LIMIT 1000",
-                (dataset,),
-            ).fetchall()
-            invalid = []
-            for sample in samples:
-                try:
-                    valid = history_row_valid(
-                        dataset, sample["entity_code"], json.loads(sample["payload_json"])
-                    )
-                except (ValueError, TypeError, AttributeError):
-                    valid = False
-                if not valid:
-                    invalid.append({"date": sample["observed_at"], "entity": sample["entity_code"]})
-            checks.append(
-                check(
-                    "fields." + dataset,
-                    dataset + " 必需指标与范围",
-                    "数据有效性",
-                    "error" if invalid else "healthy" if samples else "warning",
-                    f"检查最近 {len(samples)} 条；无效 {len(invalid)} 条",
-                    samples=invalid[:20],
-                    limit=1000,
-                )
-            )
         dates = {
             r[0][:10]
             for r in db.execute(
@@ -663,7 +694,12 @@ def inspect_database(now):
                     evidence={**item["evidence"], "errorCode": row["error_code"]},
                 )
             checks.append(item)
-        for row in db.execute(
+    checks.extend(_recent_field_checks())
+    from app.management_history import prepare_store, store
+
+    prepare_store()
+    with store(read_only=True) as projection_db:
+        for row in projection_db.execute(
             "SELECT strategy_instance_id,account_id,kind,updated_at,error_code,requested_at "
             "FROM strategy_management_projection"
         ):
@@ -1413,11 +1449,26 @@ def ensure_alert_schema():
         db.executescript(ALERT_SCHEMA)
 
 
+def _startup_audit_delay(now: datetime) -> float:
+    # Preserve the persisted five-minute cadence across restarts and give the
+    # API time to serve its first requests when the report is already due.
+    try:
+        with read_only_connection(timeout=0.075) as db:
+            latest = db.execute(
+                "SELECT checked_at FROM data_audit_runs ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+    except sqlite3.OperationalError:
+        return 15
+    age = age_seconds(latest[0], now) if latest else None
+    return max(15, INTERVAL - age) if age is not None else 15
+
+
 @asynccontextmanager
 async def lifespan(_):
     await asyncio.to_thread(ensure_alert_schema)
 
     async def monitor():
+        await asyncio.sleep(await asyncio.to_thread(_startup_audit_delay, datetime.now(UTC)))
         while True:
             try:
                 monitor_health.begin("data_audit")

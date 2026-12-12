@@ -15,7 +15,7 @@ from app.research_data_schemas import (
     AShareIndexHistoryPoint,
     ResearchModuleResult,
 )
-from app.research_provider_market_detail import moving_average_signals
+from app.research_provider_market_detail import market_spark_360d, moving_average_signals
 
 # Initial platform-owned theme baskets migrated from the approved historical
 # stock-pool definition.  They are research configuration, not market facts.
@@ -609,7 +609,8 @@ def read_refresh_status(market: str = "CN") -> dict[str, Any] | None:
 
 
 def write_dashboard(
-    run_id: str, dashboard: AShareDashboardResponse, *, db: sqlite3.Connection | None = None
+    run_id: str, dashboard: AShareDashboardResponse, *, db: sqlite3.Connection | None = None,
+    retain_closed_snapshots: bool = False,
 ) -> None:
     """Atomically replace latest datasets and append normalized history rows."""
     fetched = dashboard.generated_at.isoformat()
@@ -625,9 +626,14 @@ def write_dashboard(
         for dataset, module in modules.items():
             meta = module.meta
             existing = db.execute(
-                "SELECT payload_json FROM research_a_share_dataset_snapshots WHERE dataset=?",
+                "SELECT payload_json,status FROM research_a_share_dataset_snapshots WHERE dataset=?",
                 (dataset,),
             ).fetchone()
+            if (
+                retain_closed_snapshots and dataset != "market_detail" and existing
+                and existing["payload_json"] and existing["status"] == "ready"
+            ):
+                continue
             # A failed collection must not erase the last meaningful snapshot.
             # The refresh run records the failure while the API continues serving LKG data.
             if (
@@ -699,7 +705,7 @@ def write_dashboard(
                         ),
                     )
         breadth = dashboard.breadth.data
-        if breadth is not None and getattr(breadth, "trade_date", None):
+        if not retain_closed_snapshots and breadth is not None and getattr(breadth, "trade_date", None):
             observed = breadth.trade_date.isoformat()
             payload = {
                 "up": breadth.up,
@@ -780,6 +786,7 @@ def _index_table_snapshot(item: dict[str, Any]) -> dict[str, Any]:
         snapshot.update(
             observationDate=dates[-1],
             spark90d=closes[-90:],
+            spark360d=market_spark_360d([(day, by_date[day]) for day in dates]),
             signals=moving_average_signals(closes),
         )
     return snapshot
@@ -1370,13 +1377,23 @@ def publish_refresh(
     trade_date: str | None,
     status: str,
     message: str | None = None,
+    retain_closed_snapshots: bool = False,
 ) -> None:
     """Publish one collection consistently; readers see either the old or new run."""
     with connection() as db:
         db.execute("BEGIN IMMEDIATE")
-        write_dashboard(run_id, dashboard, db=db)
-        write_stock_pool(run_id, pool, db=db, market="CN")
+        write_dashboard(run_id, dashboard, db=db, retain_closed_snapshots=retain_closed_snapshots)
+        ready = set()
+        if retain_closed_snapshots:
+            ready = {row["dataset"] for row in db.execute(
+                "SELECT dataset FROM research_a_share_dataset_snapshots "
+                "WHERE dataset IN ('stock_pool','stocks') AND status='ready' AND payload_json IS NOT NULL"
+            )}
+        if "stock_pool" not in ready:
+            write_stock_pool(run_id, pool, db=db, market="CN")
         for dataset, payload, source in datasets:
+            if dataset in ready:
+                continue
             write_dataset(
                 dataset, payload, source=source, run_id=run_id, observed_at=trade_date, db=db
             )

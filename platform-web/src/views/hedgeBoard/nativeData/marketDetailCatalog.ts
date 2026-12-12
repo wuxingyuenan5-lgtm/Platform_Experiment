@@ -163,12 +163,13 @@ export const marketDetailCatalog: Record<CatalogMarketId, CatalogGroup[]> = {
         { id: 'crypto-dogeusd', name: '狗狗币', symbol: 'DOGEUSD', tvSymbol: 'COINBASE:DOGEUSD' },
         { id: 'crypto-aaveusd', name: 'AAVE', symbol: 'AAVEUSD', tvSymbol: 'COINBASE:AAVEUSD' },
         { id: 'crypto-uniusd', name: 'UNI', symbol: 'UNIUSD', tvSymbol: 'COINBASE:UNIUSD' },
-        { id: 'crypto-hypeusd', name: 'HYPE', symbol: 'HYPEUSD', tvSymbol: 'CRYPTO:HYPEUSD' },
-        { id: 'crypto-humausd', name: 'HUMA', symbol: 'HUMAUSD', tvSymbol: 'COINBASE:HUMAUSD' },
+        { id: 'crypto-hypeusd', name: 'HYPE', symbol: 'HYPEUSD', tvSymbol: 'CRYPTO:HYPEHUSD' },
+        { id: 'crypto-humausd', name: 'HUMA', symbol: 'HUMAUSD', tvSymbol: 'CRYPTO:HUMAUSD' },
         { id: 'crypto-ondousd', name: 'ONDO', symbol: 'ONDOUSD', tvSymbol: 'COINBASE:ONDOUSD' },
         { id: 'crypto-plumeusd', name: 'PLUME', symbol: 'PLUMEUSD', tvSymbol: 'COINBASE:PLUMEUSD' },
         { id: 'crypto-pepeusd', name: 'PEPE', symbol: 'PEPEUSD', tvSymbol: 'COINBASE:PEPEUSD' },
         { id: 'crypto-suiusd', name: 'SUI', symbol: 'SUIUSD', tvSymbol: 'COINBASE:SUIUSD' },
+        { id: 'crypto-nearusd', name: 'NEAR', symbol: 'NEARUSD', tvSymbol: 'COINBASE:NEARUSD' },
       ],
     },
     {
@@ -177,7 +178,7 @@ export const marketDetailCatalog: Record<CatalogMarketId, CatalogGroup[]> = {
         { id: 'crypto-mstr', name: 'MicroStrategy', symbol: 'MSTR', tvSymbol: 'NASDAQ:MSTR' },
         { id: 'crypto-crcl', name: 'Circle', symbol: 'CRCL', tvSymbol: 'NYSE:CRCL' },
         { id: 'crypto-coin', name: 'Coinbase', symbol: 'COIN', tvSymbol: 'NASDAQ:COIN' },
-        { id: 'crypto-bmnr', name: 'BMNR', symbol: 'BMNR', tvSymbol: 'NASDAQ:BMNR' },
+        { id: 'crypto-bmnr', name: 'BMNR', symbol: 'BMNR', tvSymbol: 'NYSE:BMNR' },
         { id: 'crypto-hood', name: 'Robinhood', symbol: 'HOOD', tvSymbol: 'NASDAQ:HOOD' },
       ],
     },
@@ -185,6 +186,12 @@ export const marketDetailCatalog: Record<CatalogMarketId, CatalogGroup[]> = {
       label: '相对比价',
       rows: [
         { id: 'crypto-usdtusd', name: 'USDT/USD', symbol: 'USDTUSD', tvSymbol: 'COINBASE:USDTUSD' },
+        {
+          id: 'crypto-ratio-ethbtc',
+          name: 'ETH / BTC',
+          symbol: 'ETH/BTC',
+          tvSymbol: 'COINBASE:ETHUSD/COINBASE:BTCUSD',
+        },
         {
           id: 'crypto-ratio-mstrbtc',
           name: 'MSTR / BTC',
@@ -202,12 +209,6 @@ export const marketDetailCatalog: Record<CatalogMarketId, CatalogGroup[]> = {
           name: 'COIN / BTC',
           symbol: 'COIN/BTC',
           tvSymbol: 'NASDAQ:COIN/COINBASE:BTCUSD',
-        },
-        {
-          id: 'crypto-ratio-ethbtc',
-          name: 'ETH / BTC',
-          symbol: 'ETH/BTC',
-          tvSymbol: 'COINBASE:ETHUSD/COINBASE:BTCUSD',
         },
         {
           id: 'crypto-ratio-btcxau',
@@ -233,6 +234,12 @@ export const marketDetailCatalog: Record<CatalogMarketId, CatalogGroup[]> = {
       label: '市占率',
       rows: [
         { id: 'crypto-btcd', name: 'BTC 市占率', symbol: 'BTC.D', tvSymbol: 'CRYPTOCAP:BTC.D' },
+        {
+          id: 'crypto-othersd',
+          name: 'Others 市占率',
+          symbol: 'OTHERS.D',
+          tvSymbol: 'CRYPTOCAP:OTHERS.D',
+        },
         { id: 'crypto-usdtd', name: 'USDT 市占率', symbol: 'USDT.D', tvSymbol: 'CRYPTOCAP:USDT.D' },
         { id: 'crypto-usdc', name: 'USDC', symbol: 'USDC', tvSymbol: 'CRYPTOCAP:USDC' },
         { id: 'crypto-total', name: '总市值', symbol: 'TOTAL', tvSymbol: 'CRYPTOCAP:TOTAL' },
@@ -247,12 +254,6 @@ export const marketDetailCatalog: Record<CatalogMarketId, CatalogGroup[]> = {
           name: '除 BTC/ETH 市值',
           symbol: 'TOTAL3',
           tvSymbol: 'CRYPTOCAP:TOTAL3',
-        },
-        {
-          id: 'crypto-othersd',
-          name: 'Others 市占率',
-          symbol: 'OTHERS.D',
-          tvSymbol: 'CRYPTOCAP:OTHERS.D',
         },
       ],
     },

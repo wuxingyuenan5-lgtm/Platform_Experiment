@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -7,11 +7,13 @@ from pydantic import BaseModel, Field
 
 from app.auth import Principal, require_permission
 from app.config import get_settings
+from app.strategy_inventory_fees import BEIJING, inventory_fee_history
 from app.strategy_research_ingest import LATEST, STATUS
 from app.strategy_research_policy import cross_spread_scenario, scenario
 from app.strategy_research_projection import (
     FUNDING_RESEARCH_GROUPS,
     FUNDING_RESEARCH_SYMBOLS,
+    HISTORY_WINDOW_DAYS,
     cross_spread_history,
     funding_basis_status,
     funding_research_history,
@@ -299,10 +301,10 @@ def status(principal: Reader):
 @router.get("/funding/analysis", response_model=ResearchResponse)
 def funding_analysis(
     principal: Reader,
-    view: Literal["board", "trend", "basis", "borrow", "oi"] = "board",
+    view: Literal["board", "trend", "basis", "borrow", "oi", "settlements"] = "board",
     symbol: Annotated[str, Query(max_length=24)] = "BTC",
     window: Literal["7d", "30d", "90d", "3y", "all"] = "30d",
-    resolution: Literal["5m", "15m", "1h", "4h", "1d"] = "15m",
+    resolution: Literal["5m", "15m", "1h", "4h", "8h", "1d"] = "15m",
 ):
     symbol = symbol.strip().upper().removesuffix("USDT")
     if symbol not in FUNDING_RESEARCH_SYMBOLS:
@@ -477,9 +479,29 @@ def cross_spread_trend(
     principal: Reader,
     window: Literal["7d", "30d", "90d", "3y", "all"] = "30d",
     resolution: Literal["5m", "15m", "1h", "4h", "1d"] = "15m",
+    mode: Literal["initial", "raw", "filtered"] = "initial",
 ):
     access("cross-gold", principal)
-    return cross_spread_history(window, int(datetime.now(UTC).timestamp() * 1000), resolution)
+    return cross_spread_history(window, int(datetime.now(UTC).timestamp() * 1000), resolution, mode)
+
+
+@router.get("/cross-spread/inventory-fees", response_model=ResearchResponse)
+def cross_spread_inventory_fees(
+    principal: Reader, window: Literal["7d", "30d", "90d", "3y", "all"] = "90d",
+):
+    access("cross-gold", principal)
+    today = datetime.now(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
+    if window == "all":
+        start = 0
+    elif window == "3y":
+        day = 28 if (today.month, today.day) == (2, 29) else today.day
+        start = int(today.replace(year=today.year - 3, day=day).timestamp() * 1000)
+    else:
+        start = int((today - timedelta(days=HISTORY_WINDOW_DAYS[window] - 1)).timestamp() * 1000)
+    return envelope(
+        {"inventoryFees": inventory_fee_history(start)},
+        method="mt5-inventory-fees.daily-observations.v1",
+    )
 
 
 @router.post("/cross-spread/scenario", response_model=CrossSpreadScenarioResult)

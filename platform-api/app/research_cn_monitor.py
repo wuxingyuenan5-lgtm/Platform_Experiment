@@ -96,7 +96,7 @@ def parse(key, raw):
             if any(v is not None and not 0 <= v <= 100 for r in history for k, v in r.items() if k != "date"):
                 raise ValueError("industry_percentile_invalid")
             result.append({"code": item["indexCode"], "name": item["indexName"], "history": history})
-        if len(result) != 31:
+        if len(result) != 31 or len({row["code"] for row in result}) != 31:
             raise ValueError("industry_coverage_invalid")
         return result
     if key == "congestion":
@@ -186,7 +186,18 @@ def read_monitor(keys=None):
     return read_artifact("cn-monitor") or {"sources": {}, "generatedAt": None}
 
 
-async def collect(force=False):
+def industry_observation_date(data):
+    dates = []
+    for row in data:
+        dates.append(next((
+            point["date"]
+            for point in reversed(row.get("history", []))
+            if point.get("amount") is not None and point.get("turnover") is not None
+        ), ""))
+    return min(dates, default="")
+
+
+async def collect(force=False, *, keys=None):
     async with _LOCK:
         now = datetime.now(UTC)
         stamp = now.isoformat()
@@ -201,14 +212,29 @@ async def collect(force=False):
                for k in ["stock", "pingheng", "linghuo"]},
             **{f"growth_{k}": (f"middle-avg-indicator?indicatorCode={k}", None, {}) for k in METRICS},
         }
+        local_now = now.astimezone(ZoneInfo("Asia/Shanghai"))
+        local_day = local_now.date().isoformat()
+        expected_industry_date = None
+        if local_now.hour >= 16 and (keys is None or "industry" in keys):
+            from app.data_audit_calendar import cached_sessions
+
+            if local_day in await asyncio.to_thread(cached_sessions, local_day):
+                expected_industry_date = local_day
         context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         async with httpx.AsyncClient(verify=context, timeout=httpx.Timeout(25, connect=10), follow_redirects=True,
                                     headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json,text/html"}) as client:
             for key, (page, api, params) in definitions.items():
+                if keys is not None and key not in keys:
+                    continue
                 old = sources.get(key, {})
                 last = old.get("attemptedAt")
                 if not force and last:
-                    hours = 1 if old.get("status") == "error" else 20
+                    awaiting_close = (
+                        key == "industry"
+                        and expected_industry_date is not None
+                        and industry_observation_date(old.get("data", [])) < expected_industry_date
+                    )
+                    hours = 1 if old.get("status") == "error" or awaiting_close else 20
                     if now - datetime.fromisoformat(last) < timedelta(hours=hours):
                         continue
                 try:

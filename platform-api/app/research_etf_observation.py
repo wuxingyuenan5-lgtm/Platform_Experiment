@@ -724,7 +724,7 @@ def read_flow_observation():
     if isinstance(broad, dict):
         broad = {
             key: broad[key]
-            for key in ("dates", "cats", "series", "coverage")
+            for key in ("dates", "cats", "colors", "series", "coverage")
             if key in broad
         }
     innovation = reference.get("broadInnovationRatio")

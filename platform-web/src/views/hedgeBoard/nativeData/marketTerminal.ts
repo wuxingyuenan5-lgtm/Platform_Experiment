@@ -58,6 +58,7 @@ export interface TerminalTableRow {
   symbol: string;
   tvSymbol?: string;
   spark: number[];
+  spark360d?: number[];
   price: string;
   d1: string;
   ytd: string;
@@ -131,6 +132,7 @@ export interface MarketTerminalPageConfig {
 const detailColumns: TerminalTableColumn[] = [
   { key: 'name', label: '名称 / 代码' },
   { key: 'spark', label: '90日', align: 'center' },
+  { key: 'spark360d', label: '360日', align: 'center' },
   { key: 'price', label: '最新观测', align: 'right' },
   { key: 'd1', label: '1D', align: 'center' },
   { key: 'ytd', label: 'YTD', align: 'center' },
@@ -4020,7 +4022,7 @@ const cryptoDetailGroups: TerminalTableGroup[] = [
         '-14.8%',
         [6, 7, 7, 8, 9, 10, 10, 11, 12, 12, 13, 14, 14, 15, 15, 16, 17, 18, 18, 19, 20, 21, 21, 22],
         { d10: '▲', d20: '▲' },
-        { tvSymbol: 'NASDAQ:BMNR' },
+        { tvSymbol: 'NYSE:BMNR' },
       ),
       row(
         'crypto-crcl-row',
@@ -4053,69 +4055,6 @@ const cryptoDetailGroups: TerminalTableGroup[] = [
         { d10: '▲', d20: '▲' },
       ),
     ],
-  },
-];
-
-const cryptoRotationHeatmap: RotationHeatmapRow[] = [
-  {
-    id: 'crypto-heat-btc',
-    symbol: 'BTC',
-    label: 'BTC',
-    d1: '+1.5%',
-    w1: '+3.8%',
-    m1: '+8.2%',
-    ytd: '+46.7%',
-    y1: '+112.5%',
-  },
-  {
-    id: 'crypto-heat-defi',
-    symbol: 'DEFI',
-    label: 'DeFi',
-    d1: '+0.9%',
-    w1: '+2.5%',
-    m1: '+5.2%',
-    ytd: '+28.1%',
-    y1: '+61.4%',
-  },
-  {
-    id: 'crypto-heat-rwa',
-    symbol: 'RWA',
-    label: 'RWA',
-    d1: '+1.4%',
-    w1: '+4.9%',
-    m1: '+9.6%',
-    ytd: '+34.8%',
-    y1: '+72.6%',
-  },
-  {
-    id: 'crypto-heat-meme',
-    symbol: 'MEME',
-    label: 'Meme',
-    d1: '+3.7%',
-    w1: '+9.4%',
-    m1: '+14.8%',
-    ytd: '+55.7%',
-    y1: '+132.6%',
-  },
-  {
-    id: 'crypto-heat-cex',
-    symbol: 'CEX',
-    label: 'CEX Beta',
-    d1: '+2.1%',
-    w1: '+6.4%',
-    m1: '+13.2%',
-    ytd: '+43.6%',
-    y1: '+96.8%',
-  },
-  {
-    id: 'crypto-heat-stable',
-    symbol: 'STABLE',
-    label: '稳定币/支付',
-    d1: '+0.3%',
-    w1: '+1.2%',
-    m1: '+2.8%',
-    ytd: '+18.9%',
-    y1: '+39.7%',
   },
 ];
 
@@ -4211,7 +4150,5 @@ export const marketTerminalConfigs: Record<TerminalMarketId, MarketTerminalPageC
     volatilityCards: cryptoVolatilityCards,
     detailColumns,
     detailGroups: buildCatalogDetailGroups('crypto'),
-    rotationButtonLabel: '板块轮动',
-    rotationHeatmap: cryptoRotationHeatmap,
   },
 };

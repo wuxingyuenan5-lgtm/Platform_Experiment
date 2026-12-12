@@ -109,22 +109,21 @@
           的日度金价对数变化与实际利率变化估计后固定。剩余溢价是金价除以前三项，涵盖未解释因素，不等同于纯通胀预期。历史输入为当前修订数据。因子曲线按共同观测日绘制，缺失日不补值；超过七天的缺口保留断线。百分比变化不作加总。</p
         ></details
       >
-      <div class="gold-controls gold-meta"
-        ><a
-          v-for="(s, i) in data?.sources"
-          :key="i"
-          :href="s.sourceUrl"
-          target="_blank"
-          rel="noopener noreferrer"
-          >{{ s.source }} · {{ s.observationDate }} ↗</a
-        ></div
-      >
+      <div class="gold-controls gold-meta">
+        <template v-for="source in chartSources" :key="source.key">
+          <a v-if="source.url" :href="source.url" target="_blank" rel="noopener noreferrer"
+            >{{ source.label }} ↗</a
+          >
+          <span v-else>{{ source.label }}</span>
+        </template>
+      </div>
     </div>
     <p v-if="!rows.length && !error">{{ data ? '四因子数据暂不可用。' : '正在读取四因子数据…' }}</p>
   </div>
 </template>
 <script setup lang="ts">
   import { computed, ref, shallowRef, watch, nextTick, type Ref } from 'vue';
+  import { groupChartSources } from '@/utils/chartSources';
   import { useECharts } from '@/hooks/web/useECharts';
   import { factorAttribution } from './goldStructureAnalysis';
   import { goldRequest } from './goldResearch';
@@ -140,6 +139,17 @@
   } from '../charts/goldFactorOptions';
 
   const data = shallowRef<GoldFactorData>();
+  const chartSources = computed(() =>
+    groupChartSources(data.value?.sources ?? []).map((source) => {
+      const dates = [
+        ...new Set(
+          source.items.flatMap(({ observationDate }) => (observationDate ? [observationDate] : [])),
+        ),
+      ].sort();
+      const coverage = dates.length > 1 ? `${dates[0]} 至 ${dates.at(-1)}` : dates[0];
+      return { ...source, label: coverage ? `${source.name} · ${coverage}` : source.name };
+    }),
+  );
   const error = ref('');
   const contribution = useResearchViewState('gold-factor-contribution', false);
   const start = useResearchViewState('gold-factor-start', '');

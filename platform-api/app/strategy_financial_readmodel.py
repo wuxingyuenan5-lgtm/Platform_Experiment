@@ -10,11 +10,13 @@ from __future__ import annotations
 import json
 from bisect import bisect_left
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import lru_cache
 from typing import Any
 
 from app.database import connection
+from app.management_history import history_connection
 from app.pnl_reporting import REPORTING_ZONE
 from app.position_math import calculate_position_update
 from app.schemas import (
@@ -797,18 +799,15 @@ def get_strategy_financials(
         for row in snapshots
         if (payload := json.loads(row["payload_json"])).get("venue") == "mt5"
     }
-    valuation_rates: dict[tuple[str, str], list[tuple[datetime, Decimal]]] = defaultdict(list)
-    valuation_times: dict[tuple[str, str], list[datetime]] = {}
-    valuation_loaded: set[tuple[str, str]] = set()
     account_currencies: dict[str, list[str]] = {}
 
-    def load_valuation_rates(account: str, currency: str) -> None:
-        key = (account, currency.upper())
-        if key in valuation_loaded:
-            return
-        # Load only the requested account/currency history. Preserve the existing
-        # case-insensitive currency matching while using the composite PK index.
-        with connection() as db:
+    @lru_cache(maxsize=2048)
+    def nearest_rate(account: str, currency: str, occurred_at: str | None) -> Decimal | None:
+        if not occurred_at:
+            return None
+        target = datetime.fromisoformat(occurred_at.replace("Z", "+00:00")).astimezone(UTC)
+        start, end = target - timedelta(minutes=5), target + timedelta(minutes=5)
+        with history_connection() as db:
             if account not in account_currencies:
                 account_currencies[account] = [
                     row[0] for row in db.execute(
@@ -818,36 +817,34 @@ def get_strategy_financials(
                 ]
             currencies = [
                 value for value in account_currencies[account]
-                if str(value).upper() == key[1]
+                if str(value).upper() == currency.upper()
             ]
-            if currencies:
-                currency_placeholders = ",".join("?" for _ in currencies)
-                valuation_rows = db.execute(
-                    "SELECT as_of,usd_rate FROM account_valuation_rates "
-                    f"WHERE account_id=? AND currency IN ({currency_placeholders}) ORDER BY as_of",
-                    [account, *currencies],
-                ).fetchall()
-            else:
-                valuation_rows = []
+            if not currencies:
+                return None
+            currency_placeholders = ",".join("?" for _ in currencies)
+            # Keep the original offset-aware comparison and bound the indexed search.
+            valuation_rows = db.execute(
+                "SELECT as_of,usd_rate FROM account_valuation_rates "
+                f"WHERE account_id=? AND currency IN ({currency_placeholders}) "
+                "AND as_of>=? AND as_of<? AND julianday(as_of)>=julianday(?) "
+                "AND julianday(as_of)<=julianday(?) ORDER BY as_of",
+                [
+                    account, *currencies,
+                    (start.date() - timedelta(days=1)).isoformat(),
+                    (end.date() + timedelta(days=2)).isoformat(),
+                    start.isoformat(), end.isoformat(),
+                ],
+            ).fetchall()
+        rows = []
         for row in valuation_rows:
             observed_at = datetime.fromisoformat(str(row["as_of"]).replace("Z", "+00:00"))
             if reporting_cutoff is not None and observed_at > reporting_cutoff:
                 continue
-            valuation_rates[key].append((observed_at, _amount(row["usd_rate"])))
-        valuation_rates[key].sort(key=lambda row: row[0])
-        valuation_times[key] = [row[0] for row in valuation_rates[key]]
-        valuation_loaded.add(key)
-
-    def nearest_rate(account: str, currency: str, occurred_at: str | None) -> Decimal | None:
-        if not occurred_at:
+            rows.append((observed_at, _amount(row["usd_rate"])))
+        if not rows:
             return None
-        load_valuation_rates(account, currency)
-        key = (account, currency.upper())
-        rows = valuation_rates.get(key, [])
-        if not rows or not occurred_at:
-            return None
-        target = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
-        index = bisect_left(valuation_times[key], target)
+        rows.sort(key=lambda row: row[0])
+        index = bisect_left([observed_at for observed_at, _ in rows], target)
         candidates = rows[max(0, index - 1):index + 1]
         observed_at, rate = min(candidates, key=lambda row: abs((row[0] - target).total_seconds()))
         # Account valuation observations are not historical daily FX fixings.

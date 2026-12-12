@@ -21,6 +21,160 @@ function setup() {
   return load('src/store/modules/user.ts').useUserStore(pinia);
 }
 
+test('concurrent navigation shares one server verification', async () => {
+  const original = axios.defaults.adapter;
+  let requests = 0;
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  axios.defaults.adapter = async (config) => {
+    requests++;
+    if (config.url === '/auth/me') await pending;
+    return {
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: {
+        user: { userId: 'owner', username: 'owner', role: 'ceo' },
+        permissions: ['profile.read_self'],
+        session: { sessionId: 'original' },
+        csrfToken: 'shared-csrf',
+      },
+    };
+  };
+  try {
+    const store = setup();
+    const first = store.hydrateSession(true);
+    const second = store.hydrateSession(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(requests, 1);
+    release();
+    assert.equal(await first, true);
+    assert.equal(await second, true);
+    assert.equal(requests, 1);
+  } finally {
+    axios.defaults.adapter = original;
+  }
+});
+
+test('logout supersedes an in-flight auth response instead of restoring the session', async () => {
+  const original = axios.defaults.adapter;
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  axios.defaults.adapter = async (config) => {
+    if (config.url === '/auth/me') await pending;
+    return {
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: {
+        user: { userId: 'owner', username: 'owner', role: 'ceo' },
+        permissions: ['profile.read_self'],
+        session: { sessionId: 'original' },
+        csrfToken: 'stale-csrf',
+      },
+    };
+  };
+  try {
+    const store = setup();
+    const hydration = store.hydrateSession(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    const logout = store.logout();
+    release();
+    await logout;
+    assert.equal(await hydration, false);
+    assert.equal(store.getIsAuthenticated, false);
+    assert.equal(store.getAuthentication, null);
+  } finally {
+    axios.defaults.adapter = original;
+  }
+});
+
+test('mutating requests still wait for the in-flight authentication promise', async () => {
+  const original = axios.defaults.adapter;
+  let release;
+  let authFinished = false;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  axios.defaults.adapter = async (config) => {
+    if (config.url === '/auth/me') {
+      await pending;
+      authFinished = true;
+    }
+    if (config.url === '/me' && !authFinished) throw new Error('mutation bypassed auth refresh');
+    return {
+      config, status: 200, statusText: 'OK', headers: {},
+      data: config.url === '/auth/me'
+        ? {
+            user: { userId: 'owner', username: 'owner', role: 'ceo' },
+            permissions: ['profile.read_self'],
+            session: { sessionId: 'original' }, csrfToken: 'fresh-csrf',
+          }
+        : { userId: 'owner', rowVersion: 2 },
+    };
+  };
+  try {
+    const load = createLoader();
+    const userSystem = load('src/api/platform/userSystem.ts');
+    const auth = userSystem.getCurrentAuthentication();
+    const mutation = userSystem.updateSelfProfile({ expectedVersion: 1 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(authFinished, false);
+    release();
+    await auth;
+    await mutation;
+    assert.equal(authFinished, true);
+  } finally {
+    axios.defaults.adapter = original;
+  }
+});
+
+test('a late 401 from the previous session preserves the new login', async () => {
+  const original = axios.defaults.adapter;
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  axios.defaults.adapter = async (config) => {
+    if (config.url === '/auth/login') {
+      return {
+        config, status: 200, statusText: 'OK', headers: {},
+        data: {
+          user: { userId: 'new', username: 'new', role: 'member' },
+          permissions: ['profile.read_self'], session: { sessionId: 'new' }, csrfToken: 'new-csrf',
+        },
+      };
+    }
+    await pending;
+    const error = new Error('expired session');
+    error.config = config;
+    error.response = {
+      status: 401,
+      data: { detail: { code: 'invalid_session', message: 'expired' } },
+    };
+    throw error;
+  };
+  try {
+    const store = setup();
+    const stale = store.hydrateSession(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    await store.login({ username: 'new', password: 'fixture', goHome: false });
+    release();
+    await stale;
+    assert.equal(store.getIsAuthenticated, true);
+    assert.equal(store.getAuthentication.session.sessionId, 'new');
+    assert.equal(store.getAuthentication.csrfToken, 'new-csrf');
+  } finally {
+    axios.defaults.adapter = original;
+  }
+});
+
 test('fresh server verification preserves unchanged UI state and applies changed permissions', async () => {
   const original = axios.defaults.adapter;
   let requests = 0;
@@ -28,11 +182,15 @@ test('fresh server verification preserves unchanged UI state and applies changed
   axios.defaults.adapter = async (config) => {
     requests++;
     return {
-      config, status: 200, statusText: 'OK', headers: {},
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
       data: {
         user: { userId: 'owner', username: 'owner', role },
         permissions: role === 'ceo' ? ['research.write'] : ['profile.read_self'],
-        session: { sessionId: 'original' }, csrfToken: 'isolated-csrf',
+        session: { sessionId: 'original' },
+        csrfToken: 'isolated-csrf',
       },
     };
   };
@@ -65,7 +223,10 @@ for (const loaded of [true, false]) {
       getUserInfo: {},
       getIsAuthenticated: loaded,
       getSessionUnavailable: true,
-      async hydrateSession(force) { assert.equal(force, true); return false; },
+      async hydrateSession(force) {
+        assert.equal(force, true);
+        return false;
+      },
     };
     const load = createLoader({
       '@/store/modules/user': { useUserStoreWithOut: () => store },
@@ -78,7 +239,9 @@ for (const loaded of [true, false]) {
     });
     let guard;
     load('src/router/guard/permissionGuard.ts').createPermissionGuard({
-      beforeEach(callback) { guard = callback; },
+      beforeEach(callback) {
+        guard = callback;
+      },
     });
     const results = [];
     await guard(
@@ -107,16 +270,32 @@ for (const status of [undefined, 503, 429]) {
       requests.push([config.method, config.url]);
       suppliedCsrf.push(config.headers.get('X-CSRF-Token'));
       if (unavailable) {
-        throw new axios.AxiosError('temporarily unavailable', 'ERR_NETWORK', config, null,
-          status === undefined ? undefined : {
-            config, status, statusText: 'Unavailable', headers: {}, data: {},
-          });
+        throw new axios.AxiosError(
+          'temporarily unavailable',
+          'ERR_NETWORK',
+          config,
+          null,
+          status === undefined
+            ? undefined
+            : {
+                config,
+                status,
+                statusText: 'Unavailable',
+                headers: {},
+                data: {},
+              },
+        );
       }
       return {
-        config, status: 200, statusText: 'OK', headers: {},
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
         data: {
           user: { userId: 'owner', username: 'owner', role: 'ceo' },
-          permissions: ['trading:write'], session: { sessionId: 'original' }, csrfToken: 'isolated-csrf',
+          permissions: ['trading:write'],
+          session: { sessionId: 'original' },
+          csrfToken: 'isolated-csrf',
         },
       };
     };
@@ -133,7 +312,11 @@ for (const status of [undefined, 503, 429]) {
       assert.equal(await store.hydrateSession(true), true);
       assert.equal(store.getAuthentication.session.sessionId, 'original');
       assert.equal(store.getSessionUnavailable, false);
-      assert.deepEqual(requests, [['get', '/auth/me'], ['get', '/auth/me'], ['get', '/auth/me']]);
+      assert.deepEqual(requests, [
+        ['get', '/auth/me'],
+        ['get', '/auth/me'],
+        ['get', '/auth/me'],
+      ]);
       assert.deepEqual(suppliedCsrf, [undefined, 'isolated-csrf', 'isolated-csrf']);
     } finally {
       axios.defaults.adapter = original;
@@ -141,14 +324,21 @@ for (const status of [undefined, 503, 429]) {
   });
 }
 
-for (const [status, code] of [[401, 'invalid_session'], [403, 'account_inactive']]) {
+for (const [status, code] of [
+  [401, 'invalid_session'],
+  [403, 'account_inactive'],
+]) {
   test(`definitive rejection ${code} still requires login`, async () => {
     const original = axios.defaults.adapter;
     let requests = 0;
     axios.defaults.adapter = async (config) => {
       requests++;
       throw new axios.AxiosError('rejected', 'ERR_BAD_REQUEST', config, null, {
-        config, status, statusText: 'Rejected', headers: {}, data: { detail: { code } },
+        config,
+        status,
+        statusText: 'Rejected',
+        headers: {},
+        data: { detail: { code } },
       });
     };
     try {
@@ -178,7 +368,11 @@ for (const [code, expected] of [
         strategyQueryKey: () => ['strategy'],
         strategySession: { value: { generation: 0 } },
       },
-      './userSystem': { clearUserSystemSessionMemory: () => { cleared++; } },
+      './userSystem': {
+        clearUserSystemSessionMemory: () => {
+          cleared++;
+        },
+      },
     });
     const { strategyData } = load('src/api/platform/strategyApi.ts');
     assert.throws(
@@ -211,9 +405,16 @@ test('connection failure renders a session retry, then restores the original des
   const store = {
     getHydrationAttempted: false,
     getUserInfo: { homePath: '/home/index' },
-    async hydrateSession() { return true; },
+    async hydrateSession() {
+      return true;
+    },
   };
-  const wrapper = (tag) => ({ setup: (_, { slots }) => () => vue.h(tag, {}, slots.default?.()) });
+  const wrapper = (tag) => ({
+    setup:
+      (_, { slots }) =>
+      () =>
+        vue.h(tag, {}, slots.default?.()),
+  });
   const Form = Object.assign(wrapper('form'), { Item: wrapper('label') });
   const Input = Object.assign(wrapper('input'), { Password: wrapper('input') });
   const mocks = {
@@ -222,25 +423,32 @@ test('connection failure renders a session retry, then restores the original des
       useRouter: () => ({ replace: async (value) => destinations.push(value) }),
     },
     'ant-design-vue': {
-      Form, Input,
-      Button: { setup: (_, { attrs, slots }) => {
-        retry = attrs.onClick;
-        return () => vue.h('button', {}, slots.default?.());
-      } },
+      Form,
+      Input,
+      Button: {
+        setup: (_, { attrs, slots }) => {
+          retry = attrs.onClick;
+          return () => vue.h('button', {}, slots.default?.());
+        },
+      },
     },
     '@/hooks/web/useI18n': { useI18n: () => ({ t: (value) => value }) },
     '@/hooks/web/useMessage': { useMessage: () => ({ createMessage: { destroy() {} } }) },
     '@/store/modules/user': { useUserStore: () => store },
     './useLogin': {
-      LoginStateEnum: { LOGIN: 'login' }, useLoginState: () => ({ getLoginState: vue.ref('login') }),
-      useFormRules: () => ({}), useFormValid: () => ({}),
+      LoginStateEnum: { LOGIN: 'login' },
+      useLoginState: () => ({ getLoginState: vue.ref('login') }),
+      useFormRules: () => ({}),
+      useFormValid: () => ({}),
     },
     '@/hooks/web/useDesign': { useDesign: () => ({ prefixCls: 'login' }) },
     '@/api/platform/userSystem': { UserSystemApiError: Error },
   };
   const module = { exports: {} };
   new Function('require', 'module', 'exports', code)(
-    (name) => mocks[name] || require(name), module, module.exports,
+    (name) => mocks[name] || require(name),
+    module,
+    module.exports,
   );
   const html = await renderToString(vue.createSSRApp(module.exports.default));
   assert.match(html, /重试连接/);

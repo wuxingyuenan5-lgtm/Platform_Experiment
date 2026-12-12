@@ -14,7 +14,7 @@ const defaults = {
   notional: 100000,
   days: 7,
   fundingScale: 100,
-  basisMove: 3,
+  basisMove: -3,
   depthLoss: 0,
   priceShock: 15,
   reservePct: 25,
@@ -47,11 +47,11 @@ test('net PnL reconciles to cashflows and returns use spot capital plus independ
   assert.equal(r.status, '可研究');
 });
 
-test('basis up is a loss; favorable basis cannot make zero or negative funding pass positive-carry eligibility', () => {
+test('a rising spot-minus-perpetual basis benefits the hedge; positive funding is still required', () => {
   const up = evaluate(pairs[0], { ...defaults, basisMove: 20 });
   const down = evaluate(pairs[0], { ...defaults, basisMove: -20 });
-  near(down.net - up.net, 400);
-  const zero = evaluate(pairs[0], { ...defaults, basisMove: -50, fundingScale: 0 });
+  near(up.net - down.net, 400);
+  const zero = evaluate(pairs[0], { ...defaults, basisMove: 50, fundingScale: 0 });
   assert.ok(zero.net > 0);
   assert.equal(zero.gates[1].pass, false);
   assert.equal(zero.breakEven, null);

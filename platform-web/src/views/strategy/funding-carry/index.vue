@@ -9,6 +9,7 @@
         @apply="applyResearchDraft"
       />
       <FundingOrderPanel
+        v-model:execution-policy="executionPolicy"
         :context="context"
         :market-quotes="marketQuotes"
         :market-synced="marketSynced"
@@ -24,7 +25,6 @@
         :error="error"
         :quantity-input="quantityInput"
         :close-quantity-input="closeQuantityInput"
-        :execution-policy="executionPolicy"
         :can-close="canClose"
         :notional-input="notionalInput"
         :selected-close-instruction-id="selectedCloseInstructionId"
@@ -33,7 +33,6 @@
         @update:notional-input="notionalInput = $event"
         @update:quantity-input="quantityInput = $event"
         @update:close-quantity-input="closeQuantityInput = $event"
-        @update:execution-policy="executionPolicy = $event"
         @refresh="refreshAll"
         @refresh-market="refreshMarket"
         @submit-open="submit('open')"

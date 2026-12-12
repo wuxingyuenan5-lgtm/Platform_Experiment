@@ -1,5 +1,11 @@
 from decimal import Decimal
+from datetime import UTC, date, datetime, timedelta
+import asyncio
+import json
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 from app.research_cn_crowding import (
@@ -27,6 +33,66 @@ def test_public_industry_weekly_share_units_and_missing_values():
     assert result[1]["amount"] is None
     with pytest.raises(ValueError, match="industry_share"):
         parse_industry_weekly({"data": [{**rows[0], "amountCongestion": "12"}]})
+
+
+def test_industry_weekly_preserves_and_retries_only_failed_industries(monkeypatch, tmp_path):
+    from app import research_cn_crowding as crowding
+    from app.research_equity_sources import publish_artifact
+
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    catalogue = [{"code": f"{801010 + i * 10}.SI", "name": str(i)} for i in range(31)]
+    failed = catalogue[-2]["code"]
+    recovered = catalogue[-1]["code"]
+    publish_artifact("cn-monitor", {"sources": {"industry": {"data": catalogue}}})
+    previous = [{"date": "2021-12-31", "amount": "8"}]
+    publish_artifact("cn-crowding-industry", {
+        "data": [{**catalogue[-2], "history": previous}],
+    })
+    points = [
+        {"date": (date(2022, 1, 7) + timedelta(weeks=i)).isoformat(), "amountCongestion": "0.12"}
+        for i in range(104)
+    ]
+    cache = tmp_path / "raw/equity/crowding_industry_cache" / datetime.now(UTC).astimezone(
+        ZoneInfo("Asia/Shanghai")
+    ).date().isoformat()
+    cache.mkdir(parents=True)
+    for item in catalogue[:-2]:
+        (cache / (item["code"] + ".json")).write_text(json.dumps({"data": points}))
+
+    requests = []
+    fail_current = True
+
+    def transport(request):
+        if request.url.path.startswith("/stockdata/"):
+            return httpx.Response(200, text='<meta name="_csrf" content="test">')
+        code = request.url.params["industryCode"]
+        requests.append(code)
+        if code == failed and fail_current:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"data": points})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(crowding.httpx, "AsyncClient", lambda **_: client(
+        transport=httpx.MockTransport(transport),
+    ))
+
+    async def no_wait(_):
+        return None
+
+    monkeypatch.setattr(crowding, "asyncio", SimpleNamespace(sleep=no_wait))
+    partial = asyncio.run(crowding.collect_industry_crowding(force=True))
+    assert requests == [failed, recovered]
+    assert partial["status"] == "partial"
+    assert len(partial["data"]) == 31
+    assert partial["failedIndustries"] == {failed: "http_503"}
+    assert partial["data"][-2]["history"] == previous
+    assert partial["data"][-1]["history"][-1]["date"] == points[-1]["date"]
+
+    fail_current = False
+    ready = asyncio.run(crowding.collect_industry_crowding(force=True))
+    assert requests == [failed, recovered, failed]
+    assert ready["status"] == "ready"
+    assert len(ready["data"][-2]["history"]) == 105
 
 
 def test_turnover_preserves_gaps_and_rejects_duplicate_dates():

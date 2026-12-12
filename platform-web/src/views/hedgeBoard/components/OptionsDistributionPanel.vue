@@ -1,7 +1,25 @@
 <template
   ><div class="option-distribution">
-    <p v-if="error">{{ error }}</p>
-    <div v-show="!error && rows.length">
+    <OptionHistoryTabs
+      :model-value="monthly"
+      label="期权分布数据源"
+      :options="['Deribit 近期快照', 'Tardis 月初快照']"
+      @update:model-value="
+        day = '';
+        monthly = $event;
+      "
+    />
+    <div class="chart-legend">
+      <label
+        >快照
+        <select v-model="day" aria-label="期权分布快照日期">
+          <option value="">{{ monthly ? '最近月初' : '最近一次' }}</option>
+          <option v-for="date in dates" :key="date" :value="date">{{ date }}</option>
+        </select>
+      </label>
+    </div>
+    <p v-if="error" role="status">期权分布暂不可用。</p>
+    <div v-show="rows.length">
       <div class="chart-legend"
         ><label
           >到期日
@@ -40,36 +58,40 @@
         ref="expiryEl"
         class="option-distribution-chart"
         role="img"
-        aria-label="各到期日实值和虚值期权未平仓量"
+        :aria-label="hasIndex ? '各到期日实值和虚值期权未平仓量' : '各到期日看涨和看跌期权未平仓量'"
       ></div>
-      <p>Deribit · {{ asOf }} · BTC</p> </div
-    ><p v-if="!error && !rows.length">正在读取期权分布…</p>
+      <p
+        >{{ monthly ? 'Tardis · 每月 1 日 12:00 UTC 前五分钟行情' : 'Deribit' }} ·
+        {{ snapshot?.asOf }} · BTC<span v-if="!day && snapshot?.status === 'stale'">
+          · 待更新</span
+        ></p
+      >
+      <p v-if="!hasIndex">该快照未归档同期指数价，按看涨／看跌展示到期持仓。</p> </div
+    ><p v-if="loading">正在读取期权分布…</p>
   </div></template
 >
 <script setup lang="ts">
-  import { computed, onMounted, ref, shallowRef, watch, type Ref } from 'vue';
-  import { getCryptoDashboardV1 } from '@/api/hedgeResearch';
+  import { computed, ref, watch, type Ref } from 'vue';
   import { useECharts } from '@/hooks/web/useECharts';
+  import { useCryptoOptionSnapshots } from '../composables/useCryptoOptionSnapshots';
+  import OptionHistoryTabs from './OptionHistoryTabs.vue';
 
-  const rows = shallowRef<
-    Array<{
-      instrument: string;
-      expiry: string;
-      strike: number;
-      side: string;
-      openInterest: number;
-      volume: number;
-      underlyingPrice: number | null;
-    }>
-  >([]);
-  const expiry = ref(''),
-    asOf = ref(''),
-    error = ref('');
+  const monthly = ref(false);
+  const { day, dates, snapshot, loading, error } = useCryptoOptionSnapshots(
+    ref<'distribution'>('distribution'),
+    monthly,
+  );
+  const rows = computed(() => snapshot.value?.rows ?? []);
+  const hasIndex = computed(() => rows.value.some((row) => row.underlyingPrice != null));
+  const expiry = ref('');
   const strikeEl = ref<HTMLDivElement | null>(null),
     expiryEl = ref<HTMLDivElement | null>(null);
   const strikeChart = useECharts(strikeEl as Ref<HTMLDivElement>, 'light'),
     expiryChart = useECharts(expiryEl as Ref<HTMLDivElement>, 'light');
   const expiries = computed(() => [...new Set(rows.value.map((r) => r.expiry))].sort());
+  watch(expiries, (values) => {
+    if (!values.includes(expiry.value)) expiry.value = '';
+  });
   const selected = computed(() =>
     rows.value.filter((r) => !expiry.value || r.expiry === expiry.value),
   );
@@ -124,12 +146,17 @@
         ) as any,
       );
       const dates = [...new Set(selected.value.map((r) => r.expiry))].sort();
-      const groups = [
-        ['C', true, '实值看涨', '#79a3ff'],
-        ['C', false, '虚值看涨', '#2456d4'],
-        ['P', true, '实值看跌', '#ead24a'],
-        ['P', false, '虚值看跌', '#a28c00'],
-      ] as const;
+      const groups = hasIndex.value
+        ? ([
+            ['C', true, '实值看涨', '#79a3ff'],
+            ['C', false, '虚值看涨', '#2456d4'],
+            ['P', true, '实值看跌', '#ead24a'],
+            ['P', false, '虚值看跌', '#a28c00'],
+          ] as const)
+        : ([
+            ['C', null, '看涨', '#4d84ff'],
+            ['P', null, '看跌', '#a28c00'],
+          ] as const);
       expiryChart.setOptions(
         options(
           dates.map((d) => d.slice(0, 10)),
@@ -139,6 +166,7 @@
             stack: side,
             data: dates.map((day) => {
               const list = selected.value.filter((r) => r.expiry === day && r.side === side);
+              if (itm === null) return sum(list);
               if (list.some((r) => r.underlyingPrice == null)) return null;
               return sum(
                 list.filter(
@@ -155,15 +183,6 @@
     },
     { flush: 'post' },
   );
-  onMounted(async () => {
-    try {
-      const d = await getCryptoDashboardV1(['optionDistribution']);
-      rows.value = d.optionDistribution?.rows ?? [];
-      asOf.value = d.optionDistribution?.asOf ?? '';
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : '期权分布不可用';
-    }
-  });
 </script>
 <style scoped>
   .option-distribution-chart {

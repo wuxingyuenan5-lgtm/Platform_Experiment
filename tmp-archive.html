@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A股每日复盘历史存档 · 按日期与月份查阅 - 看盘宝</title>
+<meta name="description" content="看盘宝 A股复盘历史存档：按月份汇总与按交易日查阅涨停家数、跌停家数、炸板率、连板梯队、板块强度，数据每个交易日收盘后更新。">
+<link rel="canonical" href="https://kanpanbao.vip/archive/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="看盘宝">
+<meta property="og:title" content="A股每日复盘历史存档 · 按日期与月份查阅 - 看盘宝">
+<meta property="og:description" content="看盘宝 A股复盘历史存档：按月份汇总与按交易日查阅涨停家数、跌停家数、炸板率、连板梯队、板块强度，数据每个交易日收盘后更新。">
+<meta property="og:url" content="https://kanpanbao.vip/archive/">
+<meta property="og:image" content="https://kanpanbao.vip/static/og-share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="A股每日复盘历史存档 · 按日期与月份查阅 - 看盘宝">
+<meta name="twitter:description" content="看盘宝 A股复盘历史存档：按月份汇总与按交易日查阅涨停家数、跌停家数、炸板率、连板梯队、板块强度，数据每个交易日收盘后更新。">
+<meta name="twitter:image" content="https://kanpanbao.vip/static/og-share.png">
+<link rel="alternate" type="application/rss+xml" title="看盘宝 · 每日复盘" href="https://kanpanbao.vip/rss.xml">
+<meta name="robots" content="index,follow">
+<script type="application/ld+json">[{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "看盘宝", "item": "https://kanpanbao.vip/"}, {"@type": "ListItem", "position": 2, "name": "历史复盘", "item": "https://kanpanbao.vip/archive/"}]}, {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "数据什么时候更新？", "acceptedAnswer": {"@type": "Answer", "text": "每个交易日收盘后 15:10 开始抓取、15:30 前端切换到当日，16:30 会用官方日线复核图表。盘中不取数，只显示最近一个已定稿交易日。"}}, {"@type": "Question", "name": "能查到哪些历史日期？", "acceptedAnswer": {"@type": "Answer", "text": "日复盘页覆盖已抓取的交易日；板块强度存档可回溯到 2021 年 8 月，按「板块强度历史存档」里的日期查阅。"}}, {"@type": "Question", "name": "数据口径是什么？", "acceptedAnswer": {"@type": "Answer", "text": "涨停、跌停、炸板家数来自公开行情接口的当日股池；板块涨跌幅来自通达信板块指数日K，领涨股与涨停家数按板块成分股与个股日K复算。全部为客观历史数据整理，不含预测或建议。"}}]}]</script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b0e14;color:#e6edf3;
+  font:15px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+a{color:#f0b90b;text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:900px;margin:0 auto;padding:18px 16px 60px}
+header.top{border-bottom:1px solid #232a3a;background:#131722}
+header.top .wrap{padding:12px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.logo{font-weight:700;font-size:17px}
+.logo span{font-weight:400;font-size:12px;color:#8b949e;margin-left:8px}
+nav.crumb{font-size:13px;color:#8b949e;margin:14px 0 6px}
+nav.crumb a{color:#8b949e}
+h1{font-size:22px;line-height:1.4;margin:6px 0 12px}
+h2{font-size:17px;margin:28px 0 10px;padding-left:9px;border-left:3px solid #f0b90b}
+p.lead{background:#131722;border:1px solid #232a3a;border-radius:8px;padding:12px 14px;margin:0 0 6px}
+p.note,.disclaimer{font-size:12px;color:#8b949e;line-height:1.7}
+.disclaimer{margin-top:28px;padding-top:14px;border-top:1px solid #232a3a}
+table{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 6px;
+  background:#131722;border:1px solid #232a3a;border-radius:8px;overflow:hidden}
+th,td{padding:7px 9px;text-align:right;border-bottom:1px solid #1e2534;white-space:nowrap}
+th{background:#1a2030;color:#8b949e;font-weight:500;font-size:12px}
+td:first-child,th:first-child{text-align:left}
+td.tl,th.tl{text-align:left;white-space:normal}
+tbody tr:last-child td{border-bottom:none}
+.up{color:#f23645}.down{color:#089981}.flat{color:#8b949e}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:12px 0}
+.card{background:#131722;border:1px solid #232a3a;border-radius:8px;padding:10px 12px}
+.card b{display:block;font-size:20px;line-height:1.3}
+.card i{font-style:normal;font-size:12px;color:#8b949e}
+ul.links{list-style:none;padding:0;margin:10px 0;display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px 18px;font-size:13px}
+ul.links li{color:#8b949e}
+ul.links a{display:inline-block;padding:2px 0}
+.pager{display:flex;justify-content:space-between;gap:12px;margin:26px 0 0;font-size:13px}
+footer.bot{margin-top:40px;padding-top:16px;border-top:1px solid #232a3a;
+  font-size:12px;color:#8b949e;text-align:center}
+@media(max-width:520px){.wrap{padding:12px 12px 40px}h1{font-size:19px}th,td{padding:6px 7px}}
+/* 窄屏下多列表格改为横向滚动，避免撑破页面或把文字挤成竖排 */
+@media(max-width:700px){
+  table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  table thead,table tbody{display:table;width:100%}
+}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <div class="logo">看盘宝<span>A股短线情绪复盘 · 先悟道，再谈股</span></div>
+  <a href="/" style="margin-left:auto;font-size:13px">返回行情看板</a>
+</div></header>
+<div class="wrap">
+<nav class='crumb'><a href='/'>首页</a> › <span>历史复盘</span></nav>
+<h1>A股每日复盘 · 历史存档</h1>
+<p class='lead'>按月份与交易日查阅看盘宝的 A股短线情绪复盘：涨停家数、跌停家数、炸板率、连板梯队、涨停池 / 跌停池 / 炸板池明细，以及概念、行业、地区、风格四类板块强度。每个交易日收盘后 15:30 更新，数据仅为客观历史整理。</p>
+<h2>月度汇总</h2><ul class='links'>
+<li><a href='/review/month/202612'>2026年12月 A股复盘汇总</a> · 6 个交易日 · 累计涨停 434 家</li>
+<li><a href='/review/month/202611'>2026年11月 A股复盘汇总</a> · 21 个交易日 · 累计涨停 1861 家</li>
+<li><a href='/review/month/202610'>2026年10月 A股复盘汇总</a> · 8 个交易日 · 累计涨停 424 家</li>
+</ul>
+<h2>按交易日查阅</h2>
+<h2>2026年12月</h2><ul class='links'>
+<li><a href='/review/20261208'>2026年12月8日 复盘</a> · 涨停108家</li>
+<li><a href='/review/20261207'>2026年12月7日 复盘</a> · 涨停51家</li>
+<li><a href='/review/20261204'>2026年12月4日 复盘</a> · 涨停37家</li>
+<li><a href='/review/20261203'>2026年12月3日 复盘</a> · 涨停88家</li>
+<li><a href='/review/20261202'>2026年12月2日 复盘</a> · 涨停85家</li>
+<li><a href='/review/20261201'>2026年12月1日 复盘</a> · 涨停65家</li>
+</ul>
+<h2>2026年11月</h2><ul class='links'>
+<li><a href='/review/20261130'>2026年11月30日 复盘</a> · 涨停230家</li>
+<li><a href='/review/20261127'>2026年11月27日 复盘</a> · 涨停430家</li>
+<li><a href='/review/20261126'>2026年11月26日 复盘</a> · 涨停67家</li>
+<li><a href='/review/20261125'>2026年11月25日 复盘</a> · 涨停51家</li>
+<li><a href='/review/20261124'>2026年11月24日 复盘</a> · 涨停55家</li>
+<li><a href='/review/20261123'>2026年11月23日 复盘</a> · 涨停147家</li>
+<li><a href='/review/20261120'>2026年11月20日 复盘</a> · 涨停28家</li>
+<li><a href='/review/20261119'>2026年11月19日 复盘</a> · 涨停25家</li>
+<li><a href='/review/20261118'>2026年11月18日 复盘</a> · 涨停41家</li>
+<li><a href='/review/20261117'>2026年11月17日 复盘</a> · 涨停38家</li>
+<li><a href='/review/20261116'>2026年11月16日 复盘</a> · 涨停32家</li>
+<li><a href='/review/20261113'>2026年11月13日 复盘</a> · 涨停37家</li>
+<li><a href='/review/20261112'>2026年11月12日 复盘</a> · 涨停37家</li>
+<li><a href='/review/20261111'>2026年11月11日 复盘</a> · 涨停85家</li>
+<li><a href='/review/20261110'>2026年11月10日 复盘</a> · 涨停93家</li>
+<li><a href='/review/20261109'>2026年11月9日 复盘</a> · 涨停55家</li>
+<li><a href='/review/20261106'>2026年11月6日 复盘</a> · 涨停32家</li>
+<li><a href='/review/20261105'>2026年11月5日 复盘</a> · 涨停83家</li>
+<li><a href='/review/20261104'>2026年11月4日 复盘</a> · 涨停121家</li>
+<li><a href='/review/20261103'>2026年11月3日 复盘</a> · 涨停48家</li>
+<li><a href='/review/20261102'>2026年11月2日 复盘</a> · 涨停126家</li>
+</ul>
+<h2>2026年10月</h2><ul class='links'>
+<li><a href='/review/20261030'>2026年10月30日 复盘</a> · 涨停47家</li>
+<li><a href='/review/20261029'>2026年10月29日 复盘</a> · 涨停39家</li>
+<li><a href='/review/20261028'>2026年10月28日 复盘</a> · 涨停74家</li>
+<li><a href='/review/20261027'>2026年10月27日 复盘</a> · 涨停43家</li>
+<li><a href='/review/20261026'>2026年10月26日 复盘</a> · 涨停55家</li>
+<li><a href='/review/20261023'>2026年10月23日 复盘</a> · 涨停83家</li>
+<li><a href='/review/20261022'>2026年10月22日 复盘</a> · 涨停33家</li>
+<li><a href='/review/20261021'>2026年10月21日 复盘</a> · 涨停50家</li>
+</ul>
+<h2>板块强度历史存档</h2>
+<p class='note'>以下交易日仅保存了板块指数快照（概念、行业、地区、风格），没有当日股池明细，因此单独成页展示板块涨跌幅与领涨股。</p>
+<ul class='links'>
+<li><a href='/sector/20261020'>2026年10月20日 板块强度</a></li>
+<li><a href='/sector/20261019'>2026年10月19日 板块强度</a></li>
+<li><a href='/sector/20261016'>2026年10月16日 板块强度</a></li>
+<li><a href='/sector/20261015'>2026年10月15日 板块强度</a></li>
+<li><a href='/sector/20261014'>2026年10月14日 板块强度</a></li>
+<li><a href='/sector/20261013'>2026年10月13日 板块强度</a></li>
+<li><a href='/sector/20261012'>2026年10月12日 板块强度</a></li>
+<li><a href='/sector/20261009'>2026年10月9日 板块强度</a></li>
+<li><a href='/sector/20261008'>2026年10月8日 板块强度</a></li>
+<li><a href='/sector/20260930'>2026年9月30日 板块强度</a></li>
+<li><a href='/sector/20260929'>2026年9月29日 板块强度</a></li>
+<li><a href='/sector/20260928'>2026年9月28日 板块强度</a></li>
+<li><a href='/sector/20260924'>2026年9月24日 板块强度</a></li>
+<li><a href='/sector/20260923'>2026年9月23日 板块强度</a></li>
+<li><a href='/sector/20260922'>2026年9月22日 板块强度</a></li>
+<li><a href='/sector/20260921'>2026年9月21日 板块强度</a></li>
+<li><a href='/sector/20260918'>2026年9月18日 板块强度</a></li>
+<li><a href='/sector/20260917'>2026年9月17日 板块强度</a></li>
+<li><a href='/sector/20260916'>2026年9月16日 板块强度</a></li>
+<li><a href='/sector/20260915'>2026年9月15日 板块强度</a></li>
+<li><a href='/sector/20260914'>2026年9月14日 板块强度</a></li>
+<li><a href='/sector/20260911'>2026年9月11日 板块强度</a></li>
+<li><a href='/sector/20260910'>2026年9月10日 板块强度</a></li>
+<li><a href='/sector/20260909'>2026年9月9日 板块强度</a></li>
+<li><a href='/sector/20260908'>2026年9月8日 板块强度</a></li>
+</ul>
+<h2>常见问题</h2>
+<p class='note'><b>数据什么时候更新？</b><br>每个交易日收盘后 15:10 开始抓取、15:30 前端切换到当日，16:30 会用官方日线复核图表。盘中不取数，只显示最近一个已定稿交易日。</p>
+<p class='note'><b>能查到哪些历史日期？</b><br>日复盘页覆盖已抓取的交易日；板块强度存档可回溯到 2021 年 8 月，按「板块强度历史存档」里的日期查阅。</p>
+<p class='note'><b>数据口径是什么？</b><br>涨停、跌停、炸板家数来自公开行情接口的当日股池；板块涨跌幅来自通达信板块指数日K，领涨股与涨停家数按板块成分股与个股日K复算。全部为客观历史数据整理，不含预测或建议。</p>
+<p class='disclaimer'>免责声明：本站数据来自公开行情接口，仅对交易日的客观历史数据做整理与展示，不构成任何投资建议，也不提供个股推荐。股市有风险，投资需谨慎。</p>
+<footer class="bot">
+  看盘宝 · A股短线情绪复盘 · <a href="https://kanpanbao.vip">https://kanpanbao.vip</a><br>
+  数据每个交易日收盘后 15:30 更新 · 仅展示客观历史数据
+</footer>
+</div>
+</body>
+</html>

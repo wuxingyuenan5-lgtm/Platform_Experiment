@@ -1,6 +1,6 @@
 import type { MarketDetailRow } from '@/api/hedgeResearch';
 
-import { industryGroups, type IndustryMarket } from './marketIndustryCatalog';
+import { commodityIndustryGroups } from './marketIndustryCatalog';
 
 export const industryPeriods = [1, 5, 20] as const;
 export type IndustryPeriod = (typeof industryPeriods)[number];
@@ -15,9 +15,9 @@ export function performance(values: Array<number | null>, period: IndustryPeriod
   return last == null || previous == null || previous <= 0 ? null : (last / previous - 1) * 100;
 }
 
-export function industryReadout(market: IndustryMarket, rows: MarketDetailRow[]) {
+export function industryReadout(rows: MarketDetailRow[]) {
   const quotes = new Map(rows.map((row) => [row.id, row]));
-  const groups = industryGroups[market].map((group) => ({
+  const groups = commodityIndustryGroups.map((group) => ({
     ...group,
     quotes: group.members.map(([id, name, code]) => {
       const row = quotes.get(id);

@@ -82,3 +82,47 @@ def test_repeated_initialization_preserves_exact_seed_snapshot(tmp_path: Path) -
 
     assert second_digest == first_digest
     assert second_snapshot == first_snapshot
+
+
+def test_reinitialization_preserves_existing_reference_mutations(tmp_path: Path) -> None:
+    database_file = tmp_path / "seed-existing-mutations.db"
+    get_settings().database_path = str(database_file)
+
+    database.initialize_database()
+    with sqlite3.connect(database_file) as db:
+        db.execute(
+            "UPDATE accounts SET name = ?, status = ? WHERE id = ?",
+            ("Owner-renamed account", "paused", "account_sim_usdt"),
+        )
+        db.execute(
+            "UPDATE strategy_account_bindings SET status = ?, role = ? WHERE id = ?",
+            ("inactive", "manual", "binding_funding_simulation"),
+        )
+        db.execute(
+            "UPDATE contract_specifications SET contract_multiplier = ? WHERE id = ?",
+            ("7", "contract_instrument_xau_usd_v1"),
+        )
+        db.execute(
+            "UPDATE instrument_mappings SET external_symbol = ? WHERE id = ?",
+            ("XAUUSD.owner", "mapping_xau_mt5"),
+        )
+        db.commit()
+
+    database.initialize_database()
+
+    with sqlite3.connect(database_file) as db:
+        assert db.execute(
+            "SELECT name, status FROM accounts WHERE id = ?", ("account_sim_usdt",)
+        ).fetchone() == ("Owner-renamed account", "paused")
+        assert db.execute(
+            "SELECT status, role FROM strategy_account_bindings WHERE id = ?",
+            ("binding_funding_simulation",),
+        ).fetchone() == ("inactive", "manual")
+        assert db.execute(
+            "SELECT contract_multiplier FROM contract_specifications WHERE id = ?",
+            ("contract_instrument_xau_usd_v1",),
+        ).fetchone() == ("7",)
+        assert db.execute(
+            "SELECT external_symbol FROM instrument_mappings WHERE id = ?",
+            ("mapping_xau_mt5",),
+        ).fetchone() == ("XAUUSD.owner",)

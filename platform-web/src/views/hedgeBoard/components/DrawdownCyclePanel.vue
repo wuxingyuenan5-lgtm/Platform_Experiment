@@ -4,9 +4,9 @@
       ><label
         >最低回撤
         <select v-model.number="threshold" aria-label="周期最低回撤"
-          ><option :value="10">10%</option
-          ><option :value="20">20%</option
-          ><option :value="30">30%</option></select
+          ><option v-for="value in thresholds" :key="value" :value="value"
+            >{{ value }}%</option
+          ></select
         ></label
       ></div
     >
@@ -77,8 +77,15 @@
   import type { SeasonalPoint } from '../charts/seasonality';
   import { drawdownCycles } from '../charts/cycleAnalysis';
 
-  const props = defineProps<{ observations: SeasonalPoint[] }>();
-  const threshold = ref(20),
+  const props = withDefaults(
+    defineProps<{
+      observations: SeasonalPoint[];
+      thresholds?: number[];
+      defaultThreshold?: number;
+    }>(),
+    { thresholds: () => [10, 20, 30], defaultThreshold: 20 },
+  );
+  const threshold = ref(props.defaultThreshold),
     selected = ref<string[]>([]),
     page = ref(0);
   const data = computed(() => drawdownCycles(props.observations, threshold.value));

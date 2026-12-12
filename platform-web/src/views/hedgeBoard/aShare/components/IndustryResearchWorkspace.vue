@@ -73,7 +73,10 @@
           <template v-else-if="isPrimary && valuationLoading">正在读取一级行业估值。</template>
           <template v-else-if="isPrimary">一级行业估值暂不可用。</template>
           <template v-else>二级行业指数估值历史未接入。</template>
-          <template v-if="isPrimary">成交额和等权换手分位采用乐咕乐股同日 30 交易日读数。</template>
+          <template v-if="isPrimary && crowdingSnapshot.date">
+            30 交易日拥挤度分位 ·
+            <time :datetime="crowdingSnapshot.date">{{ crowdingSnapshot.date }}</time>
+          </template>
         </template>
         <template #row-name="{ label, code }">
           <button
@@ -217,7 +220,7 @@
           </p>
         </div>
       </template>
-      <template #industry-history="{ chart, rawRows }">
+      <template #industry-history="{ chart, rawRows, rawProvisional }">
         <section
           v-if="selected"
           ref="industryDetail"
@@ -403,7 +406,11 @@
             </section>
           </section>
           <p v-if="rawRows.length" class="industry-history-source object-source"
-            >周度观察 · 成交与换手来自乐咕乐股，缺失指数收盘价由 Choice 补齐</p
+            >周度观察 · 成交与换手来自乐咕乐股，缺失指数收盘价由 Choice 补齐<template
+              v-if="rawProvisional"
+            >
+              · {{ rawProvisional }} 尚未纳入整周分位</template
+            ></p
           >
           <div class="industry-history">
             <FinancingChart
@@ -456,7 +463,7 @@
   import { getAShareDashboard, type AShareDashboardResponse } from '@/api/hedgeResearch';
   import { useResearchViewState } from '../../composables/researchWorkspace';
   import { getMarketMonitor, type MarketMonitor, type MonitorItem } from '@/api/cnMarketMonitor';
-  import { industryCode } from './industryResearch';
+  import { industryCode, industryCrowdingSnapshot } from './industryResearch';
 
   const MarketMonitorPanel = defineAsyncComponent(() => import('./MarketMonitorPanel.vue'));
   const CrowdingResearchPanel = defineAsyncComponent(() => import('./CrowdingResearchPanel.vue'));
@@ -620,13 +627,7 @@
   );
   const industryComparison = computed(() => {
     if (industryLevel.value === 'primary') {
-      const date = props.data.structure?.date;
-      const crowding = new Map(
-        dailyIndustries.value.map((item) => [
-          industryCode(item.code),
-          item.history?.find((point) => point.date === date),
-        ]),
-      );
+      const crowding = crowdingSnapshot.value.byIndustry;
       return {
         columns: industryColumns,
         values: new Map(
@@ -733,11 +734,15 @@
       (row) => industryCode(row.code) === industryCode(selected.value?.code),
     );
   const profit = computed(() => findIndustry('growth_netProfitYoy'));
-  const monitorIndustry = computed(() => findIndustry('industry'));
-  const heat = computed(() => monitorIndustry.value?.history?.at(-1));
   const heatMetric = ref<'turnover' | 'amount'>('amount');
   const dailyIndustries = computed(
     () => (monitor.value?.sources.industry?.data as MonitorItem[]) || [],
+  );
+  const crowdingSnapshot = computed(() =>
+    industryCrowdingSnapshot(dailyIndustries.value, props.data.structure?.date),
+  );
+  const heat = computed(() =>
+    crowdingSnapshot.value.byIndustry.get(industryCode(selected.value?.code)),
   );
   const heatDates = computed(() =>
     [

@@ -89,8 +89,7 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
       if (visible(pendingCharts[i].element)) pendingCharts.splice(i, 1)[0].initialize();
     }
     root.querySelectorAll('[_echarts_instance_]').forEach((el) => {
-      if (!el.closest('#allATurnoverForecast') && visible(el))
-        chartEngine.getInstanceByDom(el)?.resize();
+      if (visible(el)) chartEngine.getInstanceByDom(el)?.resize();
     });
   }
   root.addEventListener('toggle', revealCharts, true);
@@ -1801,8 +1800,7 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
 
   const resize = new ResizeObserver(() => {
     root.querySelectorAll('[_echarts_instance_]').forEach((el) => {
-      if (!el.closest('#allATurnoverForecast') && visible(el))
-        chartEngine.getInstanceByDom(el)?.resize();
+      if (visible(el)) chartEngine.getInstanceByDom(el)?.resize();
     });
   });
   resize.observe(root);
@@ -1815,7 +1813,7 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
     root.removeEventListener('click', navClick);
     root.removeEventListener('toggle', revealCharts, true);
     root.querySelectorAll('[_echarts_instance_]').forEach((el) => {
-      if (!el.closest('#allATurnoverForecast')) chartEngine.getInstanceByDom(el)?.dispose();
+      chartEngine.getInstanceByDom(el)?.dispose();
     });
   };
   dispose.pause = () => {

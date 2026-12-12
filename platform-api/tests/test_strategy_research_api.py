@@ -54,6 +54,60 @@ def test_empty_data_and_scenario_without_fake_market(client):
     assert response.json()["data"]["netPnl"] == "-4.000000000000000002"
 
 
+def test_inventory_fees_keep_latest_realtime_specification_per_beijing_day(client):
+    from app.strategy_inventory_fees import inventory_fee_observation, write_inventory_fees
+    from app.strategy_research_database import connection
+
+    now = datetime.now(UTC).replace(hour=10, minute=0, second=0, microsecond=0)
+    event = {
+        "ingestionMode": "realtime",
+        "runtimeReceivedAt": now.isoformat(),
+        "payload": {
+            "symbol": "XAUUSD+", "server": "Bybit-Live-2",
+            "specification": {"swap_long": "-66.91", "swap_short": "29.44",
+                              "swap_mode": "1", "swap_rollover3days": "3"},
+        },
+    }
+    latest = inventory_fee_observation(event)
+    older = inventory_fee_observation({**event, "runtimeReceivedAt": (now - timedelta(hours=1)).isoformat()})
+    historical = inventory_fee_observation({**event, "runtimeReceivedAt": (now - timedelta(days=60)).isoformat()})
+    outside = inventory_fee_observation({**event, "runtimeReceivedAt": (now - timedelta(days=90)).isoformat()})
+    assert inventory_fee_observation({**event, "ingestionMode": "backfill"}) is None
+    with connection() as db:
+        write_inventory_fees(db, [latest, older, historical, outside])
+    data = client.get("/api/v1/research/strategies/cross-spread/inventory-fees").json()["data"]
+    assert data["inventoryFees"] == [latest[1], historical[1]]
+    full = client.get("/api/v1/research/strategies/cross-spread/inventory-fees?window=all").json()["data"]
+    assert full["inventoryFees"] == [latest[1], historical[1], outside[1]]
+
+
+def test_daily_basis_requires_a_matching_closed_day(client):
+    import json
+
+    from app.strategy_research_database import connection
+    from app.strategy_research_projection import DAY_MS
+
+    day = int(datetime.now(UTC).timestamp() * 1000) // DAY_MS * DAY_MS
+    with connection() as db:
+        db.executemany(
+            "INSERT INTO research_strategy_projection VALUES ('funding_research_candle',?,?,?)",
+            [
+                (entity, at, json.dumps({"close": close}))
+                for entity, at, close in (
+                    ("BTCUSDT:spot:trade:D", day - DAY_MS, "103"),
+                    ("BTCUSDT:linear:trade:5", day - DAY_MS, "100"),
+                    ("BTCUSDT:spot:trade:5", day, "110"),
+                    ("BTCUSDT:linear:trade:5", day - 300_000, "100"),
+                )
+            ],
+        )
+    response = client.get(
+        "/api/v1/research/strategies/funding/analysis",
+        params={"view": "basis", "symbol": "BTC", "window": "all", "resolution": "1d"},
+    )
+    assert response.json()["data"]["basis"] == [{"at": day - 2 * DAY_MS, "closeBasis": "3"}]
+
+
 def test_funding_analysis_windows_pair_only_matching_prices_and_keep_borrow_missing(client):
     import json
 
@@ -74,6 +128,7 @@ def test_funding_analysis_windows_pair_only_matching_prices_and_keep_borrow_miss
             ("funding_research_candle", "ETHUSDT:linear:trade:60", stamp + HOUR_MS, "3003"),
             ("funding_research_candle", "ETHUSDT:linear:trade:D", stamp - 100 * DAY_MS, "2500"),
             ("funding_settlement", "ETHUSDT", stamp - 15 * DAY_MS, "0.0003"),
+            ("funding_settlement", "ETHUSDT", stamp - 3_600_000, "0"),
             ("funding_settlement", "ETHUSDT", stamp - 1_000, "0.0001"),
         ):
             payload = (
@@ -87,21 +142,28 @@ def test_funding_analysis_windows_pair_only_matching_prices_and_keep_borrow_miss
             )
     params = {"symbol": "ETH", "window": "7d"}
     trend = client.get(url, params={**params, "view": "trend"}).json()["data"]
-    assert len(trend["funding"]) == 1 and trend["stats"]["total"] == "0.0004"
+    assert trend["funding"] == [[stamp - HOUR_MS, "0", 1], [stamp - 900_000, "0.0001", 1]]
+    assert trend["stats"]["total"] == "0.0004"
     assert len(trend["price"]) == 2
+    settlements = client.get(url, params={**params, "view": "settlements"}).json()["data"]
+    assert settlements["funding"] == trend["funding"]
+    assert "price" not in settlements
+    eight_hour = client.get(url, params={**params, "view": "settlements", "resolution": "8h"}).json()["data"]
+    assert eight_hour["funding"] == [[stamp - 8 * HOUR_MS, "0.0001", 2]]
     basis = client.get(url, params={**params, "view": "basis"}).json()["data"]
     assert basis["bucketMs"] == 900_000
     assert basis["basis"] == [
-        {"at": stamp - 900_000, "closeBasis": "1.25", "spotIndex": "1.00", "perpIndex": "-0.25"}
+        {"at": stamp - 900_000, "closeBasis": "1.25"}
     ]
     for resolution, millis in [
         ("5m", 300_000),
         ("15m", 900_000),
         ("1h", HOUR_MS),
         ("4h", 4 * HOUR_MS),
+        ("8h", 8 * HOUR_MS),
         ("1d", DAY_MS),
     ]:
-        for view in ("trend", "basis", "borrow", "oi"):
+        for view in ("trend", "basis", "borrow", "oi", "settlements"):
             data = client.get(
                 url, params={**params, "view": view, "resolution": resolution}
             ).json()["data"]
@@ -110,6 +172,8 @@ def test_funding_analysis_windows_pair_only_matching_prices_and_keep_borrow_miss
     long = client.get(url, params={**params, "view": "trend", "window": "3y"}).json()["data"]
     assert long["price"][0][1] == "2500"
     assert client.get(url, params={**params, "view": "borrow"}).json()["data"]["borrow"] == []
+    no_spot = client.get(url, params={"symbol": "NVDA", "view": "basis"}).json()["data"]
+    assert no_spot["basis"] == [] and no_spot["emptyReason"] == "no_spot_history"
 
 
 def test_funding_basis_all_series_are_returned_from_one_backend_route(client, monkeypatch):

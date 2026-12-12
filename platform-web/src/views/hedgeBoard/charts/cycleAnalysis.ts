@@ -67,6 +67,21 @@ export function monthlyDistributions(input: SeasonalPoint[], start: number, end:
   });
 }
 
+export function monthReturnDistributions(
+  rows: { months: (number | null)[]; year: number }[],
+  asOf: string,
+) {
+  return Array.from({ length: 12 }, (_, i) => ({
+    month: i + 1,
+    ...distribution(
+      rows.flatMap(({ year, months }) => {
+        const key = `${year}-${String(i + 1).padStart(2, '0')}`;
+        return key < monthKey(asOf) && months[i] != null ? [months[i]!] : [];
+      }),
+    ),
+  }));
+}
+
 export interface DrawdownEpisode {
   peak: string;
   trough: string;

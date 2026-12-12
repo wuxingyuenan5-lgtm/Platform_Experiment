@@ -184,6 +184,67 @@ def cn_market_monitor(
     )
 
 
+@router.get("/a-share/limit-board")
+def limit_board(_: ResearchPrincipal, date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    from app.research_limit_board import get_limit_board
+
+    try:
+        return get_limit_board(date)
+    except ValueError as exc:
+        raise HTTPException(422, "无效的复盘日期") from exc
+    except ResearchProviderError as exc:
+        raise HTTPException(503, "打板复盘归档暂不可用") from exc
+
+
+@router.get("/a-share/limit-board/sectors")
+def limit_board_sectors(
+    _: ResearchPrincipal,
+    date: str = Query(pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    kind: Literal["industry", "concept", "region", "style"] = "industry",
+):
+    from app.research_limit_sector import get_limit_sectors
+
+    try:
+        return get_limit_sectors(date, kind)
+    except ValueError as exc:
+        raise HTTPException(422, "无效的复盘日期") from exc
+    except ResearchProviderError as exc:
+        raise HTTPException(503, "板块强度归档暂不可用") from exc
+
+
+def _require_limit_stock(date: str, code: str) -> None:
+    from app.research_limit_board import has_limit_stock
+
+    try:
+        if has_limit_stock(date, code):
+            return
+    except ResearchProviderError as exc:
+        raise HTTPException(404, "未找到所选交易日的打板复盘") from exc
+    raise HTTPException(404, "所选个股未列入当日复盘")
+
+
+@router.get("/a-share/limit-board/stocks/{code}")
+def limit_stock_prices(code: str, date: str, _: ResearchPrincipal):
+    from app.research_limit_prices import get_limit_prices
+
+    _require_limit_stock(date, code)
+    try:
+        return get_limit_prices(date, code)
+    except ResearchProviderError as exc:
+        raise HTTPException(503, "个股日线行情暂不可用") from exc
+
+
+@router.get("/a-share/limit-board/stocks/{code}/minutes")
+def limit_stock_minutes(code: str, date: str, _: ResearchPrincipal):
+    from app.research_limit_intraday import get_limit_minutes
+
+    _require_limit_stock(date, code)
+    try:
+        return get_limit_minutes(date, code)
+    except ResearchProviderError as exc:
+        raise HTTPException(503, "个股分时行情暂不可用") from exc
+
+
 @router.get("/equity-styles/{market}")
 def equity_styles(market: str, _: ResearchPrincipal):
     if market not in {"cn", "us"}:
@@ -792,6 +853,16 @@ async def commodity_dashboard_v1(
     return result.select_groups(groups, series_ids)
 
 
+@router.get("/commodity/central-bank-monthly")
+def central_bank_gold_monthly(_: ResearchPrincipal) -> JSONResponse:
+    try:
+        response = JSONResponse(read_gold("central-bank-monthly"))
+    except ResearchProviderError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    _cache_header(response, 300)
+    return response
+
+
 @router.get("/commodity/gold-positioning")
 def gold_positioning(_: ResearchPrincipal):
     try:
@@ -978,13 +1049,37 @@ async def crypto_iv_term(response: Response, _: ResearchPrincipal) -> dict[str, 
     }
 
 
+@router.get("/crypto/option-snapshots/{kind}", tags=["research"])
+def crypto_option_snapshots(
+    kind: Literal["distribution", "deribit", "ibit"],
+    response: Response,
+    _: ResearchPrincipal,
+    day: date | None = None,
+    monthly: bool = False,
+) -> dict:
+    from app.research_option_exposure import read_option_snapshot
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return read_option_snapshot(kind, day, monthly=monthly)
+    except (ResearchProviderError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail={"code": "option_snapshot_unavailable"}) from exc
+
+
 @router.get("/crypto/iv-snapshot", tags=["research"])
 async def crypto_iv_snapshot(response: Response, _: ResearchPrincipal) -> dict[str, object]:
     """1M/3M/6M/1Y 4 时段当前快照（BTC 指数价 + DVOL + 每时段 IV）。"""
     response.headers["Cache-Control"] = "no-store"
     data = await asyncio.to_thread(read_iv_snapshot_latest)
     health = await asyncio.to_thread(read_dataset_health, "crypto_iv_snapshot")
-    return {"data": {**data, "status": health["status"], "lastError": health["lastError"]}}
+    return {
+        "data": {
+            **data,
+            "status": health["status"],
+            "lastError": health["lastError"],
+            "fetchedAt": health["fetchedAt"],
+        }
+    }
 
 
 @router.get("/crypto/iv-history", tags=["research"])

@@ -1,10 +1,12 @@
-from datetime import datetime
+import re
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
 from app.research_data_schemas import ResearchApiModel
+from app.research_local_data import hedge_board_data_root, read_local_json
 
 
 class OptionExposureLeg(ResearchApiModel):
@@ -74,3 +76,40 @@ class OptionExposureSnapshot(ResearchApiModel):
             self.status = "stale"
             if "snapshot_refresh_due" not in self.quality_flags:
                 self.quality_flags.append("snapshot_refresh_due")
+
+
+def read_option_snapshot(
+    kind: Literal["distribution", "deribit", "ibit"], day: date | None, *, monthly: bool = False
+) -> dict:
+    """Serve the latest or one dated capture from the existing local archives."""
+    distribution = kind == "distribution"
+    folder = "history/crypto/options-distribution" if distribution else f"canonical/crypto/gex/{kind}"
+    latest = "public/v1/crypto/options-distribution.json" if distribution else f"public/v1/crypto/gex/{kind}.json"
+    if monthly:
+        if kind == "ibit":
+            raise ValueError("No IBIT contract-level monthly archive")
+        folder = f"history/crypto/tardis-options/{kind}"
+    dates_in_filename = distribution or monthly
+    pattern = r"\d{4}-\d{2}-\d{2}" if dates_in_filename else r"\d{8}T\d{12}Z"
+    by_day = {}
+    for item in sorted((hedge_board_data_root() / folder).glob("*.json")):
+        if not re.fullmatch(pattern, item.stem):
+            continue
+        stamp = item.stem
+        key = stamp if dates_in_filename else f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}"
+        by_day[key] = f"{folder}/{item.name}"
+    if monthly:
+        latest = by_day[max(by_day)] if by_day else None
+    path = latest if day is None else by_day.get(day.isoformat())
+    data = read_local_json(path) if path else None
+    if data is not None:
+        now = datetime.now(UTC)
+        if distribution:
+            if day is None and not monthly and now - datetime.fromisoformat(data["asOf"]) > timedelta(hours=7):
+                data["status"] = "stale"
+        else:
+            snapshot = OptionExposureSnapshot.model_validate(data)
+            if day is None and not monthly:
+                snapshot.apply_freshness(now)
+            data = snapshot.model_dump(mode="json", by_alias=True)
+    return {"dates": sorted(by_day, reverse=True), "data": data}

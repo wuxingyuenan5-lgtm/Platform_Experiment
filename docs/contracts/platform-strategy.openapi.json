@@ -1487,6 +1487,11 @@
             "title": "At",
             "type": "integer"
           },
+          "breakBefore": {
+            "default": false,
+            "title": "Breakbefore",
+            "type": "boolean"
+          },
           "bucket": {
             "title": "Bucket",
             "type": "integer"
@@ -1495,6 +1500,17 @@
             "default": false,
             "title": "Fromticks",
             "type": "boolean"
+          },
+          "mt5CarryAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mt5Carryat"
           },
           "spread": {
             "title": "Spread",
@@ -7582,6 +7598,39 @@
         "title": "InternalCapitalTransferResponse",
         "type": "object"
       },
+      "InventoryFeeRow": {
+        "properties": {
+          "long": {
+            "title": "Long",
+            "type": "string"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "integer"
+          },
+          "observedAt": {
+            "title": "Observedat",
+            "type": "string"
+          },
+          "rolloverDay": {
+            "title": "Rolloverday",
+            "type": "integer"
+          },
+          "short": {
+            "title": "Short",
+            "type": "string"
+          }
+        },
+        "required": [
+          "observedAt",
+          "long",
+          "short",
+          "mode",
+          "rolloverDay"
+        ],
+        "title": "InventoryFeeRow",
+        "type": "object"
+      },
       "KillSwitchResponse": {
         "properties": {
           "actor": {
@@ -9055,6 +9104,20 @@
               }
             ],
             "title": "Id"
+          },
+          "inventoryFees": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/InventoryFeeRow"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inventoryfees"
           },
           "netPnl": {
             "anyOf": [
@@ -12969,6 +13032,21 @@
               "title": "Resolution",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "default": "initial",
+              "enum": [
+                "initial",
+                "raw",
+                "filtered"
+              ],
+              "title": "Mode",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -12994,6 +13072,56 @@
           }
         },
         "summary": "Cross Spread Trend",
+        "tags": [
+          "strategy-research"
+        ]
+      }
+    },
+    "/api/v1/research/strategies/cross-spread/inventory-fees": {
+      "get": {
+        "operationId": "cross_spread_inventory_fees_api_v1_research_strategies_cross_spread_inventory_fees_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "default": "90d",
+              "enum": [
+                "7d",
+                "30d",
+                "90d",
+                "3y",
+                "all"
+              ],
+              "title": "Window",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cross Spread Inventory Fees",
         "tags": [
           "strategy-research"
         ]
@@ -13400,7 +13528,8 @@
                 "trend",
                 "basis",
                 "borrow",
-                "oi"
+                "oi",
+                "settlements"
               ],
               "title": "View",
               "type": "string"
@@ -13445,6 +13574,7 @@
                 "15m",
                 "1h",
                 "4h",
+                "8h",
                 "1d"
               ],
               "title": "Resolution",

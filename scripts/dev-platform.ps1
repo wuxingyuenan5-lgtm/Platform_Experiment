@@ -638,7 +638,7 @@ if ($Action -in @('start','stop','restart','restart-web','restart-api','restart-
   if (-not $acquired) { throw 'Lifecycle operation already running' }
 }
 try {
-if ($Action -in @('start', 'restart', 'restart-web', 'restart-api', 'restart-runtime', 'status') -and -not $PSBoundParameters.ContainsKey('EnableLiveWrite')) {
+if ($Action -in @('start', 'restart', 'restart-api', 'restart-runtime', 'status') -and -not $PSBoundParameters.ContainsKey('EnableLiveWrite')) {
   $EnableLiveWrite = Get-ExistingLiveWrite
 }
 foreach ($service in $Services) {
@@ -673,16 +673,21 @@ switch ($Action) {
     $restartDefinition = @($Services | Where-Object { $_.Key -eq $serviceKey })[0]
     Assert-Dependencies $restartDefinition
     $existingState = Read-State
-    Stop-PlatformWatchdog
+    # The lifecycle mutex already excludes watchdog recovery during this switch.
+    $restartWatchdog = $serviceKey -ne 'web'
+    if ($restartWatchdog) { Stop-PlatformWatchdog }
     try {
       $restartListener = Get-PortListener $restartDefinition.Port
       if ($restartListener) {
         Stop-ManagedPid -ProcessId ([int]$restartListener.OwningProcess) -WorkingDirectory $restartDefinition.WorkingDirectory -Service $restartDefinition
       }
       $newRecord = Start-ServiceManaged $restartDefinition
-      $otherRecords = @($existingState.services | Where-Object { $_.key -ne $serviceKey })
-      Write-State ($otherRecords + @($newRecord))
-    } finally { Start-PlatformWatchdog }
+      # A Web-only start on a stopped platform must not arm backend recovery.
+      if ($existingState -or $restartWatchdog) {
+        $otherRecords = @($existingState.services | Where-Object { $_.key -ne $serviceKey })
+        Write-State ($otherRecords + @($newRecord))
+      }
+    } finally { if ($restartWatchdog) { Start-PlatformWatchdog } }
     break
   }
   'restart' {

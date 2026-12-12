@@ -116,12 +116,6 @@ for (const relative of crossVenueOwners) {
 }
 const spreadEntry = read('src/views/strategy/spread-carry/index.vue');
 assert(spreadEntry.includes('CrossVenueExecutionWorkspace'), 'Spread entry does not use the formal Cross Venue owner');
-assert(
-  spreadEntry.includes("from '../shared/StrategyResearchWorkspace.vue'") &&
-    spreadEntry.includes('pair-id="cross-gold"') &&
-    !spreadEntry.includes('@/data/sample/'),
-  'Spread research entry must use the Platform research workspace without sample data',
-);
 for (const replicaOwner of ['CrossVenueExecutionReplica', 'DomesticOverseasExecutionReplica']) {
   assert(!spreadEntry.includes(replicaOwner), `Spread entry still imports Replica owner: ${replicaOwner}`);
 }

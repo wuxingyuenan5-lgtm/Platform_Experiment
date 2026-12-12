@@ -16,8 +16,8 @@
         ref="toggle"
         type="button"
         class="chart-expand__toggle"
-        :aria-label="`${expanded ? '关闭放大' : expandLabel}：${title}`"
-        :title="expanded ? '关闭放大（Esc）' : expandLabel"
+        :aria-label="`${expanded ? closeLabel : expandLabel}：${title}`"
+        :title="expanded ? `${closeLabel}（Esc）` : expandLabel"
         :aria-expanded="expanded"
         @click.stop="expanded ? close() : expand()"
       >
@@ -42,6 +42,7 @@
     },
   );
   const expandLabel = computed(() => (props.kind === 'table' ? '全屏表格' : '放大图表'));
+  const closeLabel = computed(() => (props.kind === 'table' ? '退出全屏' : '关闭放大'));
   const emit = defineEmits<{ (event: 'expandedChange', expanded: boolean): void }>();
   const dialog = ref<HTMLDialogElement>();
   const toggle = ref<HTMLButtonElement>();
@@ -167,6 +168,10 @@
     right: 8px;
   }
 
+  .chart-expand__surface--table:not(:modal) :deep(.market-terminal__panel-head--detail) {
+    padding-right: 28px;
+  }
+
   .chart-expand__surface--table:modal :deep(.object-table) {
     max-height: calc(100dvh - 120px);
   }
@@ -199,13 +204,15 @@
   }
 
   .chart-expand__surface:modal :deep([data-widget-height]),
-  .chart-expand__surface:modal :deep(.market-terminal-chart-modal__widget) {
+  .chart-expand__surface:not(.chart-expand__surface--table):modal
+    :deep(.market-terminal-chart-modal__widget) {
     height: calc(100dvh - 160px) !important;
     min-height: 360px;
   }
 
   .chart-expand__surface:modal :deep(.widget-frame iframe),
-  .chart-expand__surface:modal :deep(.market-terminal-chart-modal__widget iframe) {
+  .chart-expand__surface:not(.chart-expand__surface--table):modal
+    :deep(.market-terminal-chart-modal__widget iframe) {
     width: 100% !important;
     height: calc(100dvh - 160px) !important;
   }

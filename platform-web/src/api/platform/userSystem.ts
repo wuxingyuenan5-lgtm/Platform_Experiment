@@ -194,6 +194,8 @@ export class UserSystemApiError extends Error {
   }
 }
 
+export class AuthenticationRefreshSupersededError extends Error {}
+
 interface SessionMemoryMessage {
   type: 'csrf';
   value: string;
@@ -242,11 +244,12 @@ let authenticationRefresh: Promise<AuthenticationState> | null = null;
 
 sessionMemoryChannel?.addEventListener('message', (event: MessageEvent<SessionMemoryMessage>) => {
   if (event.data?.type === 'csrf' && typeof event.data.value === 'string') {
-    csrfToken = event.data.value;
+    updateUserSystemCsrfToken(event.data.value, false);
   }
 });
 
 function updateUserSystemCsrfToken(value: string, broadcast: boolean): void {
+  if (value !== csrfToken) authenticationRefresh = null;
   csrfToken = value;
   if (broadcast) {
     sessionMemoryChannel?.postMessage({ type: 'csrf', value } satisfies SessionMemoryMessage);
@@ -285,6 +288,7 @@ export function setUserSystemCsrfToken(value?: string): void {
 }
 
 export function clearUserSystemSessionMemory(): void {
+  authenticationRefresh = null;
   updateUserSystemCsrfToken('', true);
 }
 
@@ -299,6 +303,14 @@ client.interceptors.request.use((config) => {
   }
   return config;
 });
+
+function invalidatesBrowserSession(error: UserSystemApiError): boolean {
+  return (
+    error.status === 401 ||
+    SESSION_INVALIDATION_CODES.has(error.code || '') ||
+    (error.status === 403 && /CSRF token|browser session/.test(error.message))
+  );
+}
 
 client.interceptors.response.use(
   (response) => response,
@@ -315,14 +327,11 @@ client.interceptors.response.use(
       payload?.message ||
       error.message ||
       '用户系统请求失败';
-    const legacyCsrfFailure =
-      status === 403 &&
-      typeof detail === 'string' &&
-      (detail.includes('CSRF token') || detail.includes('browser session'));
-    if (status === 401 || SESSION_INVALIDATION_CODES.has(body?.code || '') || legacyCsrfFailure) {
+    const rejection = new UserSystemApiError(message, status, body?.code);
+    if (error.config?.url !== '/auth/me' && invalidatesBrowserSession(rejection)) {
       clearUserSystemSessionMemory();
     }
-    return Promise.reject(new UserSystemApiError(message, status, body?.code));
+    return Promise.reject(rejection);
   },
 );
 
@@ -350,6 +359,7 @@ export async function registerUser(payload: RegistrationPayload): Promise<Regist
 }
 
 export async function loginUser(username: string, password: string): Promise<AuthenticationState> {
+  authenticationRefresh = null;
   const state = await request<AuthenticationState>({
     method: 'POST',
     url: '/auth/login',
@@ -360,19 +370,35 @@ export async function loginUser(username: string, password: string): Promise<Aut
 
 export async function getCurrentAuthentication(): Promise<AuthenticationState> {
   if (authenticationRefresh) return authenticationRefresh;
-  authenticationRefresh = request<AuthenticationState>({
+  const promise: Promise<AuthenticationState> = request<AuthenticationState>({
     method: 'GET',
     url: '/auth/me',
     headers: csrfToken ? { 'X-CSRF-Token': csrfToken } : undefined,
   })
-    .then(acceptAuthenticationState)
+    .catch((error) => {
+      if (authenticationRefresh !== promise) throw new AuthenticationRefreshSupersededError();
+      if (error instanceof UserSystemApiError && invalidatesBrowserSession(error)) {
+        clearUserSystemSessionMemory();
+      }
+      throw error;
+    })
+    .then((state) => {
+      // A logout, re-login, account switch, or CSRF broadcast may happen while
+      // this request is in flight. Never let its response restore old memory.
+      if (authenticationRefresh !== promise) {
+        throw new AuthenticationRefreshSupersededError();
+      }
+      return acceptAuthenticationState(state);
+    })
     .finally(() => {
-      authenticationRefresh = null;
+      if (authenticationRefresh === promise) authenticationRefresh = null;
     });
-  return authenticationRefresh;
+  authenticationRefresh = promise;
+  return promise;
 }
 
 export async function logoutUser(): Promise<void> {
+  authenticationRefresh = null;
   try {
     await request<ActionResult>({ method: 'POST', url: '/auth/logout' });
   } finally {

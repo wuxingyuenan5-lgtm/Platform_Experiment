@@ -8,7 +8,18 @@ const source = fs.readFileSync(path.join(__dirname, '../src/views/hedgeBoard/cha
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
 const output = { exports: {} };
 vm.runInNewContext(`(function(exports){${compiled}\n})`, {})(output.exports);
-const { buildSourceSeriesOptions, buildSourceCurveOptions, buildIndependentSeriesOptions, unitText } = output.exports;
+const { buildSourceSeriesOptions, buildSourceCurveOptions, buildIndependentSeriesOptions, buildBinanceOptions, unitText } = output.exports;
+
+test('Binance OI keeps missing calendar days empty on the USDT axis', () => {
+  const option = buildBinanceOptions([{
+    seriesId: 'binance_btc_open_interest',
+    unit: 'usd',
+    observations: [{ date: '2026-01-01', value: 100 }, { date: '2026-01-03', value: 120 }],
+  }], ['blue']);
+  assert.equal(option.yAxis[1].name, '未平仓量 · USDT');
+  assert.deepEqual(Array.from(option.series[0].data[1]), [Date.parse('2026-01-02'), null]);
+  assert.equal(option.series[0].connectNulls, false);
+});
 
 test('inventory components use separate scales and a shared date window without transforming values', () => {
   const series = [100, 10000, 10100].map((value, index) => ({
@@ -97,6 +108,23 @@ test('one genuine observation remains a visible point', () => {
   const result = buildSourceSeriesOptions([{ seriesId: 'single', label: 'Snapshot', unit: 'BTC', observations: [{ date: '2026-01-01', value: 5 }] }], ['blue']);
   assert.equal(result.series[0].showSymbol, true);
   assert.equal(unitText('percent'), '%');
+});
+
+test('daily positions and monthly samples share an axis without filling gaps', () => {
+  const result = buildSourceSeriesOptions([{
+    seriesId: 'put-call', label: 'Put/Call OI', unit: 'ratio', observations: [
+      { date: '2026-08-01', value: 0.52, frequency: 'monthly', source: 'Tardis · 月初' },
+      { date: '2026-08-06', value: 0.53, frequency: 'daily', source: 'ByKaranteli' },
+      { date: '2026-08-07', value: 0.54, frequency: 'daily', source: 'ByKaranteli' },
+      { date: '2026-10-02', value: 0.61, frequency: 'daily', source: 'Deribit' },
+    ],
+  }], ['blue']);
+  const [line] = result.series;
+  assert.deepEqual(Array.from(line.data, (row) => row[1]), [0.52, null, 0.53, 0.54, null, 0.61]);
+  assert.equal(line.symbolSize(line.data[0]), 5);
+  assert.equal(line.symbolSize(line.data[2]), 0);
+  assert.equal(line.connectNulls, false);
+  assert.match(result.tooltip.formatter({ seriesIndex: 0, data: line.data[0] }), /Tardis · 月初/);
 });
 
 test('IV timestamps retain source precision and the value axis has no fixed clipping range', () => {

@@ -51,11 +51,15 @@ async def refresh_market_details(
                 await asyncio.to_thread(start_refresh, run_id, None)
             error: Exception | None = None
             try:
-                snapshot = await _PROVIDER._get_live_market_detail(market_id)
+                prior = MarketDetailResponse.model_validate(previous) if previous else None
+                if market_id == "crypto":
+                    snapshot = await _PROVIDER._get_live_market_detail(market_id, previous=prior)
+                else:
+                    snapshot = await _PROVIDER._get_live_market_detail(market_id)
                 # Keep a failed symbol's last observation without relabelling its date.
                 present = {row.id for row in snapshot.rows}
-                if previous:
-                    for row in MarketDetailResponse.model_validate(previous).rows:
+                if prior:
+                    for row in prior.rows:
                         if market_id == "us" and row.symbol in US_RETIRED_SYMBOLS:
                             if "trading_ended" not in row.quality_flags:
                                 row.quality_flags.append("trading_ended")
@@ -82,7 +86,10 @@ async def refresh_market_details(
                     row.status = "stale"
             async with RESEARCH_DB_WRITE_LOCK:
                 try:
-                    from app.research_market_history import archive_snapshot, extend_us_price_history
+                    from app.research_market_history import (
+                        archive_snapshot,
+                        extend_us_price_history,
+                    )
 
                     await asyncio.to_thread(archive_snapshot, market_id, snapshot, run_id)
                     if market_id == "us":

@@ -116,6 +116,7 @@
             v-if="!secondary || macroMoreOpen"
             :title="group?.title ?? resolveWidgetTitle(widget.localKey, widget.title)"
             :enabled="widget.kind !== 'external-link'"
+            :kind="widget.localKey?.endsWith('-market-detail-table') ? 'table' : 'chart'"
             class="widget-card"
             :class="{
               'widget-card--local-chart': widget.kind === 'local-chart',
@@ -127,25 +128,25 @@
                 widget.localKey === 'macro-global-m2' ||
                 widget.localKey === 'macro-fed-balance-structure' ||
                 widget.localKey === 'macro-fed-assets' ||
+                widget.localKey === 'macro-fed-hawk-dove' ||
                 widget.localKey === 'macro-treasury-details' ||
                 widget.localKey === 'macro-rate-corridor' ||
                 widget.localKey === 'macro-corporate-yields' ||
-                widget.localKey === 'etf-weekly-flows' ||
-                widget.localKey === 'crypto-cny-usdt',
+                widget.localKey === 'etf-weekly-flows',
               'widget-card--fomc': ['macro-fedwatch', 'macro-polymarket-fed'].includes(
                 widget.localKey || '',
               ),
               'widget-card--stretch-table': ['crypto-treasuries', 'crypto-eth-reserves'].includes(
                 widget.localKey || '',
               ),
-              'widget-card--seasonality': ['gold-seasonality', 'btc-seasonality'].includes(
-                widget.localKey || '',
-              ),
               'widget-card--halving': widget.localKey === 'crypto-halving-cycles',
               'widget-card--correlations': widget.localKey === 'crypto-correlations',
-              'widget-card--urpd': widget.localKey === 'crypto-urpd',
-              'widget-card--address': widget.localKey === 'crypto-address-distribution',
               'widget-card--etf-premium': widget.localKey === 'crypto-etf-premium',
+              'widget-card--gold-fill-plot': ['gold-open-interest', 'gold-shfe-curve'].includes(
+                widget.localKey ?? '',
+              ),
+              'widget-card--stablecoin-cap': widget.localKey === 'crypto-stablecoins',
+              'widget-card--stablecoin-fx': widget.localKey === 'crypto-cny-usdt',
               'widget-card--iv-term': widget.localKey === 'crypto-atm-iv-term',
               'widget-card--option-distribution': widget.localKey === 'crypto-options-distribution',
             }"
@@ -181,12 +182,12 @@
                     widget.region === '欧元区' ||
                     widget.region === '全球' ||
                     [
-                      'macro-net-liquidity',
                       'macro-nfci-details',
                       'macro-us-confidence',
                       'macro-soma-bills',
                       'macro-treasury-issuance',
                       'macro-financial-stress',
+                      'macro-fed-hawk-dove',
                     ].includes(widget.localKey || '')
                   "
                   class="research-definition"
@@ -248,6 +249,7 @@
               <VisibleChart
                 v-else-if="widget.kind === 'local-chart' && widget.localKey"
                 :height="widget.height"
+                fit-content
               >
                 <component :is="localChartWidget" :widget="widget" />
               </VisibleChart>
@@ -318,15 +320,9 @@
     return [
       ...widgets.filter((widget) => widget.localKey === 'etf-weekly-flows'),
       ...widgets.filter(
-        (widget) =>
-          widget.kind !== 'external-link' &&
-          widget.localKey !== 'etf-weekly-flows' &&
-          !['gold-seasonality', 'btc-seasonality'].includes(widget.localKey || ''),
+        (widget) => widget.kind !== 'external-link' && widget.localKey !== 'etf-weekly-flows',
       ),
       ...widgets.filter((widget) => widget.kind === 'external-link'),
-      ...widgets.filter((widget) =>
-        ['gold-seasonality', 'btc-seasonality'].includes(widget.localKey || ''),
-      ),
     ];
   }
 
@@ -346,7 +342,14 @@
   );
   const macroMoreOpen = useResearchViewState('macro-more-open', false);
 
-  const commodityChartGroups: Record<string, DetailChartGroup> = {
+  const inlineChartGroups: Record<string, DetailChartGroup> = {
+    'macro-liquidity': {
+      title: '美联储资产负债表',
+      views: [
+        ['macro-fed-balance-structure', '美联储负债端结构'],
+        ['macro-fed-assets', '美联储资产端结构'],
+      ],
+    },
     'gold-flows': {
       title: 'SPDR GLD 持仓与资金流',
       views: [
@@ -366,8 +369,8 @@
   function widgetEntries(section: ChartSection): WidgetEntry[] {
     const widgets = orderedWidgets(section);
     const layout = getMacroDetailLayout(section.id, props.macroDetailGroup ?? '');
-    const commodityGroup = commodityChartGroups[section.id];
-    if (!layout && !commodityGroup) return widgets.map((widget) => ({ id: widget.title, widget }));
+    const inlineGroup = inlineChartGroups[section.id];
+    if (!layout && !inlineGroup) return widgets.map((widget) => ({ id: widget.title, widget }));
 
     const remaining = new Map(widgets.map((widget) => [widget.localKey, widget]));
     const take = (key: LocalWidgetKey) => {
@@ -386,7 +389,7 @@
       return [{ id, widget: active.widget, group, options }];
     }
     if (!layout) {
-      const [grouped] = groupEntry(commodityGroup);
+      const [grouped] = groupEntry(inlineGroup);
       if (!grouped) return widgets.map((widget) => ({ id: widget.title, widget }));
       grouped.wide = section.id === 'gold-derivatives';
       return widgets.flatMap((widget): WidgetEntry[] => {
@@ -404,6 +407,7 @@
     for (const widget of remaining.values()) {
       secondary.push({ id: widget.localKey ?? widget.title, widget });
     }
+    if (layout.showAllIndicators) return [...primary, ...secondary];
 
     return [
       ...primary,
@@ -730,8 +734,11 @@
     }
   }
 
-  .widget-card--seasonality {
-    grid-column: 1 / -1;
+  .widget-card--gold-fill-plot :deep(.chart-expand__surface:not(:modal) .source-series-plot) {
+    flex: 1 0 auto;
+    min-height: 340px;
+    max-height: none;
+    aspect-ratio: auto;
   }
 
   .widget-card--stretch-table {
@@ -750,6 +757,7 @@
     }
 
     :deep(.visible-chart),
+    :deep(.macro-chart-views-shell),
     :deep(.local-widget-stack) {
       display: flex;
       flex: 1;
@@ -762,6 +770,41 @@
       height: 0;
       min-height: 330px;
       max-height: none !important;
+    }
+  }
+
+  .widget-card--stablecoin-cap {
+    :deep(.source-series-summary) {
+      grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+    }
+
+    :deep(.source-series-summary .source-series-legend) {
+      padding: 8px;
+    }
+  }
+
+  .widget-card--stablecoin-fx {
+    align-self: stretch;
+
+    :deep(.chart-expand__surface:not(:modal)) {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+
+      .visible-chart,
+      .macro-series-chart {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-width: 0;
+      }
+
+      .source-series-plot--compact-time {
+        flex: 1 0 auto;
+        height: 350px;
+        max-height: none;
+        aspect-ratio: auto;
+      }
     }
   }
 
@@ -787,6 +830,12 @@
 
   .widget-grid--two {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 840px) {
+    #gold-flows-content.widget-grid--two {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   .widget-grid--three {
@@ -948,15 +997,6 @@
 
   #crypto-external-research-content {
     align-items: stretch;
-  }
-
-  #crypto-onchain-toolbox-content .widget-card--urpd,
-  #crypto-onchain-toolbox-content .widget-card--address {
-    align-self: stretch;
-
-    :deep(.chart-expand__surface:not([aria-modal='true'])) {
-      height: 100%;
-    }
   }
 
   #crypto-external-research-content .widget-card--iv-term :deep(.iv-panel .source-series-plot) {

@@ -47,7 +47,7 @@
       "empty_state": "no_data",
       "unavailable_state": "not_configured",
       "fallback": "sample:dashboard-restoration; visibly labeled; actionable=false",
-      "writes": false,
+      "writes": true,
       "live_write": false,
       "e2e": [
         "platform-visual"
@@ -541,14 +541,12 @@
       "routes": [
         "/hedge-board/gold",
         "/hedge-board/crypto",
-        "/hedge-board/us",
-        "/hedge-board/global"
+        "/hedge-board/us"
       ],
       "route_names": [
         "HedgeGoldBoard",
         "HedgeCryptoBoard",
-        "HedgeUsBoard",
-        "HedgeGlobalBoard"
+        "HedgeUsBoard"
       ],
       "view_owner": "platform-web/src/views/hedgeBoard/index.vue",
       "frontend_services": [
@@ -674,20 +672,10 @@
     {
       "module": "trading-tools",
       "routes": [
-        "/hedge-board/trading-tools/macro",
-        "/hedge-board/trading-tools/equity",
-        "/hedge-board/trading-tools/crypto",
-        "/hedge-board/trading-tools/metal",
-        "/hedge-board/trading-tools/quant",
-        "/hedge-board/trading-tools/general"
+        "/hedge-board/trading-tools"
       ],
       "route_names": [
-        "HedgeTradingToolsMacro",
-        "HedgeTradingToolsEquity",
-        "HedgeTradingToolsCrypto",
-        "HedgeTradingToolsMetal",
-        "HedgeTradingToolsQuant",
-        "HedgeTradingToolsGeneral"
+        "HedgeTradingTools"
       ],
       "view_owner": "platform-web/src/views/hedgeBoard/tradingTools/index.vue",
       "frontend_services": [],
@@ -1048,7 +1036,7 @@
       "api_endpoints": [
         "/api/v1/trading/commands",
         "/api/v1/trading/orders",
-        "/api/v1/trading/runtime/status"
+        "/api/v1/system/runtime-readiness"
       ],
       "application_services": [
         "platform-api/app/trading.py",

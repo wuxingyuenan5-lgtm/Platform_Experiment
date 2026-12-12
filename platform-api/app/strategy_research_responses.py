@@ -111,7 +111,16 @@ class ExperimentResult(OpenModel):
     sampleOutOfTraining: OutcomeSummary
 
 
+class InventoryFeeRow(BaseModel):
+    observedAt: str
+    long: str
+    short: str
+    mode: int
+    rolloverDay: int
+
+
 class ResearchData(OpenModel):
+    inventoryFees: list[InventoryFeeRow] | None = None
     board: dict[str, Any] | None = None
     fundingChart: dict[str, Any] | None = None
     borrowObservations: list[dict[str, str]] = Field(default_factory=list)
@@ -186,6 +195,8 @@ class CrossSpreadClosePoint(BaseModel):
     bucket: int
     spread: str
     fromTicks: bool = False
+    mt5CarryAt: int | None = None
+    breakBefore: bool = False
 
 
 class CrossSpreadSessionDistribution(BaseModel):

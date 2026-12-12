@@ -15,7 +15,11 @@ import httpx
 
 from app.database import connection
 from app.research_a_share_repository import finish_refresh, start_refresh, write_history_points
-from app.research_provider_market_detail import MARKET_SYMBOLS, MarketDetailProvider
+from app.research_provider_market_detail import (
+    MARKET_SYMBOLS,
+    MarketDetailProvider,
+    completed_market_history,
+)
 
 DATASET = "market_price"
 
@@ -116,11 +120,7 @@ async def backfill_market_prices(root: Path) -> dict:
                         client, symbol, symbol, full_history=True
                     )
                     today = datetime.now(ZoneInfo(timezone)).date().isoformat()
-                    closed = [
-                        (day, value)
-                        for day, value in rows
-                        if day < today or (day == today and meta["price_kind"] == "close")
-                    ]
+                    closed = completed_market_history(rows, today, meta)
                     if not closed:
                         raise ValueError("empty daily prices")
                     path = (

@@ -969,9 +969,10 @@ class AShareResearchProvider:
                 continue
             zt, zb, dt, previous = (rows for _, rows in pool_results)
             if zt or zb or dt:
-                selected_date = next(iter(source_dates))
-                if selected_date is None or selected_date > candidate:
+                reported_date = next(iter(source_dates))
+                if reported_date is None or reported_date > candidate:
                     continue
+                selected_date = reported_date
                 pools = {"zt": zt, "zb": zb, "dt": dt, "previous": previous}
                 break
         if selected_date is None:

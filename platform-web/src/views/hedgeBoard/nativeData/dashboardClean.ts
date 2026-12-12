@@ -67,6 +67,7 @@ export type LocalWidgetKey =
   | 'macro-us-unemployment'
   | 'macro-us-profit-expectations'
   | 'macro-treasury-details'
+  | 'macro-fed-hawk-dove'
   | 'macro-treasury-spreads'
   | 'macro-treasury-yields'
   | 'crypto-coinbase-premium'
@@ -80,7 +81,6 @@ export type LocalWidgetKey =
   | 'crypto-urpd'
   | 'crypto-address-distribution'
   | 'crypto-treasuries'
-  | 'crypto-strategy-holdings'
   | 'gold-comex-inventory'
   | 'macro-treasury-issuance'
   | 'macro-net-liquidity'
@@ -92,7 +92,6 @@ export type LocalWidgetKey =
   | 'crypto-dvol'
   | 'crypto-etf-premium'
   | 'crypto-gex-deribit'
-  | 'crypto-gex-ibit'
   | 'crypto-stablecoins'
   | 'crypto-cny-usdt'
   | 'crypto-fear-greed'
@@ -108,8 +107,6 @@ export type LocalWidgetKey =
   | 'macro-cn-pmi'
   | 'macro-cn-credit'
   | 'macro-cn-inflation'
-  | 'gold-seasonality'
-  | 'btc-seasonality'
   | 'macro-cn-risk-leverage'
   | 'macro-cn-risk-volatility'
   | 'macro-cn-policy-rates'
@@ -362,7 +359,6 @@ export const pageSections = [
 ];
 
 export const marketCycleWidgets = {
-  gold: [localChart('黄金月度统计分析', 'XAUUSD 月度收益与季节性', 'gold-seasonality')],
   crypto: [
     localChart(
       'Bitcoin 减半周期表现',
@@ -379,7 +375,6 @@ export const marketCycleWidgets = {
         ],
       },
     ),
-    localChart('BTC 月度统计分析', 'BTC 月度收益与季节性', 'btc-seasonality'),
   ],
 };
 
@@ -646,6 +641,11 @@ export const researchModules: ResearchModule[] = [
           '美国关注美债曲线、政策走廊和FOMC定价；中国关注LPR、银行间资金利率与国债曲线。',
         layout: 'two',
         widgets: [
+          localChart(
+            '美联储鹰鸽指数',
+            '根据官员公开表态评分，按票权和职务加权。正值偏鹰，负值偏鸽。',
+            'macro-fed-hawk-dove',
+          ),
           localChart('美债收益率与期限利差', '', 'macro-treasury-details', {
             height: 650,
             sourceUrl: 'https://fred.stlouisfed.org/series/DGS10',
@@ -725,8 +725,8 @@ export const researchModules: ResearchModule[] = [
               sourceUrl: 'https://fred.stlouisfed.org/series/DTWEXBGS',
             },
           ),
-          localChart('主要货币 · EUR/USD、GBP/USD、AUD/USD', '', 'macro-major-fx'),
-          localChart('USD/JPY · 美元兑日元', '', 'macro-yen-fx'),
+          localChart('EUR/USD、GBP/USD、AUD/USD', '', 'macro-major-fx'),
+          localChart('USD/JPY', '', 'macro-yen-fx'),
           localChart(
             'JP10Y · 日本10年国债收益率',
             '日本财务省10年国债参考收益率 · 日度 · %',
@@ -736,7 +736,7 @@ export const researchModules: ResearchModule[] = [
                 'https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/index.htm',
             },
           ),
-          localChart('人民币 · USD/CNY、USD/CNH', '', 'macro-rmb-fx'),
+          localChart('USD/CNY、USD/CNH', '', 'macro-rmb-fx'),
           localChart('USD/CHF、USD/CAD', '', 'macro-other-fx'),
           localChart(
             '欧洲10年国债收益率 · 月度',
@@ -895,7 +895,7 @@ export const researchModules: ResearchModule[] = [
             }),
             localChart('央行购金', '', 'central-bank-buyers', {
               height: 420,
-              sourceNote: 'World Gold Council · 月报披露',
+              sourceNote: '世界黄金协会 · IMF · 国家外汇管理局',
               referenceLinks: macroMicroReference(
                 'https://en.macromicro.me/charts/93189/gold-demand-central-banks-and-other-inst',
               ),
@@ -1108,10 +1108,13 @@ export const researchModules: ResearchModule[] = [
             withReferenceLinks(
               localChart(
                 '上市公司 BTC 持仓分布',
-                'BitcoinTreasuries 公开公司样本；日期为采集日，各公司披露截止日不同',
+                'CoinStats 上市公司持仓与披露变动',
                 'crypto-treasuries',
               ),
-              [{ label: 'BitcoinTreasuries 参考', href: 'https://bitcointreasuries.net/' }],
+              [
+                { label: 'BitcoinTreasuries 参考', href: 'https://bitcointreasuries.net/' },
+                { label: 'CoinStats 参考', href: 'https://coinstats.app/zh/treasuries/bitcoin/' },
+              ],
             ),
             localChart(
               'Strategic ETH Reserve',
@@ -1121,7 +1124,7 @@ export const researchModules: ResearchModule[] = [
             ),
           ]),
           ...capitalWidgets('stablecoins', [
-            localChart('稳定币市值历史', 'DefiLlama · 流通市值（USD）', 'crypto-stablecoins', {
+            localChart('稳定币市值', 'DefiLlama · 流通市值（USD）', 'crypto-stablecoins', {
               sourceUrl: 'https://www.coinglass.com/zh/pro/stablecoin',
             }),
           ]),
@@ -1136,19 +1139,6 @@ export const researchModules: ResearchModule[] = [
                 {
                   label: 'STRC ATM Tracker',
                   href: 'https://bitcoinforcorporations.com/strc-atm-tracker/',
-                },
-              ],
-            ),
-            withReferenceLinks(
-              localChart(
-                'Strategy BTC 持仓',
-                'BitcoinTreasuries 披露快照 · 历史从接入日积累，日期为采集日',
-                'crypto-strategy-holdings',
-              ),
-              [
-                {
-                  label: '企业财库周度流入参考',
-                  href: 'https://sosovalue.com/zh/assets/bitcoin-treasuries/weekly-net-inflow',
                 },
               ],
             ),
@@ -1170,7 +1160,7 @@ export const researchModules: ResearchModule[] = [
             ),
           ]),
           ...capitalWidgets('stablecoins', [
-            localChart('离岸人民币与 OKX 买卖U价', '', 'crypto-cny-usdt', {
+            localChart('离岸人民币与 OKX 买U价', '', 'crypto-cny-usdt', {
               height: 460,
               sourceUrl: 'https://www.okx.com/zh-hans/p2p-markets/cny/buy-usdt',
             }),
@@ -1254,10 +1244,6 @@ export const researchModules: ResearchModule[] = [
               height: 590,
             },
           ),
-          localChart('IBIT Gamma 敞口估算', 'Cboe 延迟期权链 · 公布 Gamma', 'crypto-gex-ibit', {
-            sourceUrl: 'https://www.cboe.com/delayed_quotes/ibit/quote_table',
-            height: 590,
-          }),
         ],
       },
       {
@@ -1273,12 +1259,9 @@ export const researchModules: ResearchModule[] = [
             'BGeometrics · UTXO 最后移动时的价格区间与 BTC 数量，不等于投资者持仓成本',
             'crypto-urpd',
           ),
-          localChart(
-            'Bitcoin Address Distribution',
-            'ChainQuery · 每周 UTXO 地址快照，地址不等于持币人数或独立实体',
-            'crypto-address-distribution',
-            { sourceUrl: 'https://chainquery.com/reports/distribution' },
-          ),
+          localChart('BTC 地址分档持仓历史', '', 'crypto-address-distribution', {
+            sourceUrl: 'https://chainquery.com/reports/distribution',
+          }),
           externalReference(
             'BTC 三大驱动因素',
             '暂无已接通数据 · MacroMicro · 流动性、实际利率与 GDP',
@@ -1368,9 +1351,10 @@ for (const section of researchModules.find((module) => module.id === 'macro')!.s
 
 const macroSections = researchModules.find((module) => module.id === 'macro')!.sections;
 const macroEconomy = macroSections.find((section) => section.id === 'macro-growth')!;
-macroEconomy.widgets.unshift(
-  localChart('重点经济数据一览', '', 'macro-economic-pulse', { height: 660 }),
-);
+macroEconomy.widgets.unshift({
+  ...localChart('重点经济数据一览', '', 'macro-economic-pulse', { height: 660 }),
+  region: '美国',
+});
 macroEconomy.widgets.push(
   {
     ...localChart('波罗的海干散货指数（BDI）', '干散货综合运价指数', 'macro-bdi'),

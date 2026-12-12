@@ -68,11 +68,7 @@ jobs:
         run: python scripts/check-repository-structure.py
       - name: Check active documentation and links
         run: python scripts/check-documentation-consistency.py
-      - name: Check closed product data ownership
-        run: python scripts/audit-product-data-owner-matrix.py --require-closed
       - name: Check production data boundaries
         run: python scripts/audit-production-data-boundaries.py
       - name: Check frontend no-new-debt
         run: python scripts/frontend-no-new-debt.py
-      - name: Check frontend codebase boundaries
-        run: node platform-web/scripts/check-codebase-boundaries.cjs

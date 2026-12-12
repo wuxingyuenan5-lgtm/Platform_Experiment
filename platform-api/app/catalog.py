@@ -9,6 +9,8 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.database import connection
+from app.database_connection import read_only_connection
+from app.management_history import history_connection
 from app.pnl_reporting import reporting_date
 from app.schemas import (
     AccountResponse,
@@ -707,6 +709,8 @@ def get_strategy_account_snapshot(
             """,
             (binding.account_id,),
         ).fetchone()
+
+    with history_connection() as db:
         risk_history_rows = db.execute(
             """
             SELECT as_of, currency, equity, asset_scope, total_assets
@@ -748,42 +752,6 @@ def get_strategy_account_snapshot(
                 {r["as_of"]: r for r in [*archive, *risk_history_rows]}.values(),
                 key=lambda r: r["as_of"],
             )
-        history_rows = db.execute(
-            """
-            SELECT as_of, currency, equity FROM (
-                SELECT as_of, currency, equity FROM balance_snapshots
-                WHERE account_id = ? AND currency = (
-                    SELECT base_currency FROM accounts WHERE id=?
-                ) ORDER BY as_of DESC LIMIT 1000
-            ) ORDER BY as_of ASC
-            """,
-            (binding.account_id, binding.account_id),
-        ).fetchall()
-        # One closing per Beijing day on the account's current measurement scope and
-        # currency, so day-over-day P&L never spans a scope or currency change.
-        daily_rows = db.execute(
-            """
-            SELECT as_of, currency, equity, asset_scope
-            FROM account_risk_snapshots
-            WHERE account_id = ?
-              AND equity IS NOT NULL
-              AND as_of >= date('now', '-400 days')
-              AND asset_scope = (
-                  SELECT asset_scope FROM account_risk_snapshots WHERE account_id=?
-                  ORDER BY as_of DESC LIMIT 1
-              )
-              AND upper(currency) = upper(
-                  (
-                      SELECT currency
-                      FROM account_risk_snapshots
-                      WHERE account_id = ?
-                      ORDER BY as_of DESC LIMIT 1
-                  )
-              )
-            ORDER BY as_of ASC, created_at ASC
-            """,
-            (binding.account_id, binding.account_id, binding.account_id),
-        ).fetchall()
         # Performance values are only comparable through the latest persisted
         # capital-flow coverage.  A newer risk snapshot may already be visible
         # while its flow window is still being fetched; keeping it in the
@@ -796,24 +764,35 @@ def get_strategy_account_snapshot(
             (binding.account_id, binding.account_id),
         ).fetchone()
         performance_cutoff = coverage_row["end_at"] if coverage_row else None
-        from app.account_performance import stamp
+        from app.account_performance import daily_risk_closes, stamp
 
         cutoff_time = stamp(performance_cutoff) if performance_cutoff else None
         if cutoff_time:
             risk_history_rows = [
                 row for row in risk_history_rows if stamp(row["as_of"]) <= cutoff_time
             ]
-        daily_by_date = {}
-        daily_times = {}
-        for row in daily_rows:
-            observed_at = stamp(row["as_of"])
-            if cutoff_time and observed_at > cutoff_time:
-                continue
-            day = reporting_date(observed_at).isoformat()
-            if day not in daily_times or observed_at > daily_times[day]:
-                daily_by_date[day] = row
-                daily_times[day] = observed_at
-        daily_rows = [daily_by_date[day] for day in sorted(daily_by_date)]
+        daily_rows = (
+            daily_risk_closes(
+                db, binding.account_id, risk_row["asset_scope"], risk_row["currency"], cutoff_time
+            )
+            if risk_row is not None
+            else []
+        )
+    history_rows = []
+    if not risk_history_rows:
+        with read_only_connection() as db:
+            history_rows = db.execute(
+                """
+                SELECT as_of, currency, equity FROM (
+                    SELECT as_of, currency, equity FROM balance_snapshots
+                    JOIN accounts a ON a.id=balance_snapshots.account_id
+                    WHERE a.id=? AND upper(currency)=upper(a.base_currency)
+                      AND currency=a.base_currency
+                    ORDER BY as_of DESC LIMIT 1000
+                ) ORDER BY as_of ASC
+                """,
+                (binding.account_id,),
+            ).fetchall()
 
     account = get_account(binding.account_id)
     sync_status = str(sync_row["status"]) if sync_row is not None else None
@@ -891,7 +870,7 @@ def get_strategy_account_snapshot(
     if len(daily_points) > 1:
         from app.account_performance import daily_pnl as daily_pnl_series
 
-        with connection() as db:
+        with history_connection() as db:
             series = daily_pnl_series(
                 db,
                 binding.account_id,

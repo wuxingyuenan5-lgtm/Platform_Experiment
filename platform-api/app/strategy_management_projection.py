@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import multiprocessing
+import sqlite3
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from datetime import UTC, datetime, timedelta
@@ -16,29 +17,42 @@ from fastapi import BackgroundTasks, HTTPException
 from app import monitor_health
 from app.config import get_settings
 from app.database import connection
+from app.management_history import (
+    HistoryState,
+    advance_history,
+    history_for_projection,
+    prepare_store,
+    prune_applied_changes,
+    store,
+    store_path,
+)
 from app.schemas import StrategyAccountSnapshotResponse, StrategyPnlResponse
 
 logger = logging.getLogger(__name__)
+_prune_due = 0.0
+_history_state = HistoryState("starting", False, 0)
+_batch_size = 3000
 
 
 def request_projection(instance_id, account_id, kind):
-    now = datetime.now(UTC).isoformat()
     with connection() as db:
         if not db.execute("SELECT 1 FROM strategy_instances WHERE id=?", (instance_id,)).fetchone():
             raise HTTPException(404, "Strategy instance not found")
-        db.execute(
+    prepare_store()
+    _queue_keys([(instance_id, account_id or "", kind)])
+
+
+def _queue_keys(keys):
+    now = datetime.now(UTC)
+    renew_before = (now - timedelta(seconds=30)).isoformat()
+    with store() as db:
+        db.executemany(
             "INSERT INTO strategy_management_projection "
             "(strategy_instance_id,account_id,kind,requested_at) VALUES (?,?,?,?) "
             "ON CONFLICT(strategy_instance_id,account_id,kind) DO UPDATE "
             "SET requested_at=excluded.requested_at "
             "WHERE requested_at<?",
-            (
-                instance_id,
-                account_id or "",
-                kind,
-                now,
-                (datetime.now(UTC) - timedelta(seconds=30)).isoformat(),
-            ),
+            ((*key, now.isoformat(), renew_before) for key in keys),
         )
 
 
@@ -61,7 +75,8 @@ def read_projection(
     kind: Literal["pnl", "summary", "detail"] = "pnl",
     background_tasks: BackgroundTasks | None = None,
 ) -> StrategyPnlResponse | StrategyAccountSnapshotResponse:
-    with connection() as db:
+    prepare_store()
+    with store(read_only=True) as db:
         row = db.execute(
             "SELECT * FROM strategy_management_projection "
             "WHERE strategy_instance_id=? AND account_id=? AND kind=?",
@@ -98,6 +113,7 @@ def read_projection(
 
 
 def prepare_keys():
+    prepare_store()
     with connection() as db:
         instances = db.execute("SELECT id FROM strategy_instances").fetchall()
         rows = db.execute(
@@ -105,11 +121,24 @@ def prepare_keys():
             "JOIN strategy_account_bindings b ON b.strategy_instance_id=s.id "
             "WHERE b.status='active' AND b.role!='local_test'"
         ).fetchall()
-    for row in instances:
-        request_projection(row["id"], None, "pnl")
-        request_projection(row["id"], None, "summary")
-    for row in rows:
-        request_projection(row["id"], row["account_id"], "summary")
+    keys = [(row["id"], "", kind) for row in instances for kind in ("pnl", "summary")]
+    keys.extend((row["id"], row["account_id"], "summary") for row in rows)
+    _queue_keys(keys)
+
+
+def _startup_projection_delay():
+    """Let persisted, usable reports cover the first browser requests after restart."""
+    if not store_path().exists():
+        return 0.0
+    with store(read_only=True) as db:
+        row = db.execute(
+            "SELECT min(updated_at) FROM strategy_management_projection "
+            "WHERE updated_at IS NOT NULL AND kind IN ('summary','pnl')"
+        ).fetchone()
+    if row is None or row[0] is None:
+        return 0.0
+    age = (datetime.now(UTC) - datetime.fromisoformat(row[0])).total_seconds()
+    return max(0.0, min(12.0, 90 - age))
 
 
 def _summary_alias(db, instance_id: str, account_id: str, resolved_account: str | None):
@@ -134,8 +163,13 @@ def _summary_alias(db, instance_id: str, account_id: str, resolved_account: str 
 def refresh_one(*, force=False):
     from app.catalog import get_strategy_account_snapshot, get_strategy_pnl
 
+    global _history_state
+    prepare_store()
+    _history_state = advance_history(batch_size=_batch_size)
+    if _history_state.phase != "ready":
+        return True
     now = datetime.now(UTC)
-    with connection() as db:
+    with store() as db:
         row = db.execute(
             "SELECT * FROM strategy_management_projection "
             "WHERE (updated_at IS NULL OR updated_at<?) "
@@ -158,24 +192,23 @@ def refresh_one(*, force=False):
         )
     started = perf_counter()
     try:
-        model = (
-            get_strategy_pnl(key[0])
-            if key[2] == "pnl"
-            else get_strategy_account_snapshot(
-                key[0], account_id=key[1] or None, include_details=key[2] == "detail"
+        with history_for_projection():
+            model = (
+                get_strategy_pnl(key[0])
+                if key[2] == "pnl"
+                else get_strategy_account_snapshot(
+                    key[0], account_id=key[1] or None, include_details=key[2] == "detail"
+                )
             )
-        )
         payload = model.model_dump_json(by_alias=True)
         computed = perf_counter()
-        with connection() as db:
-            account_key = key[1]
-            alias_key = account_key
-            if key[2] == "summary":
-                # The default summary and its explicit primary-account summary
-                # use the exact same source. Publish both in this transaction
-                # so the serial worker need not immediately recalculate it.
-                db.execute("BEGIN IMMEDIATE")
-                alias_key = _summary_alias(db, key[0], account_key, model.account_id)
+        account_key = key[1]
+        alias_key = account_key
+        if key[2] == "summary" and isinstance(model, StrategyAccountSnapshotResponse):
+            # Prove the alias using current bindings before publishing the pair.
+            with connection() as catalog_db:
+                alias_key = _summary_alias(catalog_db, key[0], account_key, model.account_id)
+        with store() as db:
             db.execute(
                 "UPDATE strategy_management_projection "
                 "SET payload_json=?,updated_at=?,error_code=NULL "
@@ -183,7 +216,7 @@ def refresh_one(*, force=False):
                 (payload, datetime.now(UTC).isoformat(), key[0], account_key, alias_key, key[2]),
             )
     except Exception as exc:
-        with connection() as db:
+        with store() as db:
             db.execute(
                 "UPDATE strategy_management_projection SET error_code=? "
                 "WHERE strategy_instance_id=? AND account_id=? AND kind=?",
@@ -201,12 +234,35 @@ def refresh_one(*, force=False):
 
 
 def refresh_and_check():
-    worked = refresh_one()
-    with connection() as db:
+    global _prune_due, _batch_size
+    started = perf_counter()
+    try:
+        worked = refresh_one()
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", None) not in (
+            sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT
+        ):
+            raise
+        _batch_size = max(128, _batch_size // 2)
+        logger.info("Management history read deferred after %.0fms (%s)",
+                    (perf_counter() - started) * 1000, exc.sqlite_errorname)
+        return False, False, {
+            "historyPhase": "waiting_for_source", "historyPending": _history_state.pending
+        }
+    _batch_size = min(3000, _batch_size + 128)
+    if _prune_due <= perf_counter():
+        try:
+            prune_applied_changes()
+        except sqlite3.OperationalError:
+            logger.info("Management change cleanup deferred while database is busy")
+        _prune_due = perf_counter() + 60
+    with store(read_only=True) as db:
         failed = db.execute(
             "SELECT 1 FROM strategy_management_projection WHERE error_code IS NOT NULL LIMIT 1"
         ).fetchone()
-    return worked, bool(failed)
+    return worked, bool(failed), {
+        "historyPhase": _history_state.phase, "historyPending": _history_state.pending,
+    }
 
 
 def initialize_projection_worker(database_path):
@@ -232,17 +288,22 @@ async def run_management_projection_monitor():
                     if not prepared:
                         await asyncio.to_thread(prepare_keys)
                         prepared = True
-                    worked, failed = await asyncio.get_running_loop().run_in_executor(
+                        await asyncio.sleep(await asyncio.to_thread(_startup_projection_delay))
+                    worked, failed, history = await asyncio.get_running_loop().run_in_executor(
                         pool, refresh_and_check
                     )
-                    monitor_health.finish("management_projection", "projection_failed" if failed else None)
+                    monitor_health.finish(
+                        "management_projection",
+                        "projection_failed" if failed else None,
+                        details=history,
+                    )
                 except BrokenProcessPool:
                     monitor_health.finish("management_projection", "worker_exited")
                     break
                 except Exception as exc:
                     worked = False
                     monitor_health.finish("management_projection", type(exc).__name__)
-                await asyncio.sleep(0.05 if worked else 1)
+                await asyncio.sleep(0.04 if worked else 1)
         finally:
             # A cancelled await does not stop an in-flight child. Join it before
             # replacing the worker so two projection writers cannot overlap.

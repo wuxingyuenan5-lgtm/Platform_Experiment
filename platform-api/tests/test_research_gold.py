@@ -1,9 +1,23 @@
 import json
 import os
 import sqlite3
+from datetime import UTC, datetime, timedelta
 import pytest
 from app.research_gold import analyst_page, read_gold
 from app.research_provider_errors import ResearchProviderError
+
+
+def test_monthly_gold_uses_weekly_source_age_separately_from_report_month(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    path = tmp_path / "public/v1/commodity/central-bank-monthly.json"
+    path.parent.mkdir(parents=True)
+    now = datetime.now(UTC)
+    for days, expected_status in [(6, "ready"), (9, "stale")]:
+        path.write_text(json.dumps({
+            "schemaVersion": "1.0", "status": "ready", "referenceMonth": "2024-01",
+            "retrievedAt": (now - timedelta(days=days)).isoformat(),
+        }), encoding="utf-8")
+        assert read_gold("central-bank-monthly")["status"] == expected_status
 
 
 @pytest.mark.parametrize('name', ['gold-factor-model', 'gold-options'])

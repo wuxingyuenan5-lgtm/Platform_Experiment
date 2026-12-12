@@ -5,8 +5,6 @@
     market-id="crypto"
     :columns="config.detailColumns"
     :groups="groups"
-    :rotation-button-label="config.rotationButtonLabel"
-    :rotation-heatmap="rotationRows"
   />
 </template>
 
@@ -17,7 +15,6 @@
 
   import {
     mergeLiveMarketDetail,
-    mergeTerminalMarket,
     prepareCryptoMarketDetail,
   } from '../nativeData/marketDetailAdapter';
   import { marketTerminalConfigs, type TerminalTableGroup } from '../nativeData/marketTerminal';
@@ -41,9 +38,6 @@
       : !snapshot.value?.rows.length
       ? '暂无数据'
       : `数据日期：${snapshot.value.asOf ?? '—'}`,
-  );
-  const rotationRows = computed(
-    () => mergeTerminalMarket(config, snapshot.value?.rows ?? []).rotationHeatmap ?? [],
   );
 
   onMounted(async () => {

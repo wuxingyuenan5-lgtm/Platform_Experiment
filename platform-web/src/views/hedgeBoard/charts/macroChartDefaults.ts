@@ -8,6 +8,7 @@ const macroRanges: Record<string, number> = {
   fedBalance: 10,
   fedAssets: 10,
   treasuryYields: 1,
+  fedHawkDove: 3,
   rateCorridor: 0.25,
   corporateYields: 3,
   riskHighYieldOas: 1,
@@ -40,6 +41,8 @@ const commodityRanges: Record<string, number> = {
 const cryptoRanges: Record<string, number> = {
   fearGreed: 1,
   etfPremium: 1,
+  deribitOptions: 1,
+  ibitGammaDaily: 0,
 };
 
 export function initialChartYears(group: string, domain: string, presentation: string): number {

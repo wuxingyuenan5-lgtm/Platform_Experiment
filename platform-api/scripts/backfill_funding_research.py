@@ -53,7 +53,7 @@ class Bybit:
 
     def candles(self, symbol, category, candle, interval, lo, hi):
         path = "kline" if candle == "trade" else "index-price-kline"
-        step = {"5": HISTORY_BUCKETS["5m"], "60": HOUR_MS, "D": DAY_MS}[interval]
+        step = {"1": 60_000, "5": HISTORY_BUCKETS["5m"], "60": HOUR_MS, "D": DAY_MS}[interval]
         while hi - lo >= step:
             result = self.get(
                 path,
@@ -127,7 +127,10 @@ class Bybit:
                 yield settlement(symbol, stamp, row["fundingRate"])
             if not older or len(rows) < 200:
                 return
-            hi = min(int(row["fundingRateTimestamp"]) for row in rows) - 1
+            next_end = min(int(row["fundingRateTimestamp"]) for row in rows) - 1
+            if next_end >= hi:
+                raise ValueError("settlement pagination did not advance")
+            hi = next_end
 
 
 def settlement(symbol, stamp, rate):
@@ -329,17 +332,7 @@ def main():
             else:
                 tasks.update(five_minute_tasks)
             if not args.five_minute_only:
-                tasks["settlements"] = lambda: bybit.settlements(symbol, hi)
-                with read_only_connection() as db:
-                    first = db.execute(
-                        "SELECT MIN(at_ms) FROM research_strategy_projection "
-                        "WHERE kind='funding_settlement' AND entity=?",
-                        (symbol,),
-                    ).fetchone()[0]
-                if first:
-                    tasks["earlier_settlements"] = lambda: bybit.settlements(
-                        symbol, first - 1, older=True
-                    )
+                tasks["settlements"] = lambda: bybit.settlements(symbol, hi, older=True)
             for name, query in tasks.items():
                 try:
                     rows = list(query())

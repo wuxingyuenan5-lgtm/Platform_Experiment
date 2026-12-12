@@ -1,11 +1,9 @@
 <template>
   <section class="all-a-forecast" aria-label="全A当日成交额预测">
-    <header
-      ><h3>全A当日成交额预测</h3><span>{{ statusLabel }}</span></header
-    >
     <p class="source"
       >{{ data?.source || '沪深北A股' }} ·
-      {{ data?.latest?.asOf?.replace('T', ' ').slice(0, 19) || '暂无行情时间' }}</p
+      {{ data?.latest?.asOf?.replace('T', ' ').slice(0, 19) || '暂无行情时间' }} ·
+      {{ statusLabel }}</p
     >
     <p v-if="error" role="alert">读取失败 <button @click="load">重试</button></p>
     <p v-else-if="loading && !data" role="status">正在读取全A成交额…</p>
@@ -33,7 +31,13 @@
       >同时间可比历史：近5日 {{ data?.latest?.samples5 || 0 }}/5，近20日
       {{ data?.latest?.samples20 || 0 }}/20。样本未齐的窗口暂不输出预测。</p
     >
-    <div ref="plot" class="forecast-plot" role="img" aria-label="全A累计成交额及全天预测走势"></div>
+    <div
+      ref="plot"
+      class="forecast-plot"
+      :class="{ 'is-expanded': expanded }"
+      role="img"
+      aria-label="全A累计成交额及全天预测走势"
+    ></div>
     <p class="definition"
       >实线为当日累计实际成交额；虚线从最新实绩出发，按近5／20个交易日的平均日内成交进度推演至收盘。沪深北A股，含ST与新股；按行情时点对齐，缺数不填补，预测不等于实际成交额。</p
     >
@@ -78,7 +82,7 @@
       forecast20Yi: string | null;
     }>;
   }
-  const props = defineProps<{ refreshKey?: number }>();
+  const props = defineProps<{ refreshKey?: number; expanded?: boolean }>();
   const data = shallowRef<Forecast>();
   const error = ref(false),
     loading = ref(false),
@@ -171,26 +175,9 @@
 </script>
 <style scoped>
   .all-a-forecast {
-    margin: 14px 0;
-    padding: 16px;
-    border: 1px solid #e2e8f0;
-    border-radius: 9px;
-    background: #fff;
-    color: #233950;
+    color: var(--strategy-text-1, #233950);
   }
 
-  header {
-    display: flex;
-    justify-content: space-between;
-    gap: 10px;
-  }
-
-  h3 {
-    margin: 0;
-    font-size: 15px;
-  }
-
-  header span,
   p {
     color: #708096;
     font-size: 12px;
@@ -223,6 +210,10 @@
   .forecast-plot {
     width: 100%;
     height: 320px;
+  }
+
+  .forecast-plot.is-expanded {
+    height: max(320px, calc(100dvh - 250px));
   }
 
   .definition {

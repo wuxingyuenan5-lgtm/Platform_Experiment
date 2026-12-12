@@ -7,7 +7,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from app.database import connection
-from app.pnl_reporting import reporting_date
+from app.management_history import history_connection
+from app.pnl_reporting import day_start, reporting_date
 from app.venue_reconciliation import runtime_get
 
 log = logging.getLogger(__name__)
@@ -110,11 +111,16 @@ def sync_capital_history(account_id, *, force=False):
         ).fetchone()
         if not force and state and now - stamp(state[0]) < timedelta(seconds=60):
             return
+        # Separate edge seeks let SQLite stop at each end of the existing index.
         bounds = db.execute(
-            "SELECT min(as_of),max(as_of) FROM account_risk_snapshots WHERE account_id=?",
-            (account_id,),
+            """SELECT
+               (SELECT as_of FROM account_risk_snapshots WHERE account_id=?
+                ORDER BY as_of LIMIT 1),
+               (SELECT as_of FROM account_risk_snapshots WHERE account_id=?
+                ORDER BY as_of DESC LIMIT 1)""",
+            (account_id, account_id),
         ).fetchone()
-        if not bounds or not bounds[0]:
+        if bounds[0] is None:
             return
         covered = db.execute(
             "SELECT max(end_at) FROM account_capital_coverage WHERE account_id=?", (account_id,)
@@ -159,6 +165,53 @@ def sync_capital_history(account_id, *, force=False):
         log.warning("Capital history sync failed for %s: %s", account_id, code)
         if force:
             raise
+
+
+def daily_risk_closes(db, account_id, scope, currency, cutoff):
+    """Seek the last eligible observation for each Beijing day using the time index."""
+    # The time-index floor includes the maximum offset of a stored local date.
+    query = """
+        SELECT as_of, currency, equity, asset_scope, julianday(as_of) AS observed_day
+        FROM account_risk_snapshots INDEXED BY idx_account_risk_observed_time
+        WHERE account_id=? AND asset_scope=? AND upper(currency)=upper(?)
+          AND equity IS NOT NULL AND as_of >= date('now', '-400 days')
+          AND julianday(as_of) >= julianday(date('now', '-401 days'))
+    """
+    closes = []
+    before = None
+    while True:
+        bound = before if before is not None else cutoff
+        cursor = db.execute(
+            query
+            + (" AND julianday(as_of)<=julianday(?)" if bound is not None else "")
+            + " ORDER BY julianday(as_of) DESC",
+            (account_id, scope, currency, bound.isoformat())
+            if bound is not None
+            else (account_id, scope, currency),
+        )
+        latest = None
+        latest_time = None
+        try:
+            for row in cursor:
+                if latest is not None and row["observed_day"] != latest["observed_day"]:
+                    break
+                observed = stamp(row["as_of"])
+                if (before is not None and observed >= before) or (
+                    cutoff is not None and observed > cutoff
+                ):
+                    continue
+                # SQLite's time index rounds to milliseconds. Resolve ties and
+                # the day/cutoff boundaries with the original precise timestamp.
+                if latest is None or observed > latest_time or (
+                    observed == latest_time and row["as_of"] < latest["as_of"]
+                ):
+                    latest, latest_time = row, observed
+        finally:
+            cursor.close()
+        if latest is None:
+            return closes[::-1]
+        closes.append(latest)
+        before = day_start(reporting_date(latest_time))
 
 
 def _classified_intervals(db, account_id, points, scope, value_key):
@@ -386,7 +439,7 @@ def daily_pnl(db, account_id, points, scope, value_key):
 def enrich_performance(account_id, points):
     if not points:
         return
-    with connection() as db:
+    with history_connection() as db:
         for scope, value_key, field, quality in (
             (points[-1].asset_scope, "equity", "equity_drawdown", "equity_drawdown_quality"),
             (

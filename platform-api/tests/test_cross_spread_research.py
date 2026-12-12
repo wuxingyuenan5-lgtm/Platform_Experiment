@@ -10,7 +10,7 @@ from app.strategy_research_projection import DAY_MS, cross_spread_history
 from app.strategy_research_schemas import CrossSpreadScenario
 
 
-def test_chart_recovers_observed_minutes_without_filling_market_data_gaps():
+def test_close_history_excludes_quote_observations_and_unmatched_candles():
     initialize_database()
     now = int(datetime(2026, 12, 1, tzinfo=UTC).timestamp() * 1000)
     start = now - 20 * DAY_MS
@@ -62,32 +62,15 @@ def test_chart_recovers_observed_minutes_without_filling_market_data_gaps():
 
     data = cross_spread_history("30d", now)
     assert data["windowStart"] == now - 30 * DAY_MS
-    assert data["archiveThrough"] == start + 21 * 60_000 + 59_000
-    assert [row["sample"] for row in data["points"]] == [
-        "minute_close",
-        "partial_minute_close",
-    ]
-    assert all(row["midSpread"] == "-0.123456789012345678" for row in data["points"])
-    assert data["distribution"]["sampleCount"] == 1
-    assert Decimal(data["distribution"]["p50"]) == Decimal("-0.123456789012345678")
-    assert all(
-        Decimal(data["distribution"][key]) == Decimal("-0.123456789012345678")
-        for key in ("p25", "p75")
-    )
+    assert data["archiveThrough"] is None
+    assert data["points"] == data["closePoints"] == []
+    assert data["distribution"]["sampleCount"] == 0
+    assert data["distribution"]["p50"] is None
     assert data["bucketMs"] == 900_000
     assert cross_spread_history("30d", now, "5m")["bucketMs"] == 300_000
-    assert cross_spread_history("30d", now, "1d")["points"] == [
-        data["points"][0] | {"bucket": start}
-    ]
-    assert data["sessionDistribution"]["asia"]["sampleCount"] == 1
-    assert data["sessionDistribution"]["europe"]["p50"] is None
-    assert data["sessionDistribution"]["us"]["sampleCount"] == 0
     assert cross_spread_history("30d", now, "1d")["sessionDistribution"] is None
-    recent = cross_spread_history("7d", now)
-    assert recent["points"] == []
-    assert recent["archiveThrough"] == data["archiveThrough"]
     assert cross_spread_history("90d", now)["windowStart"] == now - 90 * DAY_MS
-    assert cross_spread_history("all", now)["windowStart"] == start + 5_000
+    assert cross_spread_history("all", now)["windowStart"] == now
     assert cross_spread_history("3y", now)["windowStart"] == int(
         datetime(2023, 12, 1, tzinfo=UTC).timestamp() * 1000
     )
@@ -133,7 +116,7 @@ def test_cross_scenario_buy_sell_break_even_and_unknown_costs():
     )
 
 
-def test_synchronised_closes_never_enter_executable_quote_statistics():
+def test_synchronised_closes_own_chart_and_distribution():
     initialize_database()
     now = int(datetime(2026, 12, 1, tzinfo=UTC).timestamp() * 1000)
     close_at = now - DAY_MS
@@ -160,5 +143,53 @@ def test_synchronised_closes_never_enter_executable_quote_statistics():
             "fromTicks": False,
         }
     ]
-    assert data["points"] == [] and data["distribution"]["sampleCount"] == 0
-    assert data["archiveThrough"] is None
+    assert data["points"] == []
+    assert data["distribution"]["sampleCount"] == 1
+    assert Decimal(data["distribution"]["p50"]) == Decimal("8.85")
+    assert sum(row["sampleCount"] for row in data["sessionDistribution"].values()) == 1
+    assert data["archiveThrough"] == close_at
+
+
+def test_cross_spread_modes_keep_a_weekend_distinct_from_missing_open_quotes():
+    initialize_database()
+
+    def stamp(day, hour, minute=0):
+        return int(datetime(2026, 12, day, hour, minute, tzinfo=UTC).timestamp() * 1000)
+
+    fri_open = stamp(3, 23, 5)
+    fri_close = stamp(4, 22)
+    weekend = stamp(5, 12)
+    mon_first = stamp(6, 23, 5)
+    open_gap = stamp(6, 23, 15)
+    matched = [fri_open, fri_close - 300_000, fri_close, mon_first, mon_first + 300_000, stamp(6, 23, 20)]
+    with connection() as db:
+        db.executemany(
+            "INSERT INTO research_strategy_projection VALUES(?,?,?,?)",
+            [
+                ("mt5_research_candle", "XAUUSD+:M5", at,
+                 json.dumps({"close": "100", "nativeOpenTime": at // 1000 + 7200 - 300}))
+                for at in matched
+            ] + [
+                ("funding_research_candle", "XAUTUSDT:linear:trade:5", at,
+                 json.dumps({"close": "110" if at == weekend else "102"}))
+                for at in [*matched, weekend, open_gap]
+            ],
+        )
+
+    now = stamp(7, 1)
+    raw = cross_spread_history("all", now, "5m", "raw")
+    initial = cross_spread_history("all", now, "5m")
+    filtered = cross_spread_history("all", now, "5m", "filtered")
+    raw_by_time = {point["at"]: point for point in raw["closePoints"]}
+    assert raw_by_time[weekend]["spread"] == "10"
+    assert raw_by_time[weekend]["mt5CarryAt"] == fri_close
+    assert open_gap not in raw_by_time
+    assert [point["at"] for point in initial["closePoints"]] == matched
+    assert not next(p for p in initial["closePoints"] if p["at"] == mon_first).get("breakBefore")
+    assert initial["closePoints"][-1]["breakBefore"] is True
+    assert [point["at"] for point in filtered["closePoints"]] == [
+        fri_close - 300_000, mon_first + 300_000, stamp(6, 23, 20)
+    ]
+    assert not filtered["closePoints"][1].get("breakBefore")
+    assert raw["distribution"]["sampleCount"] == len(matched) + 1
+    assert filtered["distribution"]["sampleCount"] == 3

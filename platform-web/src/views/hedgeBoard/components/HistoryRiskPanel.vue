@@ -2,14 +2,15 @@
   <section class="history-risk object-workspace" aria-label="历史收益与回撤">
     <header class="object-heading"
       ><div
-        ><h2>回撤与波动</h2
-        ><p
+        ><h2>回撤与修复</h2
+        ><p v-if="data"
           >{{ data?.start || '—' }} — {{ data?.asOf || '—' }} · {{ data?.samples || 0 }}个收盘观测 ·
           价格收益，不含现金分红再投资</p
         ></div
       ><label class="object-controls"
         >分析标的
-        <select v-model="instrument"
+        <select v-model="instrument" aria-label="回撤分析标的"
+          ><option v-if="view === 'annual'" value="spx">标普500指数</option
           ><option value="spy">标普500 ETF · SPY</option
           ><option value="ndx">纳斯达克100指数</option
           ><option value="dow">道琼斯工业指数</option
@@ -18,6 +19,17 @@
         ></label
       ></header
     >
+    <nav class="object-tabs" aria-label="回撤分析分类">
+      <button
+        v-for="tab in tabs"
+        :key="tab.id"
+        :aria-pressed="view === tab.id"
+        @click="selectView(tab.id)"
+      >
+        {{ tab.name }}
+      </button>
+    </nav>
+    <Sp500ResearchPanel v-if="instrument === 'spx'" section="drawdowns" />
     <p v-if="loading" role="status">正在读取所选标的历史…</p>
     <p v-if="error" role="alert">{{ error }} <button @click="load">重试</button></p>
     <template v-if="data?.samples">
@@ -40,11 +52,6 @@
           ><span>60日年化波动</span><strong>{{ fmt(latestHistory?.vol60) }}%</strong></article
         ></div
       >
-      <nav class="object-tabs" aria-label="历史分析分类"
-        ><button v-for="t in tabs" :key="t.id" :aria-pressed="view === t.id" @click="view = t.id">{{
-          t.name
-        }}</button></nav
-      >
       <template v-if="view === 'drawdown'">
         <FinancingChart
           :key="instrument + view"
@@ -55,45 +62,11 @@
             { key: 'close', name: data.name, color: '#171717', unit: data.unit, right: true },
           ]"
         />
-        <details class="episode-details">
-          <summary>回撤登记 · 跌幅达 {{ threshold }}% 的 {{ episodes.length }} 次</summary>
-          <div class="controls object-controls"
-            ><label
-              >最低回撤
-              <select v-model="threshold"
-                ><option :value="5">5%</option
-                ><option :value="10">10%</option
-                ><option :value="20">20%</option></select
-              ></label
-            ></div
-          >
-          <div class="table-scroll"
-            ><table
-              ><thead
-                ><tr
-                  ><th>峰值日期</th><th>低点日期</th><th>最大跌幅</th><th>观测恢复日期</th
-                  ><th>水下日历天数</th></tr
-                ></thead
-              ><tbody
-                ><tr v-for="e in episodes" :key="e.peakDate"
-                  ><td>{{ e.peakDate }}</td
-                  ><td>{{ e.troughDate }}</td
-                  ><td class="negative">{{ fmt(e.depth) }}%</td
-                  ><td>{{ e.recoveryDate || '尚未恢复' }}</td
-                  ><td>{{ e.daysUnderwater }}</td></tr
-                ><tr v-if="!episodes.length"
-                  ><td colspan="5">该样本内没有符合阈值的回撤</td></tr
-                ></tbody
-              ></table
-            ></div
-          ></details
-        ><details
-          v-if="instrument === 'spy'"
-          class="episode-details long-history"
-          @toggle="longOpen = ($event.currentTarget as HTMLDetailsElement).open"
-          ><summary>标普500指数历年回撤 · 1928年起</summary
-          ><Sp500ResearchPanel v-if="longOpen" section="drawdowns" />
-        </details>
+        <DrawdownCyclePanel
+          :observations="priceObservations"
+          :thresholds="[5, 10, 20, 30]"
+          :default-threshold="10"
+        />
       </template>
       <template v-else-if="view === 'annual'">
         <FinancingChart
@@ -123,24 +96,30 @@
             ></div
           ></details
         >
-      </template>
-      <template v-else>
-        <p>{{ data.start }} 至 {{ data.asOf }} · 区间价格年化 {{ fmt(data.summary.cagr) }}%</p>
-        <FinancingChart
-          :key="instrument + view"
-          :title="`${data.name} · 五年滚动价格年化`"
-          :rows="data.history"
-          :lines="[{ key: 'rolling5y', name: '五年滚动年化', color: '#2864ec', unit: '%' }]"
-        />
-        <FinancingChart
-          :key="instrument + 'vol'"
-          :title="`${data.name} · 已实现波动率`"
-          :rows="data.history"
-          :lines="[
-            { key: 'vol20', name: '20个收盘收益观测', color: '#2864ec', unit: '%' },
-            { key: 'vol60', name: '60个收盘收益观测', color: '#d09a14', unit: '%' },
-          ]"
-        />
+        <details
+          class="episode-details"
+          @toggle="holdingOpen = ($event.currentTarget as HTMLDetailsElement).open"
+        >
+          <summary>长期持有与波动</summary>
+          <template v-if="holdingOpen">
+            <p>{{ data.start }} 至 {{ data.asOf }} · 区间价格年化 {{ fmt(data.summary.cagr) }}%</p>
+            <FinancingChart
+              :key="instrument + 'rolling'"
+              :title="`${data.name} · 五年滚动价格年化`"
+              :rows="data.history"
+              :lines="[{ key: 'rolling5y', name: '五年滚动年化', color: '#2864ec', unit: '%' }]"
+            />
+            <FinancingChart
+              :key="instrument + 'vol'"
+              :title="`${data.name} · 已实现波动率`"
+              :rows="data.history"
+              :lines="[
+                { key: 'vol20', name: '20个收盘收益观测', color: '#2864ec', unit: '%' },
+                { key: 'vol60', name: '60个收盘收益观测', color: '#d09a14', unit: '%' },
+              ]"
+            />
+          </template>
+        </details>
       </template>
       <p v-if="data.invalid || data.gaps" class="notice"
         >存在 {{ data.invalid }}个无效收盘、{{
@@ -150,7 +129,7 @@
       <details
         ><summary>计算口径</summary
         ><p
-          >回撤以样本内已观测最高收盘价计算，登记表按跌幅排序；恢复日期为首次观测到收盘价重回原峰值的日期。年内回撤包含上年末收盘作为年初起点，首年缺少上年末价格时年度收益留空。五年年化按接近五周年的前一有效收盘及实际日历长度计算；20/60期波动率使用有效收盘收益的样本标准差
+          >回撤以样本内已观测最高收盘价计算，恢复日期为首次观测到收盘价重回原峰值的日期。年内回撤包含上年末收盘作为年初起点，首年缺少上年末价格时年度收益留空。五年年化按接近五周年的前一有效收盘及实际日历长度计算；20/60期波动率使用有效收盘收益的样本标准差
           × √252。历史交易日完整性尚未全量核验。</p
         ></details
       >
@@ -170,28 +149,33 @@
   import FinancingChart from '../aShare/components/FinancingChart.vue';
   import Sp500ResearchPanel from './Sp500ResearchPanel.vue';
 
-  const longOpen = ref(false);
+  import DrawdownCyclePanel from './DrawdownCyclePanel.vue';
+
   const instrument = ref('spy'),
-    view = ref('drawdown'),
-    threshold = ref(10),
+    view = ref<'drawdown' | 'annual'>('drawdown'),
     loading = ref(false),
     error = ref('');
   const data = shallowRef<HistoryRisk>();
+  const holdingOpen = ref(false);
   const tabs = [
-    { id: 'drawdown', name: '回撤与恢复' },
-    { id: 'annual', name: '年度收益与回撤' },
-    { id: 'holding', name: '长期持有与波动' },
-  ];
+    { id: 'drawdown', name: '历史回撤事件' },
+    { id: 'annual', name: '年度回撤' },
+  ] as const;
+  function selectView(next: 'drawdown' | 'annual') {
+    if (next === 'drawdown' && instrument.value === 'spx') instrument.value = 'spy';
+    view.value = next;
+  }
   const fmt = (v: unknown) =>
     v == null || v === '' || !Number.isFinite(Number(v))
       ? '—'
       : Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
   const tone = (v: unknown) =>
     v == null ? '' : Number(v) > 0 ? 'positive' : Number(v) < 0 ? 'negative' : '';
-  const episodes = computed(
-    () =>
-      data.value?.episodes.filter((e) => e.depth != null && Number(e.depth) <= -threshold.value) ||
-      [],
+  const priceObservations = computed(() =>
+    (data.value?.history ?? []).map(({ date, close }) => ({
+      date,
+      value: typeof close === 'boolean' ? null : close,
+    })),
   );
   const currentEpisode = computed(
     () => data.value?.episodes.find((episode) => !episode.recoveryDate) || null,
@@ -202,9 +186,10 @@
     controller?.abort();
     const current = new AbortController();
     controller = current;
-    loading.value = true;
     error.value = '';
     data.value = undefined;
+    loading.value = instrument.value !== 'spx';
+    if (!loading.value) return;
     try {
       const result = await getHistoryRisk(instrument.value, current.signal);
       if (!current.signal.aborted) data.value = result;

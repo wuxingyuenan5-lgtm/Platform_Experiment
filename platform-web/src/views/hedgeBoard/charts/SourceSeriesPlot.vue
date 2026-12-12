@@ -7,6 +7,7 @@
       'source-series-plot--treasury': mode === 'treasury-comparison',
       'source-series-plot--binance': mode === 'binance',
       'source-series-plot--independent': independentAxes,
+      'source-series-plot--compact-time': compactTimeAxis,
     }"
     role="img"
     :aria-label="description"
@@ -39,6 +40,7 @@
     colors: string[];
     unitLabel?: string;
     independentAxes?: boolean;
+    compactTimeAxis?: boolean;
     pickDate?: boolean;
     barSeriesIds?: string[];
     rightAxisSeriesIds?: string[];
@@ -143,6 +145,9 @@
               props.rightAxisSeriesIds,
             )
       ) as EChartsOption;
+      if (props.compactTimeAxis && options.grid && !Array.isArray(options.grid)) {
+        options.grid = { ...options.grid, bottom: 52 };
+      }
       if (currentZoom && Array.isArray(options.dataZoom)) {
         options.dataZoom = options.dataZoom.map((zoom) => ({
           ...zoom,
@@ -178,9 +183,17 @@
 
   .source-series-plot--drivers,
   .source-series-plot--treasury,
-  .source-series-plot--binance,
-  .source-series-plot--independent {
+  .source-series-plot--binance {
     min-height: 580px;
     max-height: 700px;
+  }
+
+  .source-series-plot--independent {
+    min-height: 500px;
+    max-height: 500px;
+  }
+
+  .source-series-plot--compact-time {
+    max-height: 380px;
   }
 </style>

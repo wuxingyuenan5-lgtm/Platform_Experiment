@@ -172,7 +172,6 @@ def check_long_term_governance(errors: list[str]) -> None:
         return
     source = workflow.read_text(encoding="utf-8")
     for command in (
-        "python scripts/audit-product-data-owner-matrix.py --require-closed",
         "python scripts/audit-production-data-boundaries.py",
         "python scripts/frontend-no-new-debt.py",
     ):

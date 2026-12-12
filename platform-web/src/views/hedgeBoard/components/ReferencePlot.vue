@@ -1,7 +1,11 @@
 <template>
   <ChartExpand :title="title"
     ><article class="reference-plot"
-      ><h3>{{ title }}</h3>
+      ><header v-if="$slots.controls" class="plot-header">
+        <h3>{{ title }}</h3>
+        <slot name="controls"></slot>
+      </header>
+      <h3 v-else>{{ title }}</h3>
       <div
         ref="element"
         class="plot"
@@ -103,6 +107,15 @@
     margin: 0;
     color: #17324d;
     font-size: 15px;
+  }
+
+  .plot-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    padding-right: 54px;
+    gap: 8px;
   }
 
   .plot {

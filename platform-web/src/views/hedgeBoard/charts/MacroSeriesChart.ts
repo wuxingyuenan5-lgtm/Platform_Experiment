@@ -1,4 +1,5 @@
 import './macroSeriesChart.less';
+import { groupChartSources } from '@/utils/chartSources';
 import { useResearchViewState } from '../composables/researchWorkspace';
 import { useDashboardRefresh } from '../useDashboardRefresh';
 import { defineComponent, h, type PropType, ref, shallowRef } from 'vue';
@@ -54,6 +55,7 @@ export default defineComponent({
     groupId: { type: String, required: true },
     loadSeries: Function as PropType<() => Promise<MacroDashboardSeries[]>>,
     initiallyHiddenSeriesIds: { type: Array as PropType<string[]>, default: () => [] },
+    initiallyVisibleSeriesIds: Array as PropType<string[]>,
     barSeriesIds: { type: Array as PropType<string[]>, default: () => [] },
     rightAxisSeriesIds: { type: Array as PropType<string[]>, default: () => [] },
     presentation: {
@@ -81,10 +83,7 @@ export default defineComponent({
       `macro:${props.groupId}:selectedYears`,
       initialChartYears(props.groupId, props.dataDomain, props.presentation),
     );
-    const hidden = useResearchViewState(
-      `macro:${props.groupId}:hidden`,
-      new Set<string>(props.initiallyHiddenSeriesIds),
-    );
+    const hidden = useResearchViewState<Set<string> | null>(`macro:${props.groupId}:hidden`, null);
     const search = useResearchViewState(`macro:${props.groupId}:search`, '');
     const tableView = useResearchViewState(
       `macro:${props.groupId}:tableView`,
@@ -92,6 +91,10 @@ export default defineComponent({
     );
     const tablePage = useResearchViewState(`macro:${props.groupId}:tablePage`, 0);
     const series = shallowRef<MacroDashboardSeries[]>([]);
+    const treasuryChanges = shallowRef<MacroDashboardSeries[]>([]);
+    const treasuryCosts = shallowRef<MacroDashboardSeries[]>([]);
+    const treasuryHoldingsHistory = shallowRef<MacroDashboardSeries[]>([]);
+    const expandedTreasury = ref<string>();
     const curveHistory = shallowRef<MacroDashboardSeries[]>([]);
     const selectedCurveDate = useResearchViewState(`macro:${props.groupId}:selectedCurveDate`, '');
     const status = ref<'loading' | 'ready' | 'error'>('loading');
@@ -105,13 +108,24 @@ export default defineComponent({
             ? getCryptoDashboardV1
             : getMacroDashboardV1;
         const isShfeCurve = props.groupId === 'shfeGoldCurve';
-        const dashboard = props.loadSeries
-          ? undefined
-          : await loader(isShfeCurve ? [props.groupId, 'shfeGoldCurveHistory'] : [props.groupId]);
+        const groups = [props.groupId];
+        const treasuryDetails =
+          props.groupId === 'treasuries'
+            ? ['treasuryChanges', 'treasuryCosts']
+            : props.groupId === 'ethReserves'
+            ? ['ethReserveChanges', 'ethReserveCosts']
+            : [];
+        groups.push(...treasuryDetails);
+        if (isShfeCurve) groups.push('shfeGoldCurveHistory');
+        if (props.groupId === 'treasuries') groups.push('treasuryHoldingsHistory');
+        const dashboard = props.loadSeries ? undefined : await loader(groups);
         const group = props.loadSeries
           ? await props.loadSeries()
           : dashboard?.groups[props.groupId] ?? [];
         curveHistory.value = isShfeCurve ? dashboard?.groups.shfeGoldCurveHistory ?? group : [];
+        treasuryChanges.value = dashboard?.groups[treasuryDetails[0]] ?? [];
+        treasuryCosts.value = dashboard?.groups[treasuryDetails[1]] ?? [];
+        treasuryHoldingsHistory.value = dashboard?.groups.treasuryHoldingsHistory ?? [];
         series.value = props.preferredSeriesIds.length
           ? props.preferredSeriesIds
               .map((id) => group.find((item) => item.seriesId === id))
@@ -270,9 +284,41 @@ export default defineComponent({
         props.presentation === 'distribution' &&
         (tableView.value || !['wgcPurchases', 'wgcReserves'].includes(props.groupId))
       ) {
+        const isTreasury = ['treasuries', 'ethReserves'].includes(props.groupId);
+        const asset = props.groupId === 'ethReserves' ? 'ETH' : 'BTC';
         const rows = series.value.filter((item) =>
           item.label.toLowerCase().includes(search.value.toLowerCase()),
         );
+        const changes = new Map(treasuryChanges.value.map((item) => [item.seriesId, item]));
+        const costs = new Map(treasuryCosts.value.map((item) => [item.seriesId, item]));
+        const balances = new Map(
+          treasuryHoldingsHistory.value.map((item) => [item.seriesId, item]),
+        );
+        const cellStyle = { padding: '6px', whiteSpace: 'nowrap' };
+        const formatAmount = (
+          value: MacroDashboardSeries['latestValue'],
+          unit: string,
+          signed = false,
+        ) =>
+          value == null
+            ? '—'
+            : `${Number(value).toLocaleString('en-US', {
+                maximumFractionDigits: 8,
+                signDisplay: signed ? 'exceptZero' : 'auto',
+              })} ${unitText(unit)}`;
+        const formatChange = (value: MacroDashboardSeries['latestValue']) =>
+          formatAmount(value, asset, true);
+        const formatCost = (value: MacroDashboardSeries['latestValue']) =>
+          value == null
+            ? '—'
+            : Number(value).toLocaleString('en-US', {
+                style: 'currency',
+                currency: 'USD',
+              });
+        const relatedLink = (label: string, href?: string | null, title?: string) =>
+          href
+            ? h('a', { href, title, target: '_blank', rel: 'noopener noreferrer' }, label)
+            : label;
         if (props.groupId === 'wgcReserves' || props.groupId === 'wgcPurchases') {
           const quantity = (item: MacroDashboardSeries) =>
             item.latestValue === null || !Number.isFinite(Number(item.latestValue))
@@ -324,9 +370,14 @@ export default defineComponent({
                     h(
                       'tr',
                       [
-                        '项目',
-                        props.groupId === 'treasuryYields' ? '年化收益率' : '数量',
-                        '观测日期',
+                        isTreasury ? '公司' : '项目',
+                        isTreasury
+                          ? `${asset} 持仓`
+                          : props.groupId === 'treasuryYields'
+                          ? '年化收益率'
+                          : '数量',
+                        ...(isTreasury ? ['平均成本', '最新增持／减持', '披露日期'] : []),
+                        isTreasury ? '持仓日期' : '观测日期',
                       ].map((label) =>
                         h('th', { style: { textAlign: 'left', padding: '6px' } }, label),
                       ),
@@ -334,8 +385,21 @@ export default defineComponent({
                   ]),
                   h(
                     'tbody',
-                    rows.map((item) =>
-                      h('tr', [
+                    rows.flatMap((item) => {
+                      const change = changes.get(item.seriesId + '_change');
+                      const balance = balances.get(item.seriesId + '_history');
+                      const cost = costs.get(item.seriesId + '_cost');
+                      const canExpand =
+                        isTreasury &&
+                        Boolean(
+                          balance?.observations.length ||
+                            item.observations.some(({ date }) => date !== item.observationDate) ||
+                            change?.observations.some(
+                              ({ date }) => date !== change.observationDate,
+                            ),
+                        );
+                      const expanded = expandedTreasury.value === item.seriesId;
+                      const summary = h('tr', { key: item.seriesId }, [
                         h(
                           'td',
                           {
@@ -350,6 +414,28 @@ export default defineComponent({
                             },
                           },
                           [
+                            canExpand
+                              ? h(
+                                  'button',
+                                  {
+                                    class: 'treasury-history-toggle',
+                                    type: 'button',
+                                    'aria-label': `${expanded ? '收起' : '展开'} ${
+                                      item.label
+                                    } 历史`,
+                                    'aria-expanded': expanded,
+                                    onClick: () => {
+                                      expandedTreasury.value = expanded ? undefined : item.seriesId;
+                                    },
+                                  },
+                                  expanded ? '▾' : '▸',
+                                )
+                              : isTreasury
+                              ? h('span', {
+                                  class: 'treasury-history-toggle',
+                                  'aria-hidden': 'true',
+                                })
+                              : null,
                             h(
                               'a',
                               {
@@ -367,45 +453,133 @@ export default defineComponent({
                             style: { padding: '6px', whiteSpace: 'nowrap' },
                             title: String(item.latestValue ?? '—'),
                           },
-                          item.latestValue === null
-                            ? '—'
-                            : `${Number(item.latestValue).toLocaleString('en-US', {
-                                maximumFractionDigits: 8,
-                              })} ${unitText(item.unit)}`,
+                          formatAmount(item.latestValue, item.unit),
                         ),
+                        ...(isTreasury
+                          ? [
+                              h('td', { style: cellStyle }, formatCost(cost?.latestValue)),
+                              h(
+                                'td',
+                                { style: { padding: '6px', whiteSpace: 'nowrap' } },
+                                formatChange(change?.latestValue ?? null),
+                              ),
+                              h(
+                                'td',
+                                { style: { padding: '6px', whiteSpace: 'nowrap' } },
+                                change?.sourceUrl
+                                  ? h(
+                                      'a',
+                                      {
+                                        href: change.sourceUrl,
+                                        target: '_blank',
+                                        rel: 'noopener noreferrer',
+                                      },
+                                      change.observationDate ?? '—',
+                                    )
+                                  : change?.observationDate ?? '—',
+                              ),
+                            ]
+                          : []),
                         h(
                           'td',
                           { style: { padding: '6px', whiteSpace: 'nowrap' } },
                           `${item.observationDate ?? '—'}${item.isStale ? ' · 待更新' : ''}`,
                         ),
-                      ]),
-                    ),
+                      ]);
+                      if (!canExpand || !expanded) return [summary];
+
+                      const historicalBalances = new Map(
+                        [balance, item].flatMap(
+                          (source) =>
+                            source?.observations.map(
+                              ({ date, value }) => [date, { value, source }] as const,
+                            ) ?? [],
+                        ),
+                      );
+                      const historicalChanges = new Map(
+                        change?.observations.map(({ date, value }) => [date, value]),
+                      );
+                      const historicalCosts = new Map(
+                        cost?.observations.map(({ date, value }) => [date, value]),
+                      );
+                      const dates = [
+                        ...new Set([...historicalBalances.keys(), ...historicalChanges.keys()]),
+                      ]
+                        .filter((date) => date !== item.observationDate)
+                        .sort((a, b) => b.localeCompare(a));
+                      return [
+                        summary,
+                        ...dates.map((date) => {
+                          const holding = historicalBalances.get(date);
+                          const movement = historicalChanges.get(date);
+                          return h(
+                            'tr',
+                            { class: 'treasury-history-row', key: `${item.seriesId}:${date}` },
+                            [
+                              h('td', { style: { ...cellStyle, paddingLeft: '28px' } }, item.label),
+                              h(
+                                'td',
+                                { style: cellStyle },
+                                formatAmount(holding?.value, item.unit),
+                              ),
+                              h('td', { style: cellStyle }, formatCost(historicalCosts.get(date))),
+                              h('td', { style: cellStyle }, formatChange(movement)),
+                              h(
+                                'td',
+                                { style: cellStyle },
+                                historicalChanges.has(date)
+                                  ? relatedLink(
+                                      date,
+                                      change?.observationDate === date
+                                        ? change.sourceUrl
+                                        : undefined,
+                                    )
+                                  : '—',
+                              ),
+                              h(
+                                'td',
+                                { style: cellStyle },
+                                holding
+                                  ? relatedLink(
+                                      date,
+                                      holding.source.sourceUrl,
+                                      holding.source.source,
+                                    )
+                                  : '—',
+                              ),
+                            ],
+                          );
+                        }),
+                      ];
+                    }),
                   ),
                 ],
               ),
             ],
           ),
-          h(
-            'small',
-            { style: { color: '#64748b' } },
-            series.value.some((item) =>
-              item.qualityFlags.includes('addresses_not_people_or_entities'),
-            )
-              ? '每周 UTXO 地址快照，按来源余额区间统计；地址不等于持币人数或独立实体。'
-              : series.value.some((item) =>
-                  item.qualityFlags.includes('observation_date_is_collection_date'),
+          isTreasury
+            ? null
+            : h(
+                'small',
+                { style: { color: '#64748b' } },
+                series.value.some((item) =>
+                  item.qualityFlags.includes('addresses_not_people_or_entities'),
                 )
-              ? '日期为本次采集日期，各企业披露时间可能不同；仅覆盖来源列出的企业。'
-              : series.value.some((item) =>
-                  item.qualityFlags.includes('source_updated_date_not_uniform_holdings_date'),
-                )
-              ? '日期为来源最后更新日期，各机构披露与核验方式不同；过期数据保留待更新提示。'
-              : props.groupId === 'wgcReserves'
-              ? 'WGC 最新公开季度截面；各国申报存在时滞，— 表示源站尚无数值。国家记录不等于全球储备总量。'
-              : ['wgcPurchases', 'treasuryYields'].includes(props.groupId)
-              ? ''
-              : '按 UTXO 最后移动时价格分桶，不等同于投资者实际买入成本。',
-          ),
+                  ? '每周 UTXO 地址快照，按来源余额区间统计；地址不等于持币人数或独立实体。'
+                  : series.value.some((item) =>
+                      item.qualityFlags.includes('observation_date_is_collection_date'),
+                    )
+                  ? '日期为本次采集日期，各企业披露时间可能不同；仅覆盖来源列出的企业。'
+                  : series.value.some((item) =>
+                      item.qualityFlags.includes('source_updated_date_not_uniform_holdings_date'),
+                    )
+                  ? '日期为来源最后更新日期，各机构披露与核验方式不同；过期数据保留待更新提示。'
+                  : props.groupId === 'wgcReserves'
+                  ? 'WGC 最新公开季度截面；各国申报存在时滞，— 表示源站尚无数值。国家记录不等于全球储备总量。'
+                  : ['wgcPurchases', 'treasuryYields'].includes(props.groupId)
+                  ? ''
+                  : '按 UTXO 最后移动时价格分桶，不等同于投资者实际买入成本。',
+              ),
         ]);
       }
       const plotted = series.value.map((item) => ({
@@ -457,16 +631,30 @@ export default defineComponent({
       ]);
       const isAggregate = (item: MacroDashboardSeries) =>
         props.presentation === 'regional-stack' && item.seriesId.endsWith('_global');
-      const colorFor = (item: MacroDashboardSeries, index: number) =>
-        (props.groupId === 'cnyUsdt' && item.seriesId === 'cn_usdcnh_choice') ||
-        item.seriesId === 'xauusd_daily_close' ||
-        (props.groupId === 'fearGreed' && item.seriesId === 'binance_btc_spot')
+      const colorFor = (item: MacroDashboardSeries, index: number) => {
+        if (props.groupId === 'cnyUsdt') {
+          return item.seriesId === 'usdcnh' ? '#111111' : '#165dff';
+        }
+        return ['xauusd_daily_close', 'tardis_deribit_btc_index', 'flowmonkey_ibit_close'].includes(
+          item.seriesId,
+        ) ||
+          (['fearGreed', 'etfPremium', 'deribitOptions'].includes(props.groupId) &&
+            item.seriesId === 'binance_btc_spot')
           ? '#111111'
           : props.presentation === 'regional-stack'
           ? regionalFlowColor(item.seriesId)
           : COLORS[index % COLORS.length];
+      };
+      const initialVisible = props.initiallyVisibleSeriesIds;
+      const hiddenSeries =
+        hidden.value ??
+        new Set(
+          initialVisible && plotted.some(({ item }) => initialVisible.includes(item.seriesId))
+            ? plotted.map(({ item }) => item.seriesId).filter((id) => !initialVisible.includes(id))
+            : props.initiallyHiddenSeriesIds,
+        );
       const visible = plotted.filter(
-        ({ item }) => !isAggregate(item) && !hidden.value.has(item.seriesId),
+        ({ item }) => !isAggregate(item) && !hiddenSeries.has(item.seriesId),
       );
       const format = (value: number) =>
         new Intl.NumberFormat('en-US', {
@@ -485,11 +673,11 @@ export default defineComponent({
               key: item.seriesId,
               type: 'button',
               class: 'source-series-legend',
-              'aria-pressed': isAggregate(item) ? undefined : !hidden.value.has(item.seriesId),
-              disabled: visible.length === 1 && !hidden.value.has(item.seriesId),
+              'aria-pressed': isAggregate(item) ? undefined : !hiddenSeries.has(item.seriesId),
+              disabled: visible.length === 1 && !hiddenSeries.has(item.seriesId),
               onClick: () => {
                 if (isAggregate(item)) return;
-                const next = new Set(hidden.value);
+                const next = new Set(hiddenSeries);
                 next.has(item.seriesId) ? next.delete(item.seriesId) : next.add(item.seriesId);
                 hidden.value = next;
               },
@@ -527,31 +715,37 @@ export default defineComponent({
           ),
         ),
       );
-      const sourceFooter = h(
-        'div',
-        { class: 'source-series-footer' },
-        [
-          ...new Map(
-            series.value.map((item) => [`${item.source}|${item.sourceUrl}`, item]),
-          ).values(),
-        ].map((item) =>
-          h(
-            'a',
-            { href: item.sourceUrl || undefined, target: '_blank', rel: 'noopener noreferrer' },
-            `来源：${item.source} · ${frequencyText(item.frequency)}${
-              item.qualityFlags.includes('upstream_refresh_failed')
-                ? ' · 最近采集失败，保留旧值'
-                : ''
-            }`,
-          ),
-        ),
-      );
+      const sourceLinks = groupChartSources(series.value).map(({ key, name, url, items }) => {
+        const frequencies = [...new Set(items.map((item) => frequencyText(item.frequency)))];
+        const showFrequency = props.groupId !== 'fedHawkDove' && props.groupId !== 'fedBalance';
+        const failed = items.filter((item) =>
+          item.qualityFlags.includes('upstream_refresh_failed'),
+        ).length;
+        const failureText = failed
+          ? failed < items.length
+            ? ' · 部分序列最近采集失败，保留旧值'
+            : ' · 最近采集失败，保留旧值'
+          : '';
+        const label =
+          '来源：' +
+          (key === 'fred' ? 'FRED' : name) +
+          (showFrequency ? ' · ' + frequencies.join(' / ') : '') +
+          failureText;
+        return url
+          ? h('a', { key, href: url, target: '_blank', rel: 'noopener noreferrer' }, label)
+          : h('span', { key }, label);
+      });
+      const sourceFooter = h('div', { class: 'source-series-footer' }, sourceLinks);
       if (tableView.value) {
         const tableSeries = plotted.filter(
-          ({ item }) => isAggregate(item) || !hidden.value.has(item.seriesId),
+          ({ item }) => isAggregate(item) || !hiddenSeries.has(item.seriesId),
         );
+        const datedSeries =
+          props.groupId === 'deribitOptions'
+            ? plotted.filter(({ item }) => item.seriesId.startsWith('deribit_'))
+            : tableSeries;
         const allDates = [
-          ...new Set(tableSeries.flatMap(({ points }) => points.map((point) => point.date))),
+          ...new Set(datedSeries.flatMap(({ points }) => points.map((point) => point.date))),
         ]
           .sort()
           .reverse();
@@ -559,6 +753,13 @@ export default defineComponent({
         const dates = allDates.slice(page * 40, (page + 1) * 40);
         const values = tableSeries.map(
           ({ item }) => new Map(item.observations.map((point) => [point.date, point.value])),
+        );
+        const sources = new Map(
+          datedSeries.flatMap(({ item }) =>
+            item.observations.flatMap(({ date, source }) =>
+              source ? [[date, source] as const] : [],
+            ),
+          ),
         );
         return h('div', { class: 'local-widget-stack macro-series-chart' }, [
           availability,
@@ -573,6 +774,7 @@ export default defineComponent({
                   ...tableSeries.map(({ item }) =>
                     h('th', `${item.label} (${unitText(item.unit)})`),
                   ),
+                  sources.size ? h('th', '期权数据来源') : null,
                 ]),
               ]),
               h(
@@ -583,6 +785,7 @@ export default defineComponent({
                     ...values.map((rows) =>
                       h('td', rows.get(date) == null ? '—' : String(rows.get(date))),
                     ),
+                    sources.size ? h('td', sources.get(date) ?? '—') : null,
                   ]),
                 ),
               ),
@@ -625,6 +828,12 @@ export default defineComponent({
         allPoints.length
           ? h(SourceSeriesPlot, {
               stateKey: props.groupId,
+              compactTimeAxis: [
+                'stablecoinComposition',
+                'stablecoins',
+                'cnyUsdt',
+                'goldOpenInterest',
+              ].includes(props.groupId),
               series: visible.map(({ item, points }) => {
                 const dates = new Set(points.map((point) => point.date));
                 return {

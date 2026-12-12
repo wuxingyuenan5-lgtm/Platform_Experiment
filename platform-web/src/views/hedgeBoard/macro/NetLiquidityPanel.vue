@@ -1,6 +1,7 @@
 <template>
   <section class="net-liquidity" aria-label="美元净流动性图表">
     <nav aria-label="美元净流动性视图">
+      <span class="formula">{{ formula }}</span>
       <button :aria-pressed="view === 'level'" @click="view = 'level'">净流动性走势</button>
       <button :aria-pressed="view === 'contributions'" @click="showContributions">
         分项贡献
@@ -12,6 +13,7 @@
       <p v-if="error" role="alert">{{ error }} <button @click="load">重试</button></p>
       <FinancingChart
         v-if="data?.history.length"
+        class="contribution-chart"
         title="净流动性变动 · 分项贡献"
         :rows="data.history"
         :lines="[
@@ -53,6 +55,7 @@
   import FinancingChart from '../aShare/components/FinancingChart.vue';
   import { getLiquidityLens, type LiquidityLens } from '@/api/marketAnalytics';
 
+  defineProps<{ formula: string }>();
   const view = ref<'level' | 'contributions'>('level');
   const data = shallowRef<LiquidityLens>();
   const loading = ref(false),
@@ -88,8 +91,19 @@
   nav {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    margin-bottom: 8px;
+    padding: 0 20px;
     gap: 8px;
-    margin-bottom: 12px;
+  }
+
+  .formula {
+    color: #627488;
+    font-size: 12px;
+  }
+
+  .contribution-chart :deep(.plot) {
+    height: clamp(440px, 42vh, 510px);
   }
 
   button {

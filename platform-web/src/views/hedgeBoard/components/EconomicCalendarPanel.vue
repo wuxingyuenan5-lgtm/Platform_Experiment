@@ -4,8 +4,8 @@
       <div>
         <h2 id="economic-calendar-heading">宏观日历</h2>
         <small
-          ><a href="https://finance.baidu.com/calendar" target="_blank" rel="noopener noreferrer"
-            >百度财经日历 ↗</a
+          ><a href="https://wallstreetcn.com/calendar" target="_blank" rel="noopener noreferrer"
+            >华尔街见闻财经日历 ↗</a
           >
           · 北京时间<span v-if="updated"> · 更新于 {{ updated }}</span></small
         >

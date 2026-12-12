@@ -98,6 +98,7 @@ export interface AShareIndexSnapshot {
   signalWeekly?: string | null;
   spark: Array<string | number>;
   spark90d?: Array<string | number>;
+  spark360d?: Array<string | number>;
   signals?: Record<string, string | null>;
   observationDate?: string | null;
   history?: Array<{
@@ -362,6 +363,7 @@ export interface MarketDetailRow {
   distance52wHigh?: string | number | null;
   spark30d: Array<string | number>;
   spark90d?: Array<string | number>;
+  spark360d?: Array<string | number>;
   signals?: Partial<Record<'d10' | 'd20' | 'd50' | 'd200' | 'x2050' | 'x50200', string | null>>;
 }
 
@@ -377,6 +379,8 @@ export interface MarketDetailResponse {
 export interface MacroDashboardObservation {
   date: string;
   value?: string | number | null;
+  source?: string;
+  frequency?: 'daily' | 'monthly';
 }
 
 export interface MacroDashboardSeries {
@@ -654,8 +658,52 @@ export const getMacroDashboardV1 = (groups?: string[]) =>
 export const getCommodityDashboardV1 = (groups?: string[], seriesId?: string) =>
   loadDashboard('commodity', '/research/commodity/dashboard-v1', groups, seriesId);
 
+export interface CentralBankGoldMonthly {
+  status: string;
+  asOf: string;
+  retrievedAt: string;
+  referenceMonth: string;
+  countries: Array<{
+    code: string;
+    label: string;
+    points: Array<{ month: string; tonnes: string; source: 'IMF' | 'SAFE' }>;
+  }>;
+  months: Array<{
+    month: string;
+    reporters: number;
+    topReporters: number;
+    buyers: number;
+    sellers: number;
+    netTonnes: string | null;
+  }>;
+}
+
+export const getCentralBankGoldMonthly = () =>
+  loadDashboardSnapshot('central-bank-monthly', getUserSystemCsrfToken(), () =>
+    researchRequest<CentralBankGoldMonthly>({
+      method: 'GET',
+      url: '/research/commodity/central-bank-monthly',
+    }),
+  );
+
 export const getCryptoDashboardV1 = (groups?: string[], seriesId?: string) =>
   loadDashboard('crypto', '/research/crypto/dashboard-v1', groups, seriesId);
+
+type CryptoOptionSnapshotKind = 'distribution' | 'deribit' | 'ibit';
+type CryptoOptionSnapshot<T extends CryptoOptionSnapshotKind> = T extends 'distribution'
+  ? NonNullable<MacroDashboardResponse['optionDistribution']>
+  : OptionExposureSnapshot;
+
+export const getCryptoOptionSnapshot = <T extends CryptoOptionSnapshotKind>(
+  kind: T,
+  day: string,
+  monthly = false,
+) =>
+  researchRequest<{ dates: string[]; data: CryptoOptionSnapshot<T> | null }>({
+    method: 'GET',
+    url: `/research/crypto/option-snapshots/${kind}`,
+    params: { day: day || undefined, monthly: monthly || undefined },
+  });
 
 export interface FedWatchMeeting {
   date: string;
@@ -734,6 +782,8 @@ export interface CryptoIvSnapshotData {
   index: number | null;
   dvol: number | null;
   observedAt: string | null;
+  fetchedAt?: string | null;
+  status?: 'ready' | 'stale' | 'no_data';
   tenors: CryptoIvSnapshotTenor[];
 }
 

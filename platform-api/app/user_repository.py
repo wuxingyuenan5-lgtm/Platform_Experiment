@@ -440,23 +440,26 @@ def list_active_user_sessions(
         """,
         (user_id,),
     ).fetchall()
-    return [
-        SessionSummaryRecord(
-            id=str(row["id"]),
-            created_at=str(row["created_at"]),
-            expires_at=str(row["expires_at"]),
-            idle_expires_at=str(row["idle_expires_at"]),
-            last_seen_at=str(row["last_seen_at"]),
-            last_reauthenticated_at=(
-                str(row["last_reauthenticated_at"])
-                if row["last_reauthenticated_at"] is not None
-                else None
-            ),
-            ip_address=str(row["ip_address"]) if row["ip_address"] is not None else None,
-            user_agent=str(row["user_agent"]) if row["user_agent"] is not None else None,
-        )
-        for row in rows
-    ]
+    return [SessionSummaryRecord(**row) for row in rows]
+
+
+def get_active_user_session(
+    db: sqlite3.Connection,
+    *,
+    user_id: str,
+    session_id: str,
+) -> SessionSummaryRecord | None:
+    """Read one active session without scanning the user's session list."""
+    row = db.execute(
+        """
+        SELECT id, created_at, expires_at, idle_expires_at, last_seen_at,
+               last_reauthenticated_at, ip_address, user_agent
+        FROM user_sessions
+        WHERE id = ? AND user_id = ? AND revoked_at IS NULL
+        """,
+        (session_id, user_id),
+    ).fetchone()
+    return SessionSummaryRecord(**row) if row is not None else None
 
 
 def touch_session(

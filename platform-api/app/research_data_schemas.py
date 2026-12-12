@@ -185,6 +185,7 @@ class AShareIndexSnapshot(ResearchApiModel):
     signal_weekly: str | None = None
     spark: list[Decimal] = Field(default_factory=list)
     spark_90d: list[Decimal] = Field(default_factory=list)
+    spark_360d: list[Decimal] = Field(default_factory=list)
     signals: dict[str, str | None] = Field(default_factory=dict)
     observation_date: date | None = None
     history: list[AShareIndexHistoryPoint] = Field(default_factory=list)
