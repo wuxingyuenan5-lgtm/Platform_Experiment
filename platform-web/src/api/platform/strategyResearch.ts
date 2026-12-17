@@ -7,6 +7,7 @@ export type ResearchExperiment = components['schemas']['Experiment'];
 export type CrossSpreadScenario = components['schemas']['CrossSpreadScenario'];
 export type CrossSpreadScenarioResult = components['schemas']['CrossSpreadScenarioResult'];
 export type CrossSpreadHistory = components['schemas']['CrossSpreadHistory'];
+export type CrossSpreadCarrySummary = components['schemas']['CrossSpreadCarrySummary'];
 export type CrossSpreadWindow = '7d' | '30d' | '90d' | '3y' | 'all';
 export type CrossSpreadMode = 'raw' | 'initial' | 'filtered';
 export type ResearchResolution = '5m' | '15m' | '1h' | '4h' | '1d';
@@ -43,6 +44,12 @@ export async function researchCrossSpreadInventoryFees(
       params: { query: { window } },
       signal,
     }),
+  );
+}
+
+export async function researchCrossSpreadCarrySummary(signal: AbortSignal) {
+  return strategyData(
+    await api.GET('/api/v1/research/strategies/cross-spread/carry-summary', { signal }),
   );
 }
 

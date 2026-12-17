@@ -4,7 +4,7 @@ from pathlib import Path
 from app import database
 from app.config import get_settings
 
-# Reviewed bootstrap plus migrations through 49 (including user-product migrations).
+# Reviewed bootstrap plus migrations through 50 (including user-product migrations).
 EXPECTED_TABLES = {
     "account_capital_coverage",
     "account_capital_movements",

@@ -1,9 +1,7 @@
 <template>
   <section class="metric-curve" :aria-labelledby="titleId">
     <header class="metric-curve__head">
-      <div>
-        <h3 :id="titleId">{{ metricKey === 'pace' ? '大盘量能同比' : label + '分时' }}</h3>
-      </div>
+      <h3 :id="titleId">{{ metricKey === 'pace' ? '大盘量能同比' : label + '分时' }}</h3>
       <div class="metric-curve__legend" aria-label="曲线图例">
         <span
           ><i class="legend-dot legend-dot--today"></i
@@ -17,7 +15,12 @@
     <div v-if="!hasToday" class="metric-curve__empty" role="status">
       {{ emptyText }}
     </div>
-    <div v-else class="metric-curve__plot-wrap">
+    <div
+      v-else
+      class="metric-curve__plot-wrap"
+      :class="{ 'has-index': hasIndex }"
+      v-on="navigation"
+    >
       <svg
         ref="plot"
         class="metric-curve__plot"
@@ -29,25 +32,27 @@
         @click="movePointer"
         @mouseleave="hoverIndex = null"
       >
+        <defs>
+          <linearGradient :id="titleId + '-area'" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="currentColor" stop-opacity="0.14" />
+            <stop offset="100%" stop-color="currentColor" stop-opacity="0.01" />
+          </linearGradient>
+        </defs>
         <line
           v-for="tick in yTicks"
-          :key="tick.label"
+          :key="tick.y"
           x1="0"
           :y1="tick.y"
           x2="100"
           :y2="tick.y"
           class="grid"
         />
-        <path v-if="hasYesterday" :d="yesterdayPath" class="line line--yesterday" />
-        <path v-if="hasIndex" :d="indexPath" class="line line--index" />
-        <path :d="todayPath" class="line line--today" />
-        <circle
-          v-if="today.length === 1"
-          :cx="xFor(today[0].time)"
-          :cy="yFor(today[0].value)"
-          r="0.8"
-          class="point--today"
-        />
+        <g>
+          <path v-if="today.length > 1" :d="areaPath" :fill="`url(#${titleId}-area)`" />
+          <path v-if="hasYesterday" :d="yesterdayPath" class="line line--yesterday" />
+          <path v-if="hasIndex" :d="indexPath" class="line line--index" />
+          <path :d="todayPath" class="line line--today" />
+        </g>
         <line
           v-if="hoverPoint"
           :x1="hoverPoint.x"
@@ -56,37 +61,35 @@
           y2="92"
           class="crosshair"
         />
-        <circle
-          v-if="hoverPoint"
-          :cx="hoverPoint.x"
-          :cy="hoverPoint.todayY"
-          r="1.6"
-          class="point point--today"
-        />
-        <circle
-          v-if="hoverPoint?.yesterdayY != null"
-          :cx="hoverPoint.x"
-          :cy="hoverPoint.yesterdayY"
-          r="1.5"
-          class="point point--yesterday"
-        />
       </svg>
+      <i
+        v-if="hoverPoint || (lastX >= 0 && lastX <= 100 && lastY >= 0 && lastY <= 100)"
+        class="point"
+        :style="{
+          left: (hoverPoint?.x ?? lastX) + '%',
+          top: (hoverPoint?.todayY ?? lastY) + '%',
+        }"
+      ></i>
+      <i
+        v-if="hoverPoint?.yesterdayY != null"
+        class="point point--yesterday"
+        :style="{ left: hoverPoint.x + '%', top: hoverPoint.yesterdayY + '%' }"
+      ></i>
       <div class="metric-curve__y-axis" aria-hidden="true">
-        <span v-for="tick in yTicks" :key="`label-${tick.label}`" :style="{ top: `${tick.y}%` }">{{
+        <span v-for="tick in yTicks" :key="tick.y" :style="{ top: `${tick.y}%` }">{{
           tick.label
         }}</span>
       </div>
       <div v-if="hasIndex" class="metric-curve__y-axis axis-right" aria-hidden="true">
         <span
-          v-for="value in [indexMagnitude, 0, -indexMagnitude]"
+          v-for="value in [indexRange[1], (indexRange[0] + indexRange[1]) / 2, indexRange[0]]"
           :key="value"
           :style="{ top: indexY(value) + '%' }"
           >{{ value.toFixed(2) }}%</span
         >
       </div>
       <div class="metric-curve__x-axis" aria-hidden="true">
-        <span>09:30</span><span>10:30</span><span>11:30 / 13:00</span><span>14:00</span
-        ><span>15:00</span>
+        <span v-for="(label, i) in timeTicks" :key="i">{{ label }}</span>
       </div>
       <div
         v-if="hoverPoint"
@@ -119,6 +122,7 @@
 
 <script setup lang="ts">
   import { computed, ref, watch } from 'vue';
+  import { useSvgChartNavigation } from '@/utils/lib/svgChartNavigation';
 
   interface LimitBoardMetricCurvePoint {
     time: string;
@@ -143,8 +147,11 @@
     { curves: null },
   );
 
-  const plot = ref<SVGElement | null>(null);
+  const plot = ref<SVGSVGElement | null>(null);
   const hoverIndex = ref<number | null>(null);
+  const timeRange = ref<[number, number]>([0, 100]);
+  const manualRange = ref<[number, number] | null>(null);
+  const manualIndex = ref<[number, number] | null>(null);
   watch(
     () => props.curves,
     () => {
@@ -179,7 +186,7 @@
     return { min: min - padding, max: max + padding };
   });
 
-  function xFor(time: string): number {
+  function sessionPosition(time: string): number {
     const [hour, minute] = String(time).split(':').map(Number);
     if (!Number.isFinite(hour) || !Number.isFinite(minute)) return 0;
     const total = hour * 60 + minute;
@@ -187,9 +194,25 @@
     if (total < 780) return 50;
     return Math.min(100, 50 + ((total - 780) / 120) * 50);
   }
+  function xFor(time: string): number {
+    const [lo, hi] = timeRange.value;
+    return ((sessionPosition(time) - lo) / (hi - lo)) * 100;
+  }
+  const timeTicks = computed(() => {
+    const [lo, hi] = timeRange.value;
+    return [0, 0.25, 0.5, 0.75, 1].map((fraction) => {
+      const elapsed = Math.round((lo + (hi - lo) * fraction) * 2.4);
+      if (elapsed === 120) return '11:30 / 13:00';
+      const time = elapsed + (elapsed < 120 ? 570 : 660);
+      return `${String(Math.floor(time / 60)).padStart(2, '0')}:${String(time % 60).padStart(
+        2,
+        '0',
+      )}`;
+    });
+  });
 
   function yFor(value: number): number {
-    const { min, max } = bounds.value;
+    const [min, max] = valueRange.value;
     return 92 - ((value - min) / (max - min)) * 88;
   }
 
@@ -205,9 +228,40 @@
   const indexMagnitude = computed(
     () => Math.max(0.2, ...index.value.map((point) => Math.abs(point.value))) * 1.15,
   );
+  const valueRange = computed<[number, number]>(
+    () => manualRange.value ?? [bounds.value.min, bounds.value.max],
+  );
+  const indexRange = computed<[number, number]>(
+    () => manualIndex.value ?? [-indexMagnitude.value, indexMagnitude.value],
+  );
+  const navigation = useSvgChartNavigation({
+    element: () => plot.value,
+    plot: () => ({ left: 0, right: 100, top: 4, bottom: 92 }),
+    x: () => timeRange.value,
+    setX: (range) => {
+      timeRange.value = range;
+    },
+    xLimit: () => [0, 100],
+    minSpan: () => 3,
+    left: {
+      get: () => valueRange.value,
+      set: (range) => {
+        manualRange.value = range;
+      },
+    },
+    right: {
+      get: () => indexRange.value,
+      set: (range) => {
+        manualIndex.value = range;
+      },
+    },
+    onChange: () => {
+      hoverIndex.value = null;
+    },
+  });
   function indexY(value: number): number {
-    const magnitude = indexMagnitude.value;
-    return 92 - ((value + magnitude) / (magnitude * 2)) * 88;
+    const [min, max] = indexRange.value;
+    return 92 - ((value - min) / (max - min)) * 88;
   }
 
   function indexPathFor(points: LimitBoardMetricCurvePoint[]): string {
@@ -222,10 +276,16 @@
   }
 
   const todayPath = computed(() => pathFor(today.value));
+  const lastPoint = computed(() => today.value[today.value.length - 1]);
+  const lastX = computed(() => xFor(lastPoint.value.time));
+  const lastY = computed(() => yFor(lastPoint.value.value));
+  const areaPath = computed(
+    () => `${todayPath.value} L${xFor(lastPoint.value.time)} 92 L${xFor(today.value[0].time)} 92 Z`,
+  );
   const yesterdayPath = computed(() => pathFor(yesterday.value));
   const indexPath = computed(() => indexPathFor(index.value));
   const yTicks = computed(() => {
-    const { min, max } = bounds.value;
+    const [min, max] = valueRange.value;
     return [0, 1, 2, 3, 4].map((index) => {
       const value = max - ((max - min) * index) / 4;
       return { y: 4 + index * 22, label: formatValue(value) };
@@ -263,10 +323,12 @@
     if (!today.value.length || !plot.value) return;
     const rect = plot.value.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    let best = 0;
+    let best: number | null = null;
     let distance = Infinity;
     today.value.forEach((point, index) => {
-      const candidate = Math.abs(xFor(point.time) / 100 - ratio);
+      const position = xFor(point.time) / 100;
+      if (position < 0 || position > 1) return;
+      const candidate = Math.abs(position - ratio);
       if (candidate < distance) {
         best = index;
         distance = candidate;
@@ -280,36 +342,30 @@
 
 <style scoped>
   .metric-curve {
+    display: flex;
+    flex-direction: column;
     min-width: 0;
-    margin-top: 12px;
-    padding: 14px;
-    border: 1px solid var(--strategy-border);
-    border-radius: 12px;
-    background: var(--strategy-surface);
+    padding: 4px 4px 4px 0;
   }
 
   .metric-curve__head {
     display: flex;
-    align-items: flex-start;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 5px 12px;
   }
 
   h3 {
     margin: 0;
     color: var(--strategy-text-1);
-    font-size: 14px;
-  }
-
-  p {
-    margin: 4px 0 0;
-    color: var(--strategy-text-3);
-    font-size: 12px;
+    font-size: 15px;
+    font-weight: 600;
   }
 
   .metric-curve__legend {
     display: flex;
-    gap: 10px;
+    gap: 14px;
     color: var(--strategy-text-3);
     font-size: 12px;
     white-space: nowrap;
@@ -323,7 +379,7 @@
 
   .legend-dot {
     display: inline-block;
-    width: 8px;
+    width: 14px;
     height: 2px;
     background: var(--strategy-accent-strong);
   }
@@ -339,25 +395,34 @@
 
   .metric-curve__plot-wrap {
     position: relative;
-    height: 200px;
-    margin: 14px 36px 22px 42px;
+    flex: 1;
+    min-height: 164px;
+    margin: 15px 4px 22px 48px;
+  }
+
+  .metric-curve__plot-wrap.has-index {
+    margin-right: 44px;
   }
 
   .metric-curve__plot {
+    position: absolute;
     width: 100%;
     height: 100%;
-    overflow: visible;
+    overflow: hidden;
+    color: var(--strategy-accent);
     cursor: crosshair;
+    inset: 0;
   }
 
   .grid {
-    stroke-width: 0.35;
+    stroke-width: 0.8;
+    stroke-dasharray: 3 3;
     stroke: var(--strategy-border);
     vector-effect: non-scaling-stroke;
   }
 
   .line {
-    stroke-width: 1.8;
+    stroke-width: 2;
     stroke-linecap: round;
     fill: none;
     vector-effect: non-scaling-stroke;
@@ -374,7 +439,7 @@
   }
 
   .line--index {
-    stroke-width: 1.2;
+    stroke-width: 1.4;
     stroke: #c58b2a;
   }
 
@@ -386,24 +451,28 @@
   }
 
   .point {
-    vector-effect: non-scaling-stroke;
-  }
-
-  .point--today {
-    fill: var(--strategy-accent-strong);
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    transform: translate(-50%, -50%);
+    border: 1.5px solid var(--strategy-surface);
+    border-radius: 50%;
+    background: var(--strategy-accent);
+    box-shadow: 0 0 0 3px var(--strategy-accent-ring);
+    pointer-events: none;
   }
 
   .point--yesterday {
-    fill: var(--strategy-text-3);
+    background: var(--strategy-text-3);
+    box-shadow: none;
   }
 
   .metric-curve__y-axis {
     position: absolute;
-    inset: 0 auto 0 -27px;
-    width: 24px;
+    inset: 0 auto 0 -51px;
+    width: 44px;
     color: var(--strategy-text-3);
-    font-size: 10px;
-    pointer-events: none;
+    font-size: 11px;
   }
 
   .metric-curve__y-axis span {
@@ -413,20 +482,35 @@
   }
 
   .axis-right {
-    inset: 0 -36px 0 auto;
-    width: 34px;
+    inset: 0 -46px 0 auto;
+    width: 40px;
     color: #926717;
   }
 
+  .axis-right span {
+    right: auto;
+    left: 0;
+  }
+
   .metric-curve__x-axis {
-    display: flex;
+    display: grid;
     position: absolute;
     right: 0;
     bottom: -20px;
     left: 0;
-    justify-content: space-between;
+    grid-template-columns: 1fr 2fr 2fr 2fr 1fr;
     color: var(--strategy-text-3);
-    font-size: 10px;
+    font-size: 11px;
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  .metric-curve__x-axis span:first-child {
+    text-align: left;
+  }
+
+  .metric-curve__x-axis span:last-child {
+    text-align: right;
   }
 
   .metric-curve__tooltip {
@@ -441,7 +525,8 @@
     background: var(--strategy-surface);
     box-shadow: 0 5px 18px rgb(0 0 0 / 12%);
     color: var(--strategy-text-2);
-    font-size: 11px;
+    font-size: 12px;
+    white-space: nowrap;
     pointer-events: none;
     gap: 3px;
   }
@@ -452,23 +537,26 @@
 
   .metric-curve__empty {
     display: grid;
-    min-height: 230px;
+    flex: 1;
+    min-height: 164px;
     place-items: center;
     color: var(--strategy-text-3);
     font-size: 13px;
   }
 
-  @media (max-width: 640px) {
-    .metric-curve__head {
-      display: block;
-    }
-
+  @container board (max-width: 480px) {
     .metric-curve__legend {
-      margin-top: 8px;
+      font-size: 11px;
+      gap: 8px;
     }
 
-    .metric-curve__plot-wrap {
-      height: 190px;
+    .metric-curve__x-axis {
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .metric-curve__x-axis span:nth-child(even) {
+      display: none;
     }
   }
 </style>

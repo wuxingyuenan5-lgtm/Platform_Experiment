@@ -1,10 +1,10 @@
 .cross-venue-workspace {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  color: var(--strategy-text-1, #10203f);
   background: var(--strategy-bg, #f8fafc);
+  color: var(--strategy-text-1, #10203f);
   font-family: var(--strategy-font-sans);
+  gap: 14px;
 }
 
 .cross-head {
@@ -20,7 +20,7 @@
     var(--strategy-surface, #fff) 0%,
     var(--strategy-surface-soft, #fcfdff) 100%
   );
-  box-shadow: var(--strategy-shadow, 0 10px 22px rgba(94, 109, 133, 0.04));
+  box-shadow: var(--strategy-shadow, 0 10px 22px rgb(94 109 133 / 4%));
 }
 
 .cross-head__controls,
@@ -39,7 +39,7 @@
   padding: 0 14px;
   border: 1px solid var(--strategy-border-strong, #e7ebf0);
   border-radius: 12px;
-  background: var(--strategy-surface, rgba(255, 255, 255, 0.88));
+  background: var(--strategy-surface, rgb(255 255 255 / 88%));
   color: var(--strategy-text-2, #637491);
   font-size: 12px;
   font-weight: 600;
@@ -48,8 +48,8 @@
 .select-chip select {
   min-width: 296px;
   border: none;
-  background: transparent;
   outline: none;
+  background: transparent;
   color: var(--strategy-text-1, #1a2a48);
   font-size: 14px;
   font-weight: 700;
@@ -62,11 +62,27 @@
 }
 
 .cross-top-grid {
-  grid-template-columns: 1.42fr 0.86fr 1.08fr;
+  grid-template-columns: minmax(0, 1.42fr) minmax(0, 0.86fr);
+}
+
+.execution-trend {
+  grid-column: 1 / -1;
+  min-width: 0;
 }
 
 .cross-mid-grid {
   grid-template-columns: 0.54fr 1.34fr 0.82fr;
+}
+
+.cross-execution-sidebar {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 14px;
+}
+
+.execution-statistics :deep(.study-card dl) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 98px), 1fr));
 }
 
 @media (max-width: 1480px) {

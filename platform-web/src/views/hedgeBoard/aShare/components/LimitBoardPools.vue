@@ -1,22 +1,20 @@
 <template>
   <section class="limit-pools" aria-label="涨跌停股票池">
     <header class="pool-header">
-      <div>
+      <div class="panel-heading">
         <h3>涨跌停股票池</h3>
-        <p class="as-of"
-          >{{ date || '暂无日期' }} · {{ activeLabel }}
-          {{ activeRows === null ? '—' : rows.length }} 只</p
-        >
+        <span class="as-of">{{ date || '暂无日期' }}</span>
         <button
           v-if="chipSector"
           class="sector-chip active"
           type="button"
           :aria-label="'清除' + chipSector + '筛选'"
           @click="chipSector = ''"
-          >{{ chipSector }} ×</button
+          >{{ chipSector }} · {{ activeRows === null ? '—' : rows.length }} 只 ×</button
         >
       </div>
-      <nav class="pool-tabs" aria-label="股票池">
+      <slot></slot>
+      <nav class="pool-tabs board-switch" aria-label="股票池">
         <button
           v-for="pool in poolOptions"
           :key="pool.key"
@@ -65,12 +63,17 @@
               :key="column.key"
               scope="col"
               :class="{ numeric: column.numeric }"
+              :aria-sort="
+                sortKey === column.key
+                  ? sortDirection === 'desc'
+                    ? 'descending'
+                    : 'ascending'
+                  : 'none'
+              "
             >
               <button type="button" class="sort-button" @click="sortBy(column.key)">
                 {{ column.label }}
-                <span v-if="sortKey === column.key" aria-hidden="true">{{
-                  sortDirection === 'desc' ? '↓' : '↑'
-                }}</span>
+                <i class="sort-mark" aria-hidden="true"></i>
               </button>
             </th>
           </tr>
@@ -105,6 +108,15 @@
                   >{{ row.sector }}</button
                 ></template
               >
+              <span
+                v-else-if="column.key === 'sectorTooltip'"
+                class="reason"
+                :title="row.sectorTooltip || undefined"
+                >{{ row.sectorTooltip?.split('涨停原因：')[1]?.split('\n')[0] || '—' }}</span
+              >
+              <span v-else-if="column.key === 'streak' && (row.streak ?? 0) > 1" class="streak">
+                {{ display(row, column.key) }}
+              </span>
               <template v-else>{{ display(row, column.key) }}</template>
             </td>
           </tr>
@@ -119,7 +131,7 @@
       >
     </nav>
     <p v-else-if="activeRows === null" class="empty" role="status">当前股票池暂不可用</p>
-    <p v-else class="empty" role="status">{{
+    <p v-else-if="!rows.length" class="empty" role="status">{{
       chipSector ? `“${chipSector}”暂无记录` : '当前日期暂无记录'
     }}</p>
   </section>
@@ -155,9 +167,6 @@
   let updateMobile: (() => void) | null = null;
 
   const activeRows = computed(() => props.pools[activePool.value]);
-  const activeLabel = computed(
-    () => poolOptions.find((pool) => pool.key === activePool.value)!.label,
-  );
   const selectedSector = computed(() => props.selectedSector ?? '');
   const rows = computed(() =>
     (activeRows.value || []).filter((row) => !chipSector.value || row.sector === chipSector.value),
@@ -196,6 +205,7 @@
         { key: 'floatCap', label: '流通市值', numeric: true },
         { key: 'turnover', label: '换手', numeric: true },
         identity[1],
+        { key: 'sectorTooltip', label: '涨停原因' },
       ];
     if (activePool.value === 'broken')
       return [
@@ -332,122 +342,129 @@
 </script>
 
 <style scoped>
-  .limit-pools {
-    min-width: 0;
-    padding: 18px;
-    border: 1px solid var(--strategy-border);
-    border-radius: var(--strategy-radius-card, 14px);
-    background: var(--strategy-surface);
-    color: var(--strategy-text-2);
-  }
-
   .pool-header,
-  .pool-tabs,
-  .sector-bar {
+  .sector-bar,
+  .pagination {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
   }
 
   .pool-header {
     justify-content: space-between;
-    gap: 16px;
-  }
-
-  h3 {
-    margin: 0;
-    color: var(--strategy-text-1);
-    font-size: 15px;
-    font-weight: 600;
-  }
-
-  .as-of {
-    margin: 5px 0 0;
-    color: var(--strategy-text-3);
-    font-size: 12px;
+    gap: 10px;
+    margin-bottom: 14px;
   }
 
   button {
-    min-height: 30px;
-    padding: 5px 10px;
-    border: 1px solid var(--strategy-border);
-    border-radius: var(--strategy-radius-control, 8px);
-    background: var(--strategy-surface);
+    padding: 0;
+    border: 0;
+    background: transparent;
     color: inherit;
     font: inherit;
     cursor: pointer;
   }
 
-  button:focus-visible,
-  .table-scroll:focus-visible {
-    outline: 2px solid var(--strategy-accent);
-    outline-offset: 2px;
-  }
-
-  .pool-tabs button[aria-pressed='true'],
-  .sector-chip.active {
-    border-color: var(--strategy-accent-strong, var(--strategy-accent));
-    background: var(--strategy-accent-soft);
-    color: var(--strategy-accent-strong, var(--strategy-accent));
-  }
-
   .pool-tabs span {
-    color: var(--strategy-text-3);
-    font-size: 11px;
+    margin-left: 4px;
+    font-weight: 600;
   }
 
-  .sector-count {
-    color: var(--strategy-text-3);
-    font-size: 11px;
+  .pool-tabs button[aria-pressed='true'] span {
+    color: var(--strategy-accent);
   }
 
   .sector-bar {
-    margin: 14px 0 10px;
+    margin: 0 0 14px;
   }
 
   .filter-caption {
+    margin-right: 5px;
     color: var(--strategy-text-3);
     font-size: 12px;
   }
 
-  .sector-chip {
-    min-height: 26px;
-    padding: 3px 9px;
-    border-radius: 999px;
+  .sector-chip,
+  .pagination button {
+    padding: 4px 9px;
+    border-radius: 6px;
+    background: var(--strategy-surface-2);
     font-size: 12px;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+
+  .sector-count {
+    margin-left: 3px;
+    color: var(--strategy-text-3);
+  }
+
+  .sector-chip:hover,
+  .pagination button:enabled:hover {
+    background: var(--strategy-accent-soft);
+    color: var(--strategy-accent);
+  }
+
+  .sector-chip.active {
+    background: var(--strategy-accent);
+    color: white;
+  }
+
+  .active .sector-count {
+    color: inherit;
   }
 
   .table-scroll {
-    max-height: 620px;
+    max-height: min(60vh, 610px);
     overflow: auto;
-    border: 1px solid var(--strategy-border);
-    border-radius: 8px;
+    border: 1px solid var(--board-line);
+    border-radius: 9px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--strategy-border) transparent;
   }
 
   table {
     width: 100%;
-    min-width: 1040px;
     border-spacing: 0;
     border-collapse: separate;
-    font-size: 12px;
+    font-size: 13px;
   }
 
   th,
   td {
-    padding: 9px 11px;
-    border-bottom: 1px solid var(--strategy-border);
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--board-line);
     text-align: left;
     white-space: nowrap;
   }
 
   th {
     position: sticky;
-    z-index: 1;
+    z-index: 2;
     top: 0;
+    padding-block: 9px;
     background: var(--strategy-surface-2);
     color: var(--strategy-text-3);
+    font-size: 12px;
     font-weight: 500;
+  }
+
+  th:first-child,
+  td:first-child {
+    position: sticky;
+    left: 0;
+    padding-left: 14px;
+    box-shadow: 1px 0 var(--board-line);
+  }
+
+  th:first-child {
+    z-index: 3;
+  }
+
+  td:first-child {
+    z-index: 1;
+    background: var(--strategy-surface);
   }
 
   tbody tr:last-child td {
@@ -460,61 +477,91 @@
 
   .numeric {
     text-align: right;
-    font-variant-numeric: tabular-nums;
   }
 
-  .sort-button {
-    min-height: 0;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font-size: inherit;
+  .sort-button,
+  .stock-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
 
-  .stock-link,
-  .sector-link {
-    min-height: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: inherit;
-    text-align: left;
+  .sort-mark {
+    display: grid;
+    gap: 2px;
   }
 
+  .sort-mark::before,
+  .sort-mark::after {
+    content: '';
+    width: 0;
+    height: 0;
+    color: #b3c0d0;
+    border-inline: 3px solid transparent;
+  }
+
+  .sort-mark::before {
+    border-bottom: 4px solid currentcolor;
+  }
+
+  .sort-mark::after {
+    border-top: 4px solid currentcolor;
+  }
+
+  th[aria-sort='ascending'] .sort-mark::before,
+  th[aria-sort='descending'] .sort-mark::after,
+  th:not([aria-sort='none']),
+  .sort-button:hover,
   .stock-link:hover strong,
-  .sector-link:hover {
-    color: var(--strategy-accent-strong, var(--strategy-accent));
+  .sector-link {
+    color: var(--strategy-accent);
   }
 
-  .is-highlighted td {
-    background: color-mix(in srgb, var(--strategy-accent-soft) 62%, transparent);
+  .stock-link {
+    align-items: baseline;
+    gap: 8px;
   }
 
-  .is-sector-match td {
-    box-shadow: inset 2px 0 0 var(--strategy-accent);
-  }
-
-  td strong {
-    display: block;
+  .stock-link strong {
     color: var(--strategy-text-1);
+    font-size: 13px;
     font-weight: 600;
   }
 
-  td small {
-    display: block;
-    margin-top: 2px;
-    color: var(--strategy-text-4);
-    font-size: 11px;
+  .stock-link small {
+    color: var(--strategy-text-3);
+    font-size: 12px;
+  }
+
+  .sector-link:hover {
+    text-decoration: underline;
+  }
+
+  .streak {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--strategy-up) 8%, transparent);
+    color: var(--strategy-up);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  tbody tr.is-highlighted td {
+    background: var(--strategy-accent-soft);
+  }
+
+  .is-highlighted td:first-child,
+  .is-sector-match td:first-child {
+    box-shadow: inset 3px 0 var(--strategy-accent), 1px 0 var(--board-line);
   }
 
   .up-tone {
-    color: var(--strategy-up, #ef4444);
+    color: var(--strategy-up);
   }
 
   .down-tone {
-    color: var(--strategy-down, #10b981);
+    color: var(--strategy-down);
   }
 
   .empty {
@@ -526,8 +573,6 @@
   }
 
   .pagination {
-    display: flex;
-    align-items: center;
     justify-content: center;
     gap: 10px;
     margin-top: 10px;
@@ -540,13 +585,62 @@
     cursor: default;
   }
 
-  @media (max-width: 640px) {
-    .limit-pools {
-      padding: 12px;
+  @container board (max-width: 1250px) {
+    th,
+    td {
+      padding-inline: 8px;
     }
 
-    .pool-header {
-      align-items: flex-start;
+    .stock-link {
+      display: grid;
+      gap: 0;
+      text-align: left;
     }
+
+    .stock-link small {
+      font-size: 11px;
+    }
+  }
+
+  @container board (max-width: 720px) {
+    .sector-bar {
+      display: grid;
+      grid-auto-columns: max-content;
+      grid-auto-flow: column;
+      grid-template-rows: repeat(2, auto);
+      padding-bottom: 4px;
+      overflow-x: auto;
+      scrollbar-width: thin;
+    }
+
+    .filter-caption {
+      display: none;
+    }
+
+    .pool-tabs {
+      width: 100%;
+    }
+
+    .pool-tabs button {
+      flex: 1;
+    }
+
+    .table-scroll {
+      max-height: none;
+    }
+
+    th:first-child,
+    td:first-child {
+      padding-left: 9px;
+    }
+  }
+
+  .reason {
+    display: block;
+    max-width: 240px;
+    overflow: hidden;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

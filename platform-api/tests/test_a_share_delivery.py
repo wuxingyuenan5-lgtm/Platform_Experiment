@@ -283,14 +283,14 @@ def test_partial_index_refresh_preserves_prior_series_and_marks_missing_counts(
     asyncio.run(refresh.refresh_a_share_research(force=True))
     original = research_db.index_snapshots
 
-    async def benchmarks_only():
-        return (await original())[:6]
+    async def benchmarks_only(definitions):
+        return await original(definitions[:6])
 
     monkeypatch.setattr(research_db, "index_snapshots", benchmarks_only)
     research_db.mode = "partial"
     assert asyncio.run(refresh.refresh_a_share_research(force=True)) == "partial"
     dashboard = repository.read_dashboard()
-    assert len(dashboard.market_detail.data) == 10
+    assert len(dashboard.market_detail.data) == len(refresh.MARKET_DETAIL_DEFINITIONS)
     assert {"000001", "000016"} <= {row["code"] for row in dashboard.market_detail.data}
     assert dashboard.market_detail.meta.status == "partial"
     assert all(code in dashboard.market_detail.meta.message for code in ("931071", "931238", "932082", "H30590"))

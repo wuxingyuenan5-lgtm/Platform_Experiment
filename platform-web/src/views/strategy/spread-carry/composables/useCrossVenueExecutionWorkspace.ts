@@ -1,11 +1,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { useKeepAliveActive } from '@/hooks/web/useKeepAliveActive';
 
-import {
-  getCrossSpreadHistory,
-  getCrossSpreadSnapshot,
-  getInstruments,
-} from '@/api/platform/trading';
+import { getCrossSpreadSnapshot, getInstruments } from '@/api/platform/trading';
 import { getCrossSpreadTradingRules } from '@/api/platform/crossSpreadLifecycle';
 import type {
   CrossSpreadSnapshotResult,
@@ -19,7 +15,6 @@ import type {
   CrossSpreadTradingRulesResult,
 } from '@/api/platform/crossSpreadLifecycle';
 
-import { CROSS_SPREAD_RANGES } from './crossSpreadFixtures';
 import { useCrossSpreadExecution } from './useCrossSpreadExecution';
 import { useCrossSpreadExitPlans } from './useCrossSpreadExitPlans';
 import {
@@ -49,9 +44,7 @@ function requestErrorMessage(error: unknown, fallback: string) {
 
 export function useCrossVenueExecutionWorkspace() {
   const pageActive = useKeepAliveActive();
-  const ranges = CROSS_SPREAD_RANGES;
   const selectedPair = ref('XAUTUSDT-XAUUSD');
-  const selectedRange = ref('15m');
   const executionStage = ref<'open' | 'close' | 'funding'>('open');
   const executionMode = ref<CrossSpreadExecutionMode>('market');
   const closeExecutionMode = ref<CrossSpreadExecutionMode>('market');
@@ -88,7 +81,6 @@ export function useCrossVenueExecutionWorkspace() {
   const snapshotLoading = ref(false);
   const snapshotError = ref('');
   const { observability, observabilityError, refreshObservability } = useCrossSpreadObservability();
-  const spreadHistory = ref<{ label: string; value: number }[]>([]);
   let snapshotTimer: number | undefined;
   let tradingRulePolls = 0;
   let workspaceActive = false;
@@ -305,16 +297,6 @@ export function useCrossVenueExecutionWorkspace() {
       const nextSnapshot = await getCrossSpreadSnapshot();
       snapshot.value = nextSnapshot;
       snapshotError.value = '';
-      const nextSpread = parseOptionalNumber(nextSnapshot.longSpread);
-      if (nextSpread !== null) {
-        spreadHistory.value = [
-          ...spreadHistory.value.slice(-59),
-          {
-            label: new Date(nextSnapshot.asOf).toLocaleTimeString('zh-CN', { hour12: false }),
-            value: nextSpread,
-          },
-        ];
-      }
     } catch (error: unknown) {
       snapshotError.value = requestErrorMessage(error, '跨所行情接口异常');
       if (snapshot.value) snapshot.value = { ...snapshot.value, positionOverview: null };
@@ -330,24 +312,6 @@ export function useCrossVenueExecutionWorkspace() {
     } catch (error: unknown) {
       tradingRules.value = null;
       tradingRulesError.value = requestErrorMessage(error, '真实交易规则暂不可用；当前仅行情监控');
-    }
-  }
-
-  async function refreshHistory() {
-    try {
-      const points = await getCrossSpreadHistory(200);
-      spreadHistory.value = points
-        .map((point) => {
-          const value = parseOptionalNumber(point.longSpread);
-          if (value === null) return null;
-          return {
-            label: new Date(point.asOf).toLocaleTimeString('zh-CN', { hour12: false }),
-            value,
-          };
-        })
-        .filter((item): item is { label: string; value: number } => item !== null);
-    } catch {
-      spreadHistory.value = [];
     }
   }
 
@@ -478,7 +442,6 @@ export function useCrossVenueExecutionWorkspace() {
       refreshExitPlans().then((errorMessage) => {
         if (errorMessage) setExecutionMessage(errorMessage, 'is-error');
       }),
-      refreshHistory(),
       refreshObservability(),
       refreshSnapshot(),
       refreshTradingRules(),
@@ -546,13 +509,10 @@ export function useCrossVenueExecutionWorkspace() {
     prepareOpenDraft,
     qtyError,
     qtyInput,
-    ranges,
     selectedPair,
-    selectedRange,
     shortSpread,
     snapshot,
     snapshotError,
-    spreadHistory,
     stopLossExecution,
     stopLossLimitStrategy,
     stopLossSpreadInput,

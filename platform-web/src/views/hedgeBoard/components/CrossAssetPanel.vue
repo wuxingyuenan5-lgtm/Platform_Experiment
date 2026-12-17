@@ -34,6 +34,7 @@
             role="img"
             aria-label="以共同起点100归一化的价格走势，左右方向键查看数值"
             tabindex="0"
+            v-on="navigation"
             @pointermove="moveHover"
             @pointerleave="hover = null"
             @focus="hover = data.dates.length - 1"
@@ -45,7 +46,10 @@
               <line x1="48" x2="880" :y1="y(tick)" :y2="y(tick)" />
               <text x="4" :y="y(tick) + 4">{{ tick.toFixed(0) }}</text>
             </g>
-            <g data-chart-kind="line">
+            <defs>
+              <clipPath :id="clipId"><rect x="48" y="15" width="832" height="210" /></clipPath>
+            </defs>
+            <g data-chart-kind="line" :clip-path="`url(#${clipId})`">
               <polyline
                 v-for="(asset, index) in data.assets"
                 :key="asset.id"
@@ -53,8 +57,8 @@
                 :stroke="colors[index]"
               />
             </g>
-            <text x="48" y="253">{{ data.dates[0] }}</text>
-            <text x="880" y="253" text-anchor="end">{{ data.dates.at(-1) }}</text>
+            <text x="48" y="253">{{ data.dates[timeRange[0]] }}</text>
+            <text x="880" y="253" text-anchor="end">{{ data.dates[timeRange[1]] }}</text>
             <line
               v-if="hover != null"
               :x1="x(hover)"
@@ -114,7 +118,8 @@
 </template>
 <script setup lang="ts">
   import { useChartReveal } from '@/hooks/web/chartMotion';
-  import { computed, onBeforeUnmount, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, ref, useId, watch } from 'vue';
+  import { useSvgChartNavigation } from '@/utils/lib/svgChartNavigation';
   import { getCrossAssetComparison, type CrossAssetComparison } from '@/api/hedgeResearch';
   import ChartExpand from './ChartExpand.vue';
 
@@ -130,6 +135,9 @@
   const loading = ref(false);
   const error = ref(false);
   const hover = ref<number | null>(null);
+  const clipId = useId();
+  const timeRange = ref<[number, number]>([0, 0]);
+  const manualScale = ref<[number, number] | null>(null);
   let request = 0;
   const colors = ['#147d92', '#b17a24', '#775bb8'];
   async function load() {
@@ -139,7 +147,11 @@
     hover.value = null;
     try {
       const result = await getCrossAssetComparison(days.value);
-      if (id === request) data.value = result;
+      if (id === request) {
+        data.value = result;
+        timeRange.value = [0, Math.max(0, result.dates.length - 1)];
+        manualScale.value = null;
+      }
     } catch {
       if (id === request) error.value = true;
     } finally {
@@ -153,7 +165,8 @@
   const values = computed(
     () => data.value?.assets.flatMap((a) => a.normalized.map(Number)).filter(Number.isFinite) ?? [],
   );
-  const bounds = computed(() => {
+  const bounds = computed<[number, number]>(() => {
+    if (manualScale.value) return manualScale.value;
     const low = Math.min(100, ...values.value),
       high = Math.max(100, ...values.value);
     const pad = Math.max(2, (high - low) * 0.1);
@@ -168,10 +181,29 @@
   const y = (value: number) =>
     225 - ((value - bounds.value[0]) / (bounds.value[1] - bounds.value[0])) * 210;
   const x = (index: number) =>
-    48 + (index / Math.max(1, (data.value?.dates.length ?? 1) - 1)) * 832;
+    48 +
+    ((index - timeRange.value[0]) / Math.max(1, timeRange.value[1] - timeRange.value[0])) * 832;
+  const navigation = useSvgChartNavigation({
+    plot: () => ({ left: 48, right: 880, top: 15, bottom: 225 }),
+    x: () => timeRange.value,
+    setX: ([start, end]) => {
+      timeRange.value = [Math.round(start), Math.round(end)];
+    },
+    xLimit: () => [0, Math.max(0, (data.value?.dates.length ?? 1) - 1)],
+    left: {
+      get: () => bounds.value,
+      set: (range) => {
+        manualScale.value = range;
+      },
+    },
+    onChange: () => {
+      reveal.cancel();
+      hover.value = null;
+    },
+  });
   function stepHover(step: number) {
-    const last = (data.value?.dates.length ?? 1) - 1;
-    hover.value = Math.max(0, Math.min(last, (hover.value ?? last) + step));
+    const [first, last] = timeRange.value;
+    hover.value = Math.max(first, Math.min(last, (hover.value ?? last) + step));
   }
   function moveHover(event: PointerEvent) {
     const svg = event.currentTarget as SVGSVGElement;
@@ -181,18 +213,11 @@
     point.x = event.clientX;
     point.y = event.clientY;
     const ratio = (point.matrixTransform(matrix.inverse()).x - 48) / 832;
-    hover.value = Math.max(
-      0,
-      Math.min(
-        (data.value?.dates.length ?? 1) - 1,
-        Math.round(ratio * ((data.value?.dates.length ?? 1) - 1)),
-      ),
-    );
+    const [first, last] = timeRange.value;
+    hover.value = Math.max(first, Math.min(last, Math.round(first + ratio * (last - first))));
   }
   const path = (points: string[]) =>
-    points
-      .map((value, i) => `${48 + (i / Math.max(1, points.length - 1)) * 832},${y(Number(value))}`)
-      .join(' ');
+    points.map((value, i) => `${x(i)},${y(Number(value))}`).join(' ');
   const format = (value: string | null, suffix = '') =>
     value == null || !Number.isFinite(Number(value)) ? '—' : `${Number(value).toFixed(2)}${suffix}`;
 </script>

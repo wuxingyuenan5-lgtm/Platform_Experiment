@@ -53,11 +53,17 @@ Session-price holes and repair attempts are retained in
 
 `/risk/data-audit` is the internal `risk.read` view; `GET /api/v1/risk/data-audit` reads persisted results only. Platform API lifespan runs a serial audit every 300 seconds without browser activity. `GET /health/monitors` includes `dataAudit`; a report older than 900 seconds is not considered current. The header indicator reports read failures even if the API cannot answer.
 
+The quality center groups open checks by source and shows impact, action, watch and archive filters independently of severity. P0 covers trading, accounts and platform operation, P1 covers routine research and P2 covers historical or specialist data. A missing recheck retains the original evidence and cannot close an alert. Daily session targets are distinct from age thresholds for monthly and quarterly observations.
+
+The periodic worker records 13 core macro series in `data/audits/core-macro-vintages.json` beside the research audit snapshot. It verifies the source and observation date against the dashboard and checks the series endpoint against its last value. Identical values with unchanged metadata do not create new versions. Inspect `history.macro_versions` for missing or inconsistent inputs. This record only covers versions seen locally. Unknown source publication times stay empty.
+
 `app/data_audit.py` owns rules and the explicit table inventory. `data_audit_runs` retains 30 days of inspection evidence; `operational_alerts` category `data_audit` retains deduplicated incidents and recovery status. Only audit-owned results are pruned. A login request timing out is not proof of session expiry: check database commit waits and background readers as well as service health. Routine research-history inventory reads indexed boundaries rather than exact full-archive counts; unknown datasets and missing latest observations remain explicit. Full database counts/integrity work must not be added to the login or periodic lightweight audit path. New tables and history datasets without classified policies are warnings. Research fetch time, observed time, source status, field missingness, per-asset derived freshness, manifest file existence, account sync and management projections are distinct checks. Monthly/quarterly/weekly sources and on-demand strategy detail do not inherit a continuous-feed deadline. Runtime data is inspected through its owner read-only status endpoints, not through direct journal writes or venue actions.
 
 CN session coverage comes from the independent Sina calendar, fetched with an eight-second timeout and TLS verification, cached in `data_audit_calendar` for seven days. Failed refresh retries at the next scan; stale or insufficient coverage is explicit. No Vibe project file or service is a runtime dependency. Online market/hot-stock calendar and source-archive coverage checks use the latest 90 days, bounded by each dataset's first stored date. Other markets do not yet have independent session-calendar completeness guarantees.
 
-`app/data_audit_history.py` consumes at most 500 committed history changes per cycle with a one-second query budget and short transactions. Revisions to old observation dates are included; fetch-only timestamp touches are excluded. Findings and cursor commit together; pending work, lock failures and datasets without numeric field rules stay explicit. Consumed journal entries remain available for at least seven days, then bounded pruning runs during consumption. Mainland stock-pool 5/20-session returns are independently recomputed against the stored CN calendar and the latest 21 closes; missing inputs remain unavailable.
+`app/data_audit_history.py` consumes at most 500 committed history changes per cycle with a one-second query budget and short transactions. Revisions to old observation dates are included; fetch-only timestamp touches are excluded. Findings and cursor commit together; pending work, lock failures and datasets without numeric field rules stay explicit. Consumed journal entries remain available for at least seven days, then bounded pruning runs during consumption. Mainland stock-pool 5/20-session returns are independently recomputed against the stored CN calendar and the latest 21 closes. Missing inputs remain unavailable.
+
+Incremental and full checks share field rules for the 18 current history datasets. Inspect `invalidRows` and `samples` in the full report separately from snapshot integrity. A nonpositive Yahoo USD spot close is flagged as `nonpositive_usd_spot_close`. Signed futures, adjusted stock values and net flows are allowed. Blank individual ETF flows stay missing, while a blank total fails validation. A matching source and observation date are required before correcting an archived value.
 
 Full research checks run in a separate hidden, below-normal-priority process. The five-minute monitor launches it between 03:00 and 05:00 Beijing time when the last completed baseline is at least seven days old; a failed attempt retries on a subsequent night, at most once per local date. A process lock prevents concurrent workers. The worker copies only the six owned research/calendar/archive/provenance tables in short read batches, then replays retained history changes to a short consistent history cutoff. Other tables have individual copy windows; fetch-only metadata retains copy-time values. Busy source reads back off without holding a transaction, within a ten-minute copy budget. All full row scans, counts, quick-check and foreign-key checks then run against the private copy with a twenty-minute budget. Only a completed scan replaces the previous accepted copy. Failure retains the previous completed report and remains visible; an eight-day-old baseline is stale. These research-copy checks do not establish physical integrity of the original business database, independent upstream accuracy, or fields lacking validation rules. Original-database integrity and archive hashing remain owned by backup/restore verification.
 
@@ -237,7 +243,30 @@ When a source is delayed or unavailable, verify the dashboard status and the loc
 
 ## Backup and recovery
 
-Use the controlled backup/restore interfaces. Restore only into an isolated path, validate checksums and SQLite integrity, compare critical table counts, and start the restored API in safe state. A restore drill is not a production cutover.
+2026-12-15 下午本机将 `platform-api/data` 切换为指向 `D:\自营数据库\hedge-board\platform` 的 NTFS 目录联接。业务库、报表库、研究归档、审计、头像和新增标准备份从该目录读写。研究库仍在同级 `research`。代码、执行运行时日志和开发工具保留在 C 盘。两个入口对应同一份活动数据，禁止借清理旧路径的名义删除联接内文件。启动前核对 D 盘可用、联接指向和现有数据库，避免在错误目录初始化空库。
+
+原 C 盘数据目录移至项目同级 `全球变量平台-数据备份\20261215`，包含下文凌晨的业务及报表回退点和旧标准备份。其父目录有同一停写窗口的 `strategy-research-20261215.db`、`transfer-hashes.json`、`archive-hashes.json` 和迁移日志。校验文件中的相对路径以原目录为准，research-copy 指独立研究库副本。旧备份单独离线保管，不计入新的标准备份目录。新增重要备份需另行跨盘保存。
+
+恢复前先停写、留存切换后新增的数据和归档，在隔离目录校验并对账。需迁回时应将最新一致副本准备在 C 盘，停写复核后将原联接改名留存，再把已验证的目录切换为 `platform-api/data`。复核独立研究库路径、游标、服务健康及新增写入，禁止用迁移前副本覆盖后续变化。
+
+启用研究的本地 API 在数据审计后按 24 小时间隔启动低优先级独立进程，统计结果保存在业务库旁的 `audits/storage-inventory.json`。北京时间每天保留一条完整快照，最多 31 条。分片硬链接去重，NTFS 压缩文件按占用计，部分目录读取失败时不计算增长。需要重新建立基线时，确认没有统计进程后从 platform-api 目录运行 `.\.venv\Scripts\python.exe -m app.storage_inventory`。
+
+仅界面变更沿用现有恢复点。迁移、回填前按影响范围备份，同批操作需要独立回退才另建快照。Windows 上新建的标准 SQLite 备份优先启用透明压缩。业务及研究备份工具成功校验后记录 `.storage-verified.json`，各自最近两份有效记录标为近期保留。旧包缺凭据时不得推定已验证。迁移和交易证据、指定保留目录（`PINNED`）、整包及其共享分片继续保留。更早的普通副本仅供复核，重新校验恢复点并完成隔离演练后由用户决定是否清理。没有自动删除任务。
+
+2026-12-15 本地维护的原件在各库同级 `storage-rollback-20261215T003525` 目录内。C 盘含原业务库和管理报表库，D 盘含原研究库。保留两个目录、对应的 SHA-256、行数记录及研究归档。它们是同机回退点，不能单独替代含分片的异地备份。需要回退时先停止写入并保全当前状态，在隔离目录核验散列、库完整性、迁移版本和分片，按下方流程验证。已产生新写入时要先对账并补齐新增记录，禁止直接覆盖或倒退采集游标。旧版报表读取器使用匹配原件，或从对应业务库重建报表库。
+
+业务库和研究包分别核对时间。分库时，研究包的 `platform.db` 只含研究库。每次备份或迁移前核对可用恢复点，定期在独立目录演练。以下命令从仓库根目录读取既有备份，目录变量应指向各自的备份目录。
+
+```powershell
+$python = '.\platform-api\.venv\Scripts\python.exe'
+$ops = '.\platform-api\scripts\strategy_research_ops.py'
+& $python $ops verify-business --destination $businessBackup
+& $python $ops verify-backup --destination $researchBackup
+```
+
+- 业务库用 `backup-business` 创建独立备份。`verify-business` 只读核对 `business-platform.db`、同名 SHA-256 文件、SQLite 完整性和迁移账本。缺文件、校验不符、日志未合并或迁移冲突时停止。`migrationPending` 表示启动副本前还要评估迁移。
+- 另复制到空目录，核对散列与关键表行数，在副本上执行恢复安全状态处理并确认全局 Kill Switch 开启。隔离所有写入路径，禁用外联、交易和后台任务，启动隔离 API 验证健康、交易安全和历史审计读取。不得让副本指向运行中的数据库或交易运行时。
+- 研究包按[研究恢复步骤](#research-database-and-acknowledged-spool-recovery-2026-10-28)独立复制并校验清单和所有分片，再从恢复目录读取目录表和样本分片。分别记录两个恢复点，演练不切换在用库。
 
 ## External deployment configuration
 
@@ -315,7 +344,7 @@ On this host, business storage remains `platform-api/data/platform.db`; active r
 
 Only the active research spool may now automatically recycle sealed files strictly before the verified committed consumer cursor. `archive-ack.json` is the durable receipt; Runtime status reports `acknowledgedCursor` and `reclaimedBytes`. Do not remove the cursor anchor, current writer, MT5/price-history checkpoints, Parquet or databases. If acknowledgement fails, examine the archive/cursor error; do not force advancement. Capacity failure after a prolonged consumer outage is still a capture gap requiring recovery; a finite spool is not a promise of unlimited offline recording. The old cold directory was already absent at this cutover and was not deleted by this task.
 
-A consumer snapshot older than retained spool coverage must recover from its authoritative Parquet/catalog before resuming the current cursor. Research SQL can be rebuilt, but saved private drafts/experiments need their own database backup. Keep the original business research tables as frozen rollback evidence until the cutover is accepted; their bytes have not been reclaimed by this change.
+A consumer snapshot older than retained spool coverage must recover from its authoritative Parquet/catalog before resuming the current cursor. Research SQL can be rebuilt, but saved private drafts/experiments need their own database backup. The 2026-12-15 local split acceptance retired only the frozen business projection rows in an offline candidate. Preserve the pinned originals and the separate research catalog. Other installations require their own split acceptance before retirement.
 
 
 Create a recovery point with `platform-api/scripts/strategy_research_ops.py backup --destination <new-backup-directory>`. Packages under the same parent can reuse checksum-addressed read-only shard objects by NTFS hard link. Older packages keep their original SQLite snapshot, manifest and shard paths. A verified duplicate at an old shard path can share the same read-only object and remains readable with `verify-backup`. Keep the package and shared objects on a filesystem that supports hard links for creation.

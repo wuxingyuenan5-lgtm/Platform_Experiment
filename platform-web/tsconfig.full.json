@@ -9,6 +9,8 @@
   },
   "include": [
     "src/bootstrap.ts",
+    "src/main.ts",
+    "src/components/Brand/*.js",
     "scripts/**/*.cjs",
     "internal/**/*.ts",
     "src/**/*.vue",

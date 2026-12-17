@@ -381,6 +381,7 @@ def test_capture_status_reports_only_published_shard_bytes(db_ready):
         }
     )
     first = repo.capture_status()
+    first_head = repo.capture_metadata()
     archive = repo.root_path()
     orphan = archive / "orphan.parquet"
     orphan.write_bytes(b"unpublished")
@@ -397,8 +398,11 @@ def test_capture_status_reports_only_published_shard_bytes(db_ready):
         }
     )
     second = repo.capture_status()
+    second_head = repo.capture_metadata()
     assert second["cursor"] == "one:2"
     assert second["dataVersion"] != first["dataVersion"]
+    assert second_head["dataVersion"] != first_head["dataVersion"]
+    assert second_head["publishedThrough"] == second["publishedThrough"]
     assert int(second["bytes"]) == sum(
         (archive / entry["path"]).stat().st_size for entry in repo.parts()
     )

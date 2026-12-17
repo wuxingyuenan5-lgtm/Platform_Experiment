@@ -398,6 +398,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     reference_task = asyncio.create_task(run_reference_periodic())
     from app.research_weekly_indicators import run_periodic as run_weekly_periodic
     weekly_task = asyncio.create_task(run_weekly_periodic())
+    from app.research_public_topics import run_periodic as run_topic_periodic
+    topic_task = asyncio.create_task(run_topic_periodic())
     try:
         yield
     finally:
@@ -413,6 +415,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         cn_capital_task.cancel()
         reference_task.cancel()
         weekly_task.cancel()
+        topic_task.cancel()
         await asyncio.gather(
             task,
             market_task,
@@ -426,6 +429,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             cn_capital_task,
             reference_task,
             weekly_task,
+            topic_task,
             return_exceptions=True,
         )
 

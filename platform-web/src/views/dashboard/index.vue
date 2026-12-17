@@ -8,6 +8,7 @@
     >
       <div class="home-dashboard__frame">
         <section class="home-hero">
+          <BrandLake home />
           <div class="home-hero__copy">
             <span>欢迎来到</span>
             <h1>全球变量</h1>
@@ -76,6 +77,7 @@
   import { RightOutlined } from '@ant-design/icons-vue';
   import { PageWrapper } from '@/components/Page';
   import PersonalWorkspace from './workspace/PersonalWorkspace.vue';
+  import BrandLake from '@/components/Brand/BrandLake.vue';
   import { marketOverviewItems } from '@/data/sample/dashboard';
 
   const motionPlot = ref<HTMLElement>();
@@ -104,7 +106,6 @@
     min-height: clamp(480px, 41vw, 680px);
     padding: clamp(58px, 5vw, 92px) var(--home-page-gutter) clamp(44px, 4vw, 72px);
     overflow: hidden;
-    background: url('@/assets/images/home-hero-generated-20260726.png') center / cover no-repeat;
     box-shadow: 0 24px 60px rgb(156 174 195 / 16%);
     gap: clamp(28px, 4vw, 72px);
   }

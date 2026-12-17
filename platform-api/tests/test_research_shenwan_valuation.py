@@ -89,3 +89,16 @@ def test_read_only_projection_preserves_historical_missing_values_and_native_fre
     ]
     static_pe = next(metric for metric in bank["metrics"] if metric["id"] == "peLyr")
     assert static_pe["history"][-1]["value"] == "-1"
+
+    document = valuation.read_artifact(valuation.ARTIFACT)
+    document.update(status="stale", officialLatest={
+        "date": "2026-11-26", "values": {BANK: {"pe": "11", "pb": "0.57"}},
+    })
+    valuation.publish_artifact(valuation.ARTIFACT, document)
+    projected = valuation.read_shenwan_valuation()
+    assert projected["date"] == "2026-11-26"
+    assert projected["status"] == "stale"
+    bank = next(chart for chart in projected["valuationCharts"] if chart["id"] == "801780")
+    metrics = {metric["id"]: metric for metric in bank["metrics"]}
+    assert metrics["pe"]["history"][-1] == {"date": "2026-11-26", "value": "11"}
+    assert metrics["dividend"]["history"][-1]["date"] == "2026-11-25"

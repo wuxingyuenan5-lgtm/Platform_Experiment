@@ -106,10 +106,7 @@
           :curves="capitalProfile.metricCurves"
         />
         <StrategyExecutionRiskPanel
-          v-if="
-            (activeDesk === 'funding' || activeDesk === 'crossSpread') &&
-            activeOverview?.strategyInstanceId
-          "
+          v-if="activeDesk === 'crossSpread' && activeOverview?.strategyInstanceId"
           :key="activeOverview.strategyInstanceId"
           :strategy-instance-id="activeOverview.strategyInstanceId"
         />

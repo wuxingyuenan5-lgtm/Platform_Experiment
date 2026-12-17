@@ -747,7 +747,12 @@ export default defineComponent({
             return h(MacroChartViews, {
               label: '短期利率走廊视图',
               views: [
-                { groupId: 'rateCorridor', label: '利率走廊', unitLabel: '%' },
+                {
+                  groupId: 'rateCorridor',
+                  label: '利率走廊',
+                  unitLabel: '%',
+                  initiallyHiddenSeriesIds: ['iorb', 'on_rrp_award', 'tgcr', 'bgcr'],
+                },
                 { groupId: 'fundingSpreads', label: '资金利差', unitLabel: 'bp' },
               ],
             });

@@ -60,13 +60,6 @@
         :refresh-key="refreshKey"
       />
     </KeepAlive>
-    <KeepAlive>
-      <LimitBoardWorkspace
-        v-if="tab === 'limit-board'"
-        :refresh-key="refreshKey"
-        @ready="emit('ready')"
-      />
-    </KeepAlive>
   </section>
 </template>
 <script setup lang="ts">
@@ -93,7 +86,6 @@
   );
   const ThemeResearchWorkspace = defineAsyncComponent(() => import('./ThemeResearchWorkspace.vue'));
   const IndexResearchWorkspace = defineAsyncComponent(() => import('./IndexResearchWorkspace.vue'));
-  const LimitBoardWorkspace = defineAsyncComponent(() => import('./LimitBoardWorkspace.vue'));
   provide('themeResearchAlwaysExpanded', true);
   provide(RESEARCH_HISTORY_RANGE_KEY, true);
   const props = defineProps<{ refreshKey: number }>();
@@ -105,7 +97,6 @@
     { key: 'indices', label: '指数与风格' },
     { key: 'industries', label: '行业研究' },
     { key: 'themes', label: '主题研究' },
-    { key: 'limit-board', label: '打板信息' },
   ];
   const legacyMarket = computed(
     () =>
@@ -123,7 +114,7 @@
   );
   const tab = computed(() => {
     const section = String(route.query.section || '');
-    if (section === 'valuation' || legacyMarket.value) return 'indices';
+    if (section === 'valuation' || section === 'rebalance' || legacyMarket.value) return 'indices';
     if (section === 'crowding') return 'themes';
     return tabs.some((item) => item.key === section) ? section : 'industries';
   });
@@ -244,9 +235,10 @@
     void router.replace({ query: { ...route.query, themeIndustry: undefined } });
   }
   watch(
-    () => [props.refreshKey, tab.value === 'limit-board'] as const,
-    ([, limitBoard], previous) => {
-      if (!limitBoard) void load(previous !== undefined && props.refreshKey !== previous[0]);
+    () => [props.refreshKey, route.query.view !== 'themes'] as const,
+    ([, inactive], previous) => {
+      if (!inactive) void load(previous !== undefined && props.refreshKey !== previous[0]);
+      else controller?.abort();
     },
     { immediate: true },
   );
@@ -257,7 +249,7 @@
   });
   useDashboardRefresh(() => load(true), {
     immediate: false,
-    enabled: () => tab.value !== 'limit-board' && !loading.value,
+    enabled: () => route.query.view === 'themes' && !loading.value,
   });
   onBeforeUnmount(() => {
     controller?.abort();

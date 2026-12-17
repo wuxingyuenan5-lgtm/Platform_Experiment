@@ -195,6 +195,7 @@ export type LocalWidgetKey =
 export const commodityCapitalTabs = [
   { key: 'etf', label: 'ETF流向' },
   { key: 'central-banks', label: '央行信息' },
+  { key: 'oil-products', label: '原油与成品油' },
 ] as const;
 
 export const commodityDerivativeTabs = [
@@ -257,7 +258,6 @@ export interface ResearchModule {
 }
 
 const tvBase = {
-  colorTheme: 'light',
   locale: 'zh_CN',
   autosize: true,
 };
@@ -280,7 +280,6 @@ function advancedChart(
       symbol,
       interval: 'D',
       timezone: 'Asia/Shanghai',
-      theme: 'light',
       style: '1',
       allow_symbol_change: true,
       hide_side_toolbar: true,
@@ -1284,22 +1283,22 @@ const chinaMacroSections: Record<string, Array<[string, string, LocalWidgetKey]>
     ['中国外汇储备', '国家外汇储备 · 亿美元', 'macro-cn-reserves'],
   ],
   'macro-rates': [
+    ['中国国债收益率', '财政部中国国债收益率曲线 · 2年 / 10年 / 30年', 'macro-cn-treasury'],
     ['中国政策利率与回购资金面', '央行7天逆回购中标利率 / DR001 / DR007', 'macro-cn-policy-rates'],
     [
       '中国政策定价与银行间利率',
       'LPR 1年 / 5年以上；Shibor 隔夜 / 1周 / 3月（无担保拆借）',
       'macro-cn-rates',
     ],
-    ['中国国债收益率', '财政部中国国债收益率曲线 · 2年 / 10年 / 30年', 'macro-cn-treasury'],
   ],
   'macro-growth': [
-    ['中国 GDP 与工业生产', 'GDP累计同比 / 规上工业增加值同比', 'macro-cn-growth'],
+    ['中国 GDP 与工业生产', '', 'macro-cn-growth'],
     ['中国景气调查', '制造业 PMI / 非制造业商务活动指数 · 50为荣枯线', 'macro-cn-pmi'],
-    ['中国社会消费品零售总额', '当月金额（2月为1—2月合计） / 同比 · 亿元 / %', 'macro-cn-retail'],
-    ['中国投资结构', '固定资产 / 制造业 / 基建 / 民间投资累计同比', 'macro-cn-investment'],
-    ['中国房地产周期', '开发投资 / 商品房销售面积与金额 / 新开工面积累计同比', 'macro-cn-property'],
+    ['中国社会消费品零售总额', '', 'macro-cn-retail'],
+    ['中国投资结构', '', 'macro-cn-investment'],
+    ['中国房地产周期', '', 'macro-cn-property'],
     ['中国进出口', '出口 / 进口金额同比 · 美元口径', 'macro-cn-trade'],
-    ['中国城镇就业', '全国 / 31个大城市城镇调查失业率', 'macro-cn-labor'],
+    ['中国城镇就业', '', 'macro-cn-labor'],
     [
       '中国分年龄就业',
       '16–24 / 25–29 / 30–59岁，不含在校生；新口径自2023年12月起',
@@ -1311,13 +1310,9 @@ const chinaMacroSections: Record<string, Array<[string, string, LocalWidgetKey]>
     ['中国新增信贷', '当月新增人民币贷款 / 社会融资规模增量 · 亿元', 'macro-cn-credit'],
   ],
   'macro-inflation': [
-    [
-      '中国居民与工业价格',
-      'CPI / PPI 同比 · 关注内需价格、工业出厂价格及通缩压力',
-      'macro-cn-inflation',
-    ],
-    ['中国消费价格分项', '核心 / 食品 / 非食品CPI同比', 'macro-cn-price-details'],
-    ['中国工业价格分项', 'PPI生产资料 / 生活资料同比', 'macro-cn-ppi-details'],
+    ['中国居民与工业价格', '', 'macro-cn-inflation'],
+    ['中国消费价格分项', '', 'macro-cn-price-details'],
+    ['中国工业价格分项', '', 'macro-cn-ppi-details'],
   ],
   'macro-risk-appetite': [
     [

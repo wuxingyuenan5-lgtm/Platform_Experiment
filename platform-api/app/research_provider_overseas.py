@@ -615,7 +615,7 @@ def _tenor_label(days: int) -> str:
     return "1Y"
 
 
-# 主要时段桶（数据.rtatrade.xyz 风格），dte 范围按 Deribit 月度到期日实测覆盖：
+# 主要期限分组，DTE 范围按 Deribit 月度到期日实测覆盖：
 # - 1M: 次月到期 ~21-49 天
 # - 3M: 季月到期 ~50-129 天
 # - 6M: 半年期 ~130-219 天

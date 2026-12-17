@@ -86,7 +86,3 @@ export function weeklyDetailGroup(section: string, id: string): string {
       return '';
   }
 }
-
-export function hasWeeklyDetail(section: string, group: string): boolean {
-  return section === 'macro-liquidity' && group === 'cn';
-}

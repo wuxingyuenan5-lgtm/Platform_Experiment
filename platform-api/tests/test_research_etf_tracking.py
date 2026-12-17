@@ -268,12 +268,20 @@ def test_new_closed_session_bypasses_recent_success_but_pending_source_keeps_bac
 
 
 @pytest.mark.parametrize(
-    "status,minutes,expected_pending",
-    [("partial", 9, None), ("partial", 10, True), ("error", 10, True),
-     ("ready", 10, None), ("ready", 360, False)],
+    "status,minutes,force,expected_pending",
+    [
+        (status, minutes, False, None)
+        for status in ("partial", "error", "ready")
+        for minutes in (10, 359)
+    ] + [
+        ("partial", 360, False, True),
+        ("error", 360, False, True),
+        ("ready", 360, False, False),
+        ("partial", 1, True, False),
+    ],
 )
-def test_pending_daily_retry_is_ten_minutes_and_complete_maintenance_is_six_hours(
-    monkeypatch, status, minutes, expected_pending
+def test_daily_refresh_six_hour_window_and_pending_only_retry(
+    monkeypatch, status, minutes, force, expected_pending
 ):
     from datetime import UTC, datetime
     from app import research_etf_native as native
@@ -301,7 +309,7 @@ def test_pending_daily_retry_is_ten_minutes_and_complete_maintenance_is_six_hour
 
     monkeypatch.setattr(native, "refresh", collect)
     monkeypatch.setattr(native, "publish_tracking", lambda *args, **kwargs: [])
-    etf.refresh()
+    etf.refresh(force=force)
     assert calls == ([] if expected_pending is None else [expected_pending])
     if calls:
         assert docs["refresh"]["status"] == "ready"
@@ -309,16 +317,14 @@ def test_pending_daily_retry_is_ten_minutes_and_complete_maintenance_is_six_hour
         assert len(calls) == 1
 
 
-def test_periodic_check_aligns_with_1510_and_ten_minute_retry_due_time():
+@pytest.mark.parametrize("status", ["partial", "error", "ready"])
+def test_periodic_check_aligns_with_1510_and_six_hour_due_time(status):
     from datetime import UTC, datetime
 
     assert etf._next_check_seconds(datetime(2026, 11, 4, 7, 9, 40, tzinfo=UTC), {}) == 20
-    assert etf._next_check_seconds(datetime(2026, 11, 4, 8, 7, tzinfo=UTC), {
-        "status": "partial", "attemptedAt": "2026-11-04T08:00:00+00:00"
-    }) == 180
-    assert etf._next_check_seconds(datetime(2026, 11, 4, 8, 7, tzinfo=UTC), {
-        "status": "ready", "attemptedAt": "2026-11-04T08:00:00+00:00"
-    }) == 300
+    last = {"status": status, "attemptedAt": "2026-11-04T08:00:00+00:00"}
+    assert etf._next_check_seconds(datetime(2026, 11, 4, 8, 7, tzinfo=UTC), last) == 300
+    assert etf._next_check_seconds(datetime(2026, 11, 4, 13, 57, tzinfo=UTC), last) == 180
 
 
 def test_1510_new_target_bypasses_a_one_minute_old_attempt_and_old_source_date_is_not_ready(monkeypatch):

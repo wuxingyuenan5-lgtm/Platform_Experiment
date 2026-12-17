@@ -92,7 +92,7 @@
           >
         </nav>
         <div v-if="activeCategory === 'macro' && activeView === 'cycles'" class="cycle-navigation">
-          <h2>周期分析</h2>
+          <h2>周期分析 <small class="pending-detail">待开发</small></h2>
           <nav aria-label="周期分析分类">
             <RouterLink
               v-for="item in macroCycleViews"
@@ -234,20 +234,27 @@
           :local-chart-widget="LocalChartWidget"
           :trading-view-widget="TradingViewWidget"
           :widget-error-boundary="WidgetErrorBoundary"
-        />
-        <EventValidationCalendar
-          v-if="activeCategory === 'macro' && activeView === 'macro-market'"
-        />
+        >
+          <template #leading-chart>
+            <EconomicIndicators
+              v-if="activeView === 'macro-rates' && activeDetailGroup === 'cn'"
+              topic="bond-spread"
+            />
+          </template>
+        </HedgeResearchModule>
         <MarketSeasonalityPanel
           v-if="activeView === 'cycles' && cycleSection === 'crypto'"
           market="crypto"
         />
-        <WeeklyIndicatorSupplement
-          v-if="isMacroDetail && hasWeeklyDetail(activeView, activeDetailGroup)"
-          :key="'weekly-' + workspaceView"
-          :detail-group="activeDetailGroup"
-          :section="activeView"
-        />
+        <template v-if="isMacroDetail">
+          <EconomicIndicators
+            v-if="activeView === 'macro-liquidity' && activeDetailGroup === 'cn'"
+            topic="deposits"
+          />
+          <ChinaEconomyDetails
+            v-else-if="activeView === 'macro-growth' && activeDetailGroup === 'cn'"
+          />
+        </template>
         <VisibleChart
           v-if="activeCategory === 'crypto' && activeView === 'crypto-market'"
           class="crypto-market-structure"
@@ -268,17 +275,24 @@
   import VisibleChart from './components/VisibleChart';
   import { PageWrapper } from '@/components/Page';
   import CompactSegmentTabs from '@/views/strategy/shared/CompactSegmentTabs.vue';
-  import LocalChartWidget from './charts/LocalChartWidget';
-  import HedgeResearchModule from './components/HedgeResearchModule.vue';
-  import EconomicCalendarPanel from './components/EconomicCalendarPanel.vue';
-  import EventValidationCalendar from './components/EventValidationCalendar.vue';
   import { commodityDerivativeTabs, marketCycleWidgets } from './nativeData/dashboardClean';
   import { macroCycleViews } from './macro/cycleViews';
-  import WealthInformationPanel from './components/WealthInformationPanel.vue';
-  import TradingViewWidget from './components/TradingViewWidget';
   import WidgetErrorBoundary from './components/WidgetErrorBoundary';
-  import { macroDetailGroups, macroDetailWidgets, hasWeeklyDetail } from './macro/detailGroups';
+  import { macroDetailGroups, macroDetailWidgets } from './macro/detailGroups';
   import { useHedgeBoardPage } from './composables/useHedgeBoardPage';
+
+  const LocalChartWidget = defineAsyncComponent(() => import('./charts/LocalChartWidget'));
+  const HedgeResearchModule = defineAsyncComponent(
+    () => import('./components/HedgeResearchModule.vue'),
+  );
+  const EconomicCalendarPanel = defineAsyncComponent(
+    () => import('./components/EconomicCalendarPanel.vue'),
+  );
+
+  const WealthInformationPanel = defineAsyncComponent(
+    () => import('./components/WealthInformationPanel.vue'),
+  );
+  const TradingViewWidget = defineAsyncComponent(() => import('./components/TradingViewWidget'));
 
   const MarketTerminalPage = defineAsyncComponent(
     () => import('./components/MarketTerminalPage.vue'),
@@ -309,6 +323,8 @@
   const MacroExpectationPanel = defineAsyncComponent(
     () => import('./macro/MacroExpectationPanel.vue'),
   );
+  const ChinaEconomyDetails = defineAsyncComponent(() => import('./macro/ChinaEconomyDetails.vue'));
+  const EconomicIndicators = defineAsyncComponent(() => import('./macro/EconomicIndicators.vue'));
   const MacroNarrativePanel = defineAsyncComponent(() => import('./macro/MacroNarrativePanel.vue'));
   const MacroCyclePanel = defineAsyncComponent(() => import('./macro/MacroCyclePanel.vue'));
   const ChinaSixCyclePanel = defineAsyncComponent(() => import('./macro/ChinaSixCyclePanel.vue'));
@@ -345,9 +361,6 @@
   const ChinaLiquidityPanel = defineAsyncComponent(() => import('./macro/ChinaLiquidityPanel.vue'));
   const LiquidityDashboard = defineAsyncComponent(() => import('./macro/LiquidityDashboard.vue'));
   const GlobalMoneyPanel = defineAsyncComponent(() => import('./macro/GlobalMoneyPanel.vue'));
-  const WeeklyIndicatorSupplement = defineAsyncComponent(
-    () => import('./macro/WeeklyIndicatorSupplement.vue'),
-  );
   const route = useRoute();
   const router = useRouter();
   const cycleMarkets = [
@@ -389,7 +402,9 @@
   watch(
     () => [activeCategory.value, route.query.view, route.query.subsection],
     ([category, view, subsection]) => {
-      if (category === 'macro' && view === 'narratives' && subsection === 'rotation') {
+      if (category === 'gold' && view === 'oil-products') {
+        void router.replace({ query: { view: 'gold-flows', subsection: 'oil-products' } });
+      } else if (category === 'macro' && view === 'narratives' && subsection === 'rotation') {
         void router.replace({
           query: { view: 'cycles', section: 'macro', subsection: 'relationships' },
         });
@@ -448,7 +463,7 @@
         { key: 'macro-market', label: '市场总览' },
         { key: 'narratives', label: '宏观主题' },
         { key: 'macro-details', label: '宏观详情' },
-        { key: 'cycles', label: '周期分析' },
+        { key: 'cycles', label: '周期分析', pending: true },
         { key: 'cross-asset-screening', label: '跨资产筛选', pending: true },
         { key: 'viewpoints', label: '观点跟踪', pending: true },
         { key: 'global', label: '全球市场' },

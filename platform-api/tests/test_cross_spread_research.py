@@ -6,6 +6,7 @@ from app.auth import permission_for_request
 from app.database import initialize_database
 from app.strategy_research_database import connection
 from app.strategy_research_policy import cross_spread_scenario
+from app.strategy_cross_spread_carry import cross_spread_carry
 from app.strategy_research_projection import DAY_MS, cross_spread_history
 from app.strategy_research_schemas import CrossSpreadScenario
 
@@ -64,11 +65,12 @@ def test_close_history_excludes_quote_observations_and_unmatched_candles():
     assert data["windowStart"] == now - 30 * DAY_MS
     assert data["archiveThrough"] is None
     assert data["points"] == data["closePoints"] == []
+    assert data["referenceMt5Close"] is None
     assert data["distribution"]["sampleCount"] == 0
     assert data["distribution"]["p50"] is None
     assert data["bucketMs"] == 900_000
     assert cross_spread_history("30d", now, "5m")["bucketMs"] == 300_000
-    assert cross_spread_history("30d", now, "1d")["sessionDistribution"] is None
+    assert cross_spread_history("30d", now, "1d")["distribution"]["mean"] is None
     assert cross_spread_history("90d", now)["windowStart"] == now - 90 * DAY_MS
     assert cross_spread_history("all", now)["windowStart"] == now
     assert cross_spread_history("3y", now)["windowStart"] == int(
@@ -135,6 +137,7 @@ def test_synchronised_closes_own_chart_and_distribution():
         db.executemany("INSERT INTO research_strategy_projection VALUES(?,?,?,?)", values)
     data = cross_spread_history("all", now, "5m")
     assert data["windowStart"] == close_at
+    assert data["referenceMt5Close"] == "4171.20"
     assert data["closePoints"] == [
         {
             "at": close_at,
@@ -146,7 +149,9 @@ def test_synchronised_closes_own_chart_and_distribution():
     assert data["points"] == []
     assert data["distribution"]["sampleCount"] == 1
     assert Decimal(data["distribution"]["p50"]) == Decimal("8.85")
-    assert sum(row["sampleCount"] for row in data["sessionDistribution"].values()) == 1
+    assert data["distribution"]["mean"] == "8.85"
+    assert Decimal(data["distribution"]["stdDev"]) == Decimal(0)
+    assert data["distribution"]["latestPercentile"] == "0.5"
     assert data["archiveThrough"] == close_at
 
 
@@ -193,3 +198,40 @@ def test_cross_spread_modes_keep_a_weekend_distinct_from_missing_open_quotes():
     assert not filtered["closePoints"][1].get("breakBefore")
     assert raw["distribution"]["sampleCount"] == len(matched) + 1
     assert filtered["distribution"]["sampleCount"] == 3
+
+
+def test_carry_uses_broker_wednesday_cutoff_and_annualizes_only_complete_windows():
+    initialize_database()
+    # Wednesday 24:00 UTC+2 lands on Thursday 06:00 in Beijing.
+    stamp = int(datetime(2026, 12, 9, 22, tzinfo=UTC).timestamp() * 1000)
+    spec = {
+        "observedAt": "2026-12-09T21:50:00+00:00",
+        "long": "-100", "short": "30", "mode": 1, "rolloverDay": 3,
+        "weekday": 3, "settlesAt": stamp, "point": "0.01",
+        "contractSize": "100", "referencePrice": "4000",
+    }
+    start = int(datetime(2026, 12, 9, 16, tzinfo=UTC).timestamp() * 1000)
+    with connection() as db:
+        db.execute("INSERT INTO research_strategy_projection VALUES(?,?,?,?)",
+                   ("mt5_inventory_fee", "XAUUSD+", start - 86_400_000, json.dumps(spec)))
+        db.executemany(
+            "INSERT INTO research_strategy_projection VALUES(?,?,?,?)",
+            [("funding_settlement", "XAUTUSDT", start + i * 14_400_000,
+              json.dumps({"payload": {"fundingRate": "0.0001",
+                          "fundingRateTimestamp": str(start + i * 14_400_000)},
+                          "quality": []})) for i in range(6)],
+        )
+
+    report = cross_spread_carry(datetime(2026, 12, 11, 3, tzinfo=UTC))
+    assert report["through"] == "2026-12-10"
+    day, week, *_ = report["windows"]
+    assert day["funding"]["long"] == "-0.0006"
+    assert day["funding"]["short"] == "0.0006"
+    assert day["funding"]["status"] == "complete"
+    assert Decimal(day["inventory"]["long"]) == Decimal("-0.00075")
+    assert Decimal(day["inventory"]["short"]) == Decimal("0.000225")
+    assert Decimal(day["inventory"]["annualizedLong"]) == Decimal("-0.27375")
+    assert week["inventory"]["status"] == "partial"
+    assert week["inventory"]["observed"] == 1
+    assert week["inventory"]["expected"] == 5
+    assert week["inventory"]["annualizedLong"] is None

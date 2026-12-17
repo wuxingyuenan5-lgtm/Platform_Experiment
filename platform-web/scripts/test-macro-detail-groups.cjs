@@ -14,7 +14,7 @@ function load(relative) {
   return exports;
 }
 const { researchModules } = load('nativeData/dashboardClean.ts');
-const { macroDetailGroups, macroDetailIncludes, macroDetailWidgets, weeklyDetailGroup, hasWeeklyDetail } =
+const { macroDetailGroups, macroDetailIncludes, macroDetailWidgets, weeklyDetailGroup } =
   load('macro/detailGroups.ts');
 const { getMacroDetailLayout } = load('macro/detailLayout.ts');
 const sections = researchModules.find((m) => m.id === 'macro').sections;
@@ -39,23 +39,11 @@ test('visible macro detail widgets have exactly one group and at most three choi
     for (const group of groups) assert.ok(widgets.some(group.includes), `${id}: ${group.key}`);
   }
 });
-test('weekly reports remain visible only in China liquidity', () => {
-  for (const [section, id, expected] of [
-    ['macro-liquidity', 'omo_net', 'cn'],
-  ]) {
-    assert.equal(weeklyDetailGroup(section, id), expected);
-    assert.ok(hasWeeklyDetail(section, expected));
-    assert.ok(macroDetailGroups[section].some((group) => group.key === expected));
-  }
-  for (const section of ['macro-growth', 'macro-risk-appetite']) {
-    for (const { key } of macroDetailGroups[section]) {
-      assert.equal(hasWeeklyDetail(section, key), false);
-    }
-  }
-  assert.equal(hasWeeklyDetail('macro-inflation', 'cn'), false);
-  assert.equal(hasWeeklyDetail('macro-inflation', 'other'), false);
-  assert.equal(hasWeeklyDetail('macro-fx', ''), false);
-  assert.equal(hasWeeklyDetail('macro-liquidity', 'global'), false);
+test('China rates starts with treasury yields and global M2 stays in global liquidity', () => {
+  const rates = sections.find(({ id }) => id === 'macro-rates');
+  const keys = macroDetailWidgets(rates, sections, 'cn').map((widget) => widget.localKey);
+  assert.equal(keys[0], 'macro-cn-treasury');
+  assert.equal(keys.filter((key) => key === 'macro-cn-treasury').length, 1);
   assert.equal(weeklyDetailGroup('macro-liquidity', 'us_m2_yoy'), 'global');
 });
 

@@ -332,6 +332,15 @@ class MarketDetailProvider:
         # its final daily candle. Admit that native quote only at the matching
         # completed session boundary, never a last intraday/after-hours price.
         quote_flags = []
+        # Spot pairs can be rounded to zero by a daily feed. Leave an explicit gap
+        # and keep the rejected source values in backfill provenance, never as returns.
+        rejected_spot_closes = {}
+        if symbol.endswith("-USD"):
+            rejected_spot_closes = {day: str(value) for day, value in points.items() if value <= 0}
+            for day in rejected_spot_closes:
+                del points[day]
+            if rejected_spot_closes:
+                quote_flags.append("nonpositive_usd_spot_close")
         regular_end = ((meta.get("currentTradingPeriod") or {}).get("regular") or {}).get("end")
         quote_time = meta.get("regularMarketTime")
         if (
@@ -455,6 +464,7 @@ class MarketDetailProvider:
                 "as_of": as_of,
                 **metadata,
                 "quote_quality_flags": quote_flags,
+                "rejected_spot_closes": rejected_spot_closes,
                 "minute_close_dates": minute_close_dates,
                 "closed_volume": closed_volume,
                 "closed_volume_date": completed[-1] if closed_volume is not None else None,

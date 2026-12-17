@@ -14,6 +14,7 @@ from app.research_data_schemas import (
     ShenwanMembership,
     ShortTermEmotionSnapshot,
 )
+from app.research_provider_a_share import MARKET_DETAIL_DEFINITIONS
 
 CODES = ["600519", "000858", "300750", "300308", "00700"]
 NAMES = ["贵州茅台", "五粮液", "宁德时代", "中际旭创", "腾讯控股"]
@@ -47,15 +48,15 @@ class AShareFixtureProvider:
             for i, day in enumerate(dates)
         ]
 
-    async def index_snapshots(self) -> list[AShareIndexSnapshot]:
+    async def index_snapshots(
+        self, definitions: tuple[tuple[str, str, str], ...] = MARKET_DETAIL_DEFINITIONS
+    ) -> list[AShareIndexSnapshot]:
         await self._check("indices")
-        codes = ["000001", "000016", "000300", "000852", "399006", "000688", "931071", "931238", "932082", "H30590"]
-        names = ["上证综指", "上证50", "沪深300", "中证1000", "创业板指", "科创50", "AI", "金股", "医药", "机器人"]
         return [
             AShareIndexSnapshot(
                 code=code,
-                name=names[i],
-                source_symbol=code,
+                name=name,
+                source_symbol=symbol,
                 close=Decimal(3000 + i * 100),
                 return_1d_pct=Decimal(i - 3),
                 return_1w_pct=Decimal(i + 2),
@@ -66,7 +67,7 @@ class AShareFixtureProvider:
                 spark=[point.close for point in self.history(code)[-30:]],
                 history=self.history(code),
             )
-            for i, code in enumerate(codes)
+            for i, (code, name, symbol) in enumerate(definitions)
         ]
 
     async def a_share_spot(self) -> list[AShareTurnoverStock]:

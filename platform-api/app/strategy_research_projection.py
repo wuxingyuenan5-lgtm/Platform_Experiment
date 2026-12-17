@@ -52,6 +52,24 @@ HISTORY_BUCKETS = {
 HISTORY_WINDOW_DAYS = {"7d": 7, "30d": 30, "90d": 90}
 
 
+def compact_borrow_profile(row):
+    payload = row.get("payload") or {}
+    result = payload.get("result") or {}
+    tiers = [
+        {
+            "vipLevel": tier.get("vipLevel"),
+            "list": [
+                {key: item[key] for key in ("currency", "vipLevel", "hourlyBorrowRate", "timestamp") if key in item}
+                for item in tier.get("list", [])
+                if item.get("currency") == "USDT"
+            ],
+        }
+        for tier in result.get("vipCoinList", [])
+        if tier.get("vipLevel") in ("No VIP", "VIP 0", "0")
+    ]
+    return {**row, "payload": {"result": {"vipCoinList": tiers}}}
+
+
 def history_window_start(window, now_ms):
     if window == "3y":
         today = datetime.fromtimestamp(now_ms / 1000, UTC)
@@ -119,8 +137,10 @@ def cross_spread_history(window, now_ms, resolution="15m", mode="initial"):
     close_points = []
     values = []
     previous = None
+    reference_mt5_close = None
     for bucket in sorted(samples):
         stamp, perpetual, broker, source, carried_at = samples[bucket]
+        reference_mt5_close = str(broker)
         spread = Decimal(perpetual) - Decimal(broker)
         values.append(spread)
         point = {"at": stamp, "bucket": bucket, "spread": str(spread),
@@ -134,22 +154,8 @@ def cross_spread_history(window, now_ms, resolution="15m", mode="initial"):
                 point["breakBefore"] = True
         close_points.append(point)
         previous = bucket
-    session_distribution = None
-    if bucket_ms <= HOUR_MS:
-        sessions = {"asia": [], "europe": [], "us": []}
-        for row, spread in zip(close_points, values, strict=True):
-            hour = ((row["at"] - 1) // HOUR_MS + 8) % 24
-            session = "asia" if 8 <= hour < 16 else "europe" if 16 <= hour < 21 else "us"
-            sessions[session].append(spread)
-        session_distribution = {
-            session: {
-                "sampleCount": len(items),
-                "p10": quantile(items, ".1"),
-                "p50": quantile(items, ".5"),
-                "p90": quantile(items, ".9"),
-            }
-            for session, items in sessions.items()
-        }
+    mean = sum(values) / len(values) if values else None
+    variance = sum((value - mean) ** 2 for value in values) / len(values) if values else None
     return {
         "windowStart": lo,
         "windowEnd": now_ms,
@@ -158,7 +164,7 @@ def cross_spread_history(window, now_ms, resolution="15m", mode="initial"):
         if mode == "raw" and close_points else (last[0] if last else None),
         "points": [],
         "closePoints": close_points,
-        "sessionDistribution": session_distribution,
+        "referenceMt5Close": reference_mt5_close,
         "distribution": {
             "sampleCount": len(values),
             "p10": quantile(values, ".1"),
@@ -166,6 +172,14 @@ def cross_spread_history(window, now_ms, resolution="15m", mode="initial"):
             "p50": quantile(values, ".5"),
             "p75": quantile(values, ".75"),
             "p90": quantile(values, ".9"),
+            "mean": str(mean) if mean is not None else None,
+            "stdDev": str(variance.sqrt()) if variance is not None else None,
+            "minimum": str(min(values)) if values else None,
+            "maximum": str(max(values)) if values else None,
+            "latestPercentile": str(
+                Decimal(sum(x < values[-1] for x in values) * 2 + sum(x == values[-1] for x in values))
+                / (2 * len(values))
+            ) if values else None,
         },
     }
 
@@ -223,8 +237,8 @@ def _funding_candle_points(entity, lo, hi, bucket):
 def _last_per_bucket(values, bucket):
     result = {}
     for stamp, value in sorted(values.items()):
-        result[(stamp - 1) // bucket * bucket] = value
-    return result
+        result[(stamp - 1) // bucket] = (stamp, value)
+    return list(result.values())
 
 
 def _daily_funding_closes(entity, lo, hi):
@@ -262,6 +276,35 @@ def _settlement_buckets(settlements, lo, bucket):
         total, count = totals.get(stamp, (Decimal(0), 0))
         totals[stamp] = (total + Decimal(payload["fundingRate"]), count + 1)
     return [[stamp, str(total), count] for stamp, (total, count) in totals.items()]
+
+
+def funding_board_settlements(hi):
+    stats = {}
+    with read_only_connection() as db:
+        for symbol in FUNDING_RESEARCH_SYMBOLS:
+            entity = symbol + "USDT"
+            latest = db.execute(
+                "SELECT at_ms, json_extract(payload_json, '$.payload.fundingRate') "
+                "FROM research_strategy_projection WHERE kind='funding_settlement' "
+                "AND entity=? AND at_ms<=? ORDER BY at_ms DESC LIMIT 1",
+                (entity, hi),
+            ).fetchone()
+            rows = db.execute(
+                "SELECT at_ms, json_extract(payload_json, '$.payload.fundingRate') "
+                "FROM research_strategy_projection WHERE kind='funding_settlement' "
+                "AND entity=? AND at_ms BETWEEN ? AND ?",
+                (entity, hi - 90 * DAY_MS, hi),
+            )
+            recent = [(stamp, Decimal(rate)) for stamp, rate in rows]
+            summary = {
+                "lastSettledAt": latest[0] if latest else None,
+                "lastSettledRate": latest[1] if latest else None,
+            }
+            for days in (7, 30, 90):
+                rates = [rate for stamp, rate in recent if stamp >= hi - days * DAY_MS]
+                summary[f"total{days}d"] = str(sum(rates)) if rates else None
+            stats[symbol] = summary
+    return stats
 
 
 def funding_research_history(symbol, view, resolution, lo, hi):
@@ -303,7 +346,8 @@ def funding_research_history(symbol, view, resolution, lo, hi):
                 empty_reason = "no_spot_history"
         return {
             "bucketMs": bucket,
-            "basis": [{"at": stamp, "closeBasis": value} for stamp, value in rows.items()],
+            "basis": [{"at": stamp, "closeBasis": value} for stamp, value in rows],
+            "referenceSpotClose": spot[rows[-1][0]] if rows else None,
             "emptyReason": empty_reason,
         }
     linear = _funding_candle_points(perp + ":linear:trade", lo, hi, bucket)
@@ -314,7 +358,7 @@ def funding_research_history(symbol, view, resolution, lo, hi):
         }
         return {
             "bucketMs": bucket,
-            "price": list(_last_per_bucket(linear, bucket).items()),
+            "price": _last_per_bucket(linear, bucket),
             "openInterest": [
                 [stamp, row["openInterest"], linear.get(stamp, daily.get(stamp))]
                 for row in read_projection("funding_research_oi", perp, lo, hi)
@@ -323,6 +367,12 @@ def funding_research_history(symbol, view, resolution, lo, hi):
         }
     if view == "trend":
         settlements = read_projection("funding_settlement", perp, min(lo, hi - 30 * DAY_MS), hi)
+        visible_settlements = [
+            [int(payload["fundingRateTimestamp"]), payload["fundingRate"]]
+            for row in settlements
+            for payload in [row["payload"]]
+            if int(payload["fundingRateTimestamp"]) >= lo
+        ]
         recent = [
             Decimal(r["payload"]["fundingRate"])
             for r in settlements
@@ -337,8 +387,13 @@ def funding_research_history(symbol, view, resolution, lo, hi):
             streak += 1
         return {
             "bucketMs": bucket,
-            "price": [[stamp, value] for stamp, value in _last_per_bucket(linear, bucket).items()],
+            "price": _last_per_bucket(linear, bucket),
             "funding": _settlement_buckets(settlements, lo, bucket),
+            "settlementPoints": visible_settlements,
+            "openInterest": [
+                [int(row["timestamp"]), row["openInterest"]]
+                for row in read_projection("funding_research_oi", perp, lo, hi)
+            ],
             "latestPrice": linear[max(linear)] if linear else None,
             "latestPriceAt": max(linear, default=None),
             "stats": {
@@ -624,7 +679,10 @@ def project_next():
             if kind == "funding_indication":
                 put("funding_minute", symbol, time_ms(r["receivedAt"]) // 60000 * 60000, r)
         elif kind == "borrow_profile":
-            put(kind, "Bybit", time_ms(r.get("observedAt") or r["receivedAt"]) // 60000 * 60000, r)
+            put(
+                kind, "Bybit", time_ms(r.get("observedAt") or r["receivedAt"]) // 60000 * 60000,
+                compact_borrow_profile(r),
+            )
         elif kind == "spread":
             spreads.setdefault(r["pairId"], []).append(r)
     for pair, events in spreads.items():

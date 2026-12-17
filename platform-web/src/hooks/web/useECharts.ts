@@ -1,4 +1,5 @@
 import type { EChartsOption } from 'echarts';
+import type { EChartsType } from 'echarts/core';
 import type { Ref } from 'vue';
 import { useTimeoutFn } from '@vben/hooks';
 import { tryOnUnmounted, useDebounceFn } from '@vueuse/core';
@@ -15,13 +16,28 @@ import {
 import { useEventListener } from '@/hooks/event/useEventListener';
 import { useBreakpoint } from '@/hooks/event/useBreakpoint';
 import echarts from '@/utils/lib/echarts';
+import { withDarkChartContrast } from '@/utils/lib/chartContrast';
 import { useRootSetting } from '@/hooks/setting/useRootSetting';
 import { useMenuSetting } from '@/hooks/setting/useMenuSetting';
 import { motionOptions, useChartReveal } from './chartMotion';
 
+type ChartViewState = Partial<
+  Record<
+    'dataZoom' | 'legend',
+    Array<{
+      start?: number;
+      end?: number;
+      startValue?: number | string;
+      endValue?: number | string;
+      selected?: Record<string, boolean>;
+    }>
+  >
+>;
+
 export function useECharts(
   elRef: Ref<HTMLDivElement>,
   theme: 'light' | 'dark' | 'default' = 'default',
+  onFinished?: (chart: EChartsType) => void,
 ) {
   const { getDarkMode: getSysDarkMode } = useRootSetting();
   const { getCollapsed } = useMenuSetting();
@@ -30,7 +46,8 @@ export function useECharts(
   const getDarkMode = computed(() => {
     return theme === 'default' ? getSysDarkMode.value : theme;
   });
-  let chartInstance: echarts.ECharts | null = null;
+  const useDarkColors = computed(() => getSysDarkMode.value === 'dark' || theme === 'dark');
+  let chartInstance: EChartsType | null = null;
   let resizeFn: Fn = resize;
   const cacheOptions = shallowRef({}) as Ref<EChartsOption>;
   let removeResizeFn: Fn = () => {};
@@ -43,35 +60,23 @@ export function useECharts(
   let nearViewport = typeof IntersectionObserver === 'undefined';
   let renderedWidth = 0;
   let renderedHeight = 0;
+  let previousView: ChartViewState | undefined;
 
   resizeFn = useDebounceFn(resize, 200);
 
   const getOptions = computed(() => {
-    if (getDarkMode.value !== 'dark') {
+    if (!useDarkColors.value) {
       return cacheOptions.value as EChartsOption;
     }
-    return {
-      tooltip: {
-        show: true,
-        backgroundColor: '#3D3F47',
-        borderColor: '#3D3F47',
-        textStyle: {
-          color: '#D1D4DCFF',
-        },
-      },
-      legend: {
-        show: true,
-        icon: 'rect',
-        itemWidth: 12,
-        itemHeight: 2,
-        itemGap: 36,
-        // textStyle: {
-        //   color: '#D1D4DCFF',
-        // },
-      },
-      backgroundColor: 'transparent',
+    return withDarkChartContrast({
+      ...(getDarkMode.value === 'dark'
+        ? {
+            legend: { show: true, icon: 'rect', itemWidth: 12, itemHeight: 2, itemGap: 36 },
+            backgroundColor: 'transparent',
+          }
+        : {}),
       ...cacheOptions.value,
-    } as EChartsOption;
+    });
   });
 
   function initCharts(t = theme) {
@@ -80,7 +85,9 @@ export function useECharts(
       return;
     }
 
-    chartInstance = echarts.init(el, t);
+    const instance = echarts.init(el, t);
+    chartInstance = instance;
+    if (onFinished) instance.on('finished', () => onFinished(instance));
     renderedWidth = el.offsetWidth;
     renderedHeight = el.offsetHeight;
     const { removeEvent } = useEventListener({
@@ -104,6 +111,27 @@ export function useECharts(
     if (!chartInstance || !pending) return;
     reveal.cancel();
     const options = motionOptions(unref(getOptions));
+    if (previousView) {
+      for (const component of ['dataZoom', 'legend'] as const) {
+        const saved = previousView[component];
+        const current = options[component];
+        if (!current || !Array.isArray(saved)) continue;
+        options[component] = (Array.isArray(current) ? current : [current]).map((entry, index) => {
+          const state = saved[index];
+          if (!state) return entry;
+          return component === 'legend'
+            ? { ...entry, selected: state.selected }
+            : {
+                ...entry,
+                start: state.start,
+                end: state.end,
+                startValue: state.startValue,
+                endValue: state.endValue,
+              };
+        });
+      }
+      previousView = undefined;
+    }
     // One atomic replacement removes obsolete series without a separate blank frame.
     chartInstance.setOption(options, { notMerge: clearPending });
     if (!options.animation) void reveal();
@@ -132,18 +160,18 @@ export function useECharts(
     chartInstance.resize({ animation: { duration: 0 } });
   }
 
-  watch(
-    () => getDarkMode.value,
-    (theme) => {
-      if (chartInstance) {
+  watch([getDarkMode, useDarkColors], ([theme], [previousTheme]) => {
+    if (chartInstance) {
+      previousView = chartInstance.getOption() as ChartViewState | undefined;
+      if (theme !== previousTheme) {
         removeResizeFn();
         chartInstance.dispose();
         chartInstance = null;
         initCharts(theme as 'default');
-        setOptions(cacheOptions.value);
       }
-    },
-  );
+      void setOptions(cacheOptions.value);
+    }
+  });
 
   watch(getCollapsed, (_) => {
     useTimeoutFn(() => {
@@ -186,7 +214,7 @@ export function useECharts(
     chartInstance = null;
   });
 
-  function getInstance(): echarts.ECharts | null {
+  function getInstance(): EChartsType | null {
     if (!chartInstance) {
       initCharts(getDarkMode.value as 'default');
     }

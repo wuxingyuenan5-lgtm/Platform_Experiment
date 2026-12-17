@@ -16,11 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backfill_funding_research import backup_research_db, write
 
 from app.config import get_settings
+from app.strategy_cross_spread_history import M5, broker_candle
 from app.strategy_cross_spread_sessions import utc_open
 from app.strategy_research_database import read_only_connection
 
 STEP = 300
-M5 = "XAUUSD+:M5"
 
 
 def read_bars(client):
@@ -181,20 +181,7 @@ def main():
         return
     backup_research_db(args.backup)
     rows = [
-        (
-            "mt5_research_candle",
-            M5,
-            (utc + STEP) * 1000,
-            {
-                "close": str(close),
-                "nativeOpenTime": stamp,
-                "utcOpenTime": utc,
-                "source": "mt5-fixed-account-m5",
-                "server": server,
-                "symbol": "XAUUSD+",
-                "timeConversion": "bybit-server-sunday-dst.v1",
-            },
-        )
+        broker_candle(server, stamp, utc, close)
         for utc, (stamp, close) in mapped.items()
     ]
     inserted = sum(write(rows[index : index + 12_000]) for index in range(0, len(rows), 12_000))

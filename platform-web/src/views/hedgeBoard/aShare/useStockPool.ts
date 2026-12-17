@@ -127,6 +127,15 @@ export function useStockPool() {
     }
   }
 
+  async function toggleFocus(code: string) {
+    if (focusCodes.value.includes(code)) return removeFocus(code);
+    if (focusCodes.value.length >= 200) {
+      operationMessage.value = '近期关注最多200只';
+      return;
+    }
+    await saveFocus([...focusCodes.value, code]);
+  }
+
   async function removeFocus(code: string) {
     await saveFocus(focusCodes.value.filter((value) => value !== code));
   }
@@ -208,6 +217,7 @@ export function useStockPool() {
     load,
     addFocus,
     removeFocus,
+    toggleFocus,
     addBatch,
     removePool,
   };

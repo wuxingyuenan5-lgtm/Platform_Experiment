@@ -99,6 +99,14 @@ def archive_snapshot(market: str, snapshot, run_id: str) -> None:
         write_history_points(run_id, DATASET, points, source="native market-detail source")
 
 
+def _archive_metadata(value):
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, set):
+        return sorted(value)
+    raise TypeError(f"Unsupported price metadata: {type(value).__name__}")
+
+
 async def backfill_market_prices(root: Path) -> dict:
     provider = MarketDetailProvider(timeout_seconds=30, user_agent="VariableGlobalResearch/1.0")
     symbols = sorted(
@@ -146,6 +154,7 @@ async def backfill_market_prices(root: Path) -> dict:
                                 "rows": [[d, str(v)] for d, v in closed],
                             },
                             ensure_ascii=False,
+                            default=_archive_metadata,
                         ),
                         encoding="utf8",
                     )

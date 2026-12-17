@@ -52,7 +52,7 @@
           >
           <div class="vibe-chart-legend">
             <button
-              v-for="(item, index) in series"
+              v-for="(item, index) in displaySeries"
               :key="item.name"
               type="button"
               class="vibe-legend-btn"
@@ -82,18 +82,7 @@
               @blur="hover = null"
               @keydown.left.prevent="moveHover(-1)"
               @keydown.right.prevent="moveHover(1)"
-              @wheel.prevent="
-                reveal.cancel();
-                onWheel($event);
-              "
-              @pointerdown="
-                reveal.cancel();
-                onPointerDown($event);
-              "
-              @pointermove="onPointerMove"
-              @pointerup="onPointerUp"
-              @pointercancel="onPointerUp"
-              @dblclick="onDoubleClick"
+              v-on="navigation"
             >
               <defs>
                 <clipPath :id="clipId">
@@ -279,6 +268,9 @@
   import { useResearchViewState } from '../../composables/researchWorkspace';
   import ChartExpand from '../../components/ChartExpand.vue';
   import { useChartReveal } from '@/hooks/web/chartMotion';
+  import { useRootSetting } from '@/hooks/setting/useRootSetting';
+  import { readableLineColor } from '@/utils/lib/chartContrast';
+  import { useSvgChartNavigation } from '@/utils/lib/svgChartNavigation';
   import { computed, getCurrentInstance, inject, onBeforeUnmount, ref, watch } from 'vue';
   import { useElementSize, useWindowSize } from '@vueuse/core';
   import { overviewSegments } from './overviewSegments';
@@ -319,6 +311,14 @@
     dates: string[];
     series: Series[];
   }>();
+  const { getDarkMode } = useRootSetting();
+  const displaySeries = computed(() =>
+    getDarkMode.value === 'dark'
+      ? props.series.map((item) =>
+          item.type === 'line' ? { ...item, color: readableLineColor(item.color) } : item,
+        )
+      : props.series,
+  );
   const showAlternate = ref(false);
   function showChart() {
     showAlternate.value = false;
@@ -383,6 +383,7 @@
       ? 26
       : 90);
   const preset = ref<number | null>(defaultWindow);
+  let resetPreset = defaultWindow;
   const startIndex = ref(0);
   const endIndex = ref(0);
   const hidden = ref(new Set<number>());
@@ -407,7 +408,6 @@
     right: { domain: [0, 1], manual: false },
   });
   const priceBounds = ref<[number, number]>([0, 1]);
-  const drag = ref<{ region: 'left' | 'right' | 'plot'; x: number; y: number } | null>(null);
   const maxIndex = computed(() => Math.max(0, props.dates.length - 1));
   const start = computed(() =>
     Math.max(0, Math.min(startIndex.value, Math.max(0, endIndex.value - 1))),
@@ -420,7 +420,7 @@
   );
   const shownDates = computed(() => props.dates.slice(start.value, end.value + 1));
   const visible = computed(() =>
-    props.series
+    displaySeries.value
       .map((item, index) => ({ item, index }))
       .filter((entry) => !hidden.value.has(entry.index)),
   );
@@ -621,6 +621,7 @@
     );
   }
   function setPreset(size: number) {
+    resetPreset = size;
     preset.value = size;
     const max = maxIndex.value;
     endIndex.value = max;
@@ -631,79 +632,33 @@
   function resetAxis(axis: 'left' | 'right') {
     axisState.value[axis] = { domain: dataDomain(axis), manual: false };
   }
-  function resetTime() {
-    setPreset(preset.value ?? defaultWindow);
-  }
-  function axisAt(event: MouseEvent | WheelEvent): 'left' | 'right' | 'plot' {
-    const rect = (event.currentTarget as SVGSVGElement).getBoundingClientRect();
-    const px = ((event.clientX - rect.left) / rect.width) * plotWidth.value;
-    return px < left ? 'left' : px > right.value ? 'right' : 'plot';
-  }
-  function onWheel(event: WheelEvent) {
-    const region = axisAt(event);
-    if (region === 'plot') {
-      const span = Math.max(2, end.value - start.value + 1);
-      const next = Math.max(
-        2,
-        Math.min(props.dates.length, span * (event.deltaY > 0 ? 1.12 : 0.88)),
-      );
-      const rect = (event.currentTarget as SVGSVGElement).getBoundingClientRect();
-      const position = ((event.clientX - rect.left) / rect.width) * plotWidth.value;
-      const ratio = Math.max(0, Math.min(1, (position - left) / (right.value - left)));
-      const center = start.value + ratio * (end.value - start.value);
-      startIndex.value = Math.max(0, Math.round(center - ratio * (next - 1)));
-      endIndex.value = Math.min(maxIndex.value, startIndex.value + Math.round(next) - 1);
+  const verticalAxis = (axis: 'left' | 'right') => ({
+    get: () => axisState.value[axis].domain,
+    set: (domain: [number, number] | null) => {
+      if (domain) axisState.value[axis] = { domain, manual: true };
+      else resetAxis(axis);
+    },
+  });
+  const navigation = useSvgChartNavigation({
+    plot: () => ({ left, right: right.value, top, bottom: bottom.value }),
+    x: () => [start.value, end.value],
+    setX: ([first, last]) => {
+      const a = Math.round(first),
+        b = Math.round(last);
+      if (a === start.value && b === end.value) return;
+      startIndex.value = a;
+      endIndex.value = b;
       preset.value = null;
-    } else updateAxis(region, event.deltaY, event.clientY, event.currentTarget as SVGSVGElement);
-  }
-  function updateAxis(
-    axis: 'left' | 'right',
-    delta: number,
-    pointerY: number,
-    element: SVGSVGElement,
-  ) {
-    const current = axisState.value[axis].domain;
-    const rect = element.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (pointerY - rect.top) / rect.height));
-    const factor = delta > 0 ? 1.12 : 0.88;
-    const range = current[1] - current[0];
-    const anchor = current[1] - ratio * range;
-    const nextRange = range * factor;
-    axisState.value[axis] = {
-      domain: [anchor - (1 - ratio) * nextRange, anchor + ratio * nextRange],
-      manual: true,
-    };
-  }
-  function onPointerDown(event: PointerEvent) {
-    const region = axisAt(event);
-    drag.value = { region, x: event.clientX, y: event.clientY };
-    (event.currentTarget as SVGSVGElement).setPointerCapture(event.pointerId);
-  }
-  function onPointerMove(event: PointerEvent) {
-    if (!drag.value) return;
-    const dx = event.clientX - drag.value.x;
-    const dy = event.clientY - drag.value.y;
-    if (drag.value.region === 'plot') {
-      const span = end.value - start.value;
-      const shift = Math.round((-dx / 1024) * span);
-      startIndex.value = Math.max(0, Math.min(maxIndex.value - span, start.value + shift));
-      endIndex.value = Math.min(maxIndex.value, startIndex.value + span);
-      for (const axis of ['left', 'right'] as const) {
-        const [min, max] = axisState.value[axis].domain;
-        const shift = ((max - min) * dy) / (bottom.value - top);
-        axisState.value[axis] = { domain: [min + shift, max + shift], manual: true };
-      }
-    } else updateAxis(drag.value.region, dy, event.clientY, event.currentTarget as SVGSVGElement);
-    drag.value = { ...drag.value, x: event.clientX, y: event.clientY };
-  }
-  function onPointerUp() {
-    drag.value = null;
-  }
-  function onDoubleClick(event: MouseEvent) {
-    const region = axisAt(event);
-    if (region === 'left' || region === 'right') resetAxis(region);
-    else resetTime();
-  }
+    },
+    xLimit: () => [0, maxIndex.value],
+    resetX: () => setPreset(resetPreset),
+    left: verticalAxis('left'),
+    right: { ...verticalAxis('right'), enabled: () => Boolean(props.rightLabel) },
+    onChange: () => {
+      reveal.cancel();
+      hover.value = null;
+    },
+  });
   function onRangeWheel(event: WheelEvent) {
     const span = Math.max(2, end.value - start.value + 1);
     const next = Math.max(
@@ -742,6 +697,7 @@
       if (!restored && props.dates.length && remembered.value) {
         const saved = remembered.value;
         preset.value = saved.preset;
+        if (saved.preset != null) resetPreset = saved.preset;
         const a = props.dates.findIndex((d) => d >= saved.start);
         const z = props.dates.findIndex((d) => d >= saved.end);
         startIndex.value = Math.max(0, a);
@@ -912,7 +868,7 @@
   .vibe-chart-range__viewport polyline {
     stroke-width: 1.2;
     stroke-linecap: round;
-    stroke: rgb(137 167 233 / 80%);
+    stroke: var(--chart-range-handle, rgb(137 167 233 / 80%));
     fill: none;
     stroke-linejoin: round;
   }
@@ -929,17 +885,17 @@
   .vibe-chart-range__rail {
     right: 0;
     left: 0;
-    border: 1px solid rgb(192 205 227 / 92%);
-    background: rgb(225 235 252 / 30%);
-    box-shadow: inset 0 1px 1px rgb(255 255 255 / 72%);
+    border: 1px solid var(--chart-range-border, rgb(192 205 227 / 92%));
+    background: var(--chart-range-track, rgb(225 235 252 / 30%));
+    box-shadow: inset 0 1px 1px var(--chart-range-inset, rgb(255 255 255 / 72%));
   }
 
   .vibe-chart-range__selection {
     left: var(--range-start);
     width: max(4%, calc(var(--range-end) - var(--range-start)));
-    border: 1px solid rgb(142 171 235 / 88%);
-    background: rgb(202 218 251 / 45%);
-    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 35%);
+    border: 1px solid var(--chart-range-border, rgb(142 171 235 / 88%));
+    background: var(--chart-range-selection, rgb(202 218 251 / 45%));
+    box-shadow: inset 0 0 0 1px var(--chart-range-inset, rgb(255 255 255 / 35%));
     pointer-events: none;
   }
 
@@ -971,9 +927,9 @@
     height: 14px;
     margin-top: -1px;
     appearance: none;
-    border: 1px solid rgb(146 171 230 / 90%);
+    border: 1px solid var(--chart-range-handle, rgb(146 171 230 / 90%));
     border-radius: 999px;
-    background: #fff;
+    background: var(--chart-range-handle, #fff);
     box-shadow: 0 1px 2px rgb(124 145 186 / 20%);
     cursor: ew-resize;
     pointer-events: auto;
@@ -982,9 +938,9 @@
   .vibe-chart-range__thumb::-moz-range-thumb {
     width: 6px;
     height: 14px;
-    border: 1px solid rgb(146 171 230 / 90%);
+    border: 1px solid var(--chart-range-handle, rgb(146 171 230 / 90%));
     border-radius: 999px;
-    background: #fff;
+    background: var(--chart-range-handle, #fff);
     box-shadow: 0 1px 2px rgb(124 145 186 / 20%);
     cursor: ew-resize;
     pointer-events: auto;
@@ -1012,7 +968,7 @@
 
   .chart-grid {
     stroke-dasharray: 3 5;
-    stroke: var(--strategy-border, #d9e3ee);
+    stroke: var(--chart-grid-line, var(--strategy-border, #d9e3ee));
   }
 
   .vibe-chart-line {
@@ -1029,11 +985,11 @@
     top: 6px;
     right: 8%;
     padding: 10px 13px;
-    border: 1px solid #d9e3ee;
+    border: 1px solid var(--hair, #d9e3ee);
     border-radius: 8px;
-    background: rgb(255 255 255 / 96%);
+    background: var(--paper, #fff);
     box-shadow: 0 4px 16px rgb(20 40 70 / 8%);
-    color: #354d68;
+    color: var(--ink, #354d68);
     font-size: 12px;
     pointer-events: none;
   }

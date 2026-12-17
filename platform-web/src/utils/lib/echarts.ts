@@ -1,4 +1,5 @@
 import * as echarts from 'echarts/core';
+import { installCartesianGestures, standardizeCartesianZoom } from './cartesianChartNavigation';
 
 import {
   BarChart,
@@ -28,6 +29,7 @@ import {
   CalendarComponent,
   GraphicComponent,
   DatasetComponent,
+  MarkLineComponent,
   MarkPointComponent,
 } from 'echarts/components';
 
@@ -59,7 +61,16 @@ echarts.use([
   ScatterChart,
   GaugeChart,
   CandlestickChart,
+  MarkLineComponent,
   MarkPointComponent,
 ]);
 
-export default echarts;
+echarts.registerPreprocessor(standardizeCartesianZoom);
+
+const init: typeof echarts.init = (...args) => {
+  const chart = echarts.init(...args);
+  installCartesianGestures(chart);
+  return chart;
+};
+
+export default { ...echarts, init };

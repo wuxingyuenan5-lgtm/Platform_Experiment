@@ -3,13 +3,26 @@ const test = require('node:test');
 const vue = require('vue');
 const createLoader = require('./load-strategy-module.cjs');
 
-function fixture({ motion = false } = {}) {
+function loadSsrECharts() {
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(global, 'navigator');
+  try {
+    Object.defineProperty(global, 'navigator', { value: undefined, configurable: true });
+    return require('echarts');
+  } finally {
+    if (navigatorDescriptor) Object.defineProperty(global, 'navigator', navigatorDescriptor);
+    else delete global.navigator;
+  }
+}
+
+function fixture({ motion = false, chartTheme = 'default' } = {}) {
   const hooks = {};
+  const systemTheme = vue.ref('light');
   const calls = { init: 0, set: [], replace: [], clear: 0, resize: 0, dispose: 0, timers: 0, reveals: [] };
   const element = { offsetWidth: 640, offsetHeight: 0, querySelectorAll: () => [],
     animate: (frames, options) => { calls.reveals.push({ frames, options }); return { cancel() {} }; },
   };
   const instance = {
+    getOption: () => ({ dataZoom: [{ start: 25, end: 90 }], legend: [{ selected: { Price: false } }] }),
     clear: () => calls.clear++,
     setOption: (options, replace) => {
       calls.set.push(options);
@@ -20,6 +33,7 @@ function fixture({ motion = false } = {}) {
   };
   const scope = vue.effectScope();
   const load = createLoader({
+    'echarts/core': { color: loadSsrECharts().color },
     vue: {
       ...vue,
       getCurrentInstance: () => (motion ? {} : null),
@@ -39,7 +53,7 @@ function fixture({ motion = false } = {}) {
       useBreakpoint: () => ({ widthRef: vue.ref(1200), screenEnum: { MD: 768 } }),
     },
     '@/hooks/setting/useRootSetting': {
-      useRootSetting: () => ({ getDarkMode: vue.ref('light') }),
+      useRootSetting: () => ({ getDarkMode: systemTheme }),
     },
     '@/hooks/setting/useMenuSetting': {
       useMenuSetting: () => ({ getCollapsed: vue.ref(false) }),
@@ -52,12 +66,13 @@ function fixture({ motion = false } = {}) {
     },
   });
   global.window = {};
-  const chart = scope.run(() => load('src/hooks/web/useECharts.ts').useECharts(vue.ref(element)));
+  const chart = scope.run(() => load('src/hooks/web/useECharts.ts').useECharts(vue.ref(element), chartTheme));
   return {
     chart,
     calls,
     hooks,
     element,
+    systemTheme,
     close: () => {
       hooks.unmount();
       scope.stop();
@@ -79,6 +94,49 @@ test('hidden chart schedules no retries and applies only latest options when sho
     assert.equal(f.calls.set.length, 1);
     assert.deepEqual(f.calls.set[0].series[0].data, [2]);
     assert.equal(vue.isProxy(f.calls.set[0]), false);
+  } finally {
+    f.close();
+  }
+});
+
+test('dark mode adapts fixed-theme line colors and tooltip, then restores light colors', async () => {
+  const f = fixture({ chartTheme: 'light' });
+  const formatter = () => 'Price';
+  const price = { type: 'line', name: 'Price', itemStyle: { color: '#171717' }, data: [1, 2] };
+  const reference = { type: 'line', lineStyle: { color: 'black' }, data: [1, 2] };
+  const bar = { type: 'bar', itemStyle: { color: '#171717' }, data: [1, 2] };
+  try {
+    f.element.offsetHeight = 300;
+    await f.chart.setOptions({
+      series: [price, reference, bar],
+      yAxis: [{ splitLine: { lineStyle: { color: '#e6edf5', type: 'dashed' } } }, { splitLine: { show: false } }],
+      dataZoom: [{ type: 'inside' }, { type: 'slider', backgroundColor: '#fff' }],
+      legend: {}, tooltip: { formatter },
+    });
+    f.systemTheme.value = 'dark';
+    await vue.nextTick();
+    await vue.nextTick();
+    const dark = f.calls.set.at(-1);
+    assert.equal(dark.series[0].lineStyle.color, '#dbe7f7');
+    assert.equal(dark.series[0].itemStyle.color, '#dbe7f7');
+    assert.equal(dark.series[1].lineStyle.color, '#dbe7f7');
+    assert.equal(dark.series[2].itemStyle.color, '#171717');
+    assert.equal(dark.tooltip.formatter, formatter);
+    assert.equal(dark.tooltip.textStyle.color, '#edf3ff');
+    assert.equal(dark.dataZoom[0].start, 25);
+    assert.equal(dark.dataZoom[0].backgroundColor, undefined);
+    assert.equal(dark.dataZoom[1].backgroundColor, '#151e2b');
+    assert.equal(dark.dataZoom[1].handleStyle.color, '#7896bc');
+    assert.deepEqual(dark.yAxis[0].splitLine.lineStyle, { color: '#273241', type: 'dashed' });
+    assert.equal(dark.yAxis[1].splitLine.show, false);
+    assert.equal(dark.legend[0].selected.Price, false);
+    f.systemTheme.value = 'light';
+    await vue.nextTick();
+    await vue.nextTick();
+    assert.equal(f.calls.set.at(-1).series[0].itemStyle.color, '#171717');
+    assert.equal(f.calls.set.at(-1).yAxis[0].splitLine.lineStyle.color, '#e6edf5');
+    assert.equal(f.calls.set.at(-1).dataZoom[1].backgroundColor, '#fff');
+    assert.equal(price.itemStyle.color, '#171717');
   } finally {
     f.close();
   }
@@ -115,16 +173,7 @@ test('all platform charts use ETF motion and atomically replace removed series w
 });
 
 test('the real ECharts engine applies the shared cadence to dataset series and removes obsolete plots', () => {
-  // Node 24 exposes navigator without a browser window; load the SSR engine in Node mode.
-  const navigatorDescriptor = Object.getOwnPropertyDescriptor(global, 'navigator');
-  let echarts;
-  try {
-    Object.defineProperty(global, 'navigator', { value: undefined, configurable: true });
-    echarts = require('echarts');
-  } finally {
-    if (navigatorDescriptor) Object.defineProperty(global, 'navigator', navigatorDescriptor);
-    else delete global.navigator;
-  }
+  const echarts = loadSsrECharts();
   const { motionOptions } = createLoader()('src/hooks/web/chartMotion.ts');
   const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 640, height: 320 });
   try {
@@ -362,4 +411,103 @@ test('offscreen charts retain data without painting and resume near the viewport
     f.close();
     delete global.IntersectionObserver;
   }
+});
+
+test('Cartesian wheel and drag settings retain linked windows and brush ownership', () => {
+  const { standardizeCartesianZoom } = createLoader({})('src/utils/lib/cartesianChartNavigation.ts');
+  const option = {
+    xAxis: [{ type: 'time' }, { type: 'category' }], yAxis: [{ type: 'value' }, { type: 'category' }],
+    series: [{ type: 'line' }],
+    dataZoom: [
+      { type: 'inside', xAxisIndex: [0, 1], start: 25, end: 75, filterMode: 'empty',
+        moveOnMouseMove: 'shift', zoomOnMouseWheel: 'ctrl' },
+      { type: 'slider', xAxisIndex: [0, 1], start: 25, end: 75 },
+    ],
+  };
+  standardizeCartesianZoom(option);
+  assert.deepEqual(option.xAxis.map(axis => axis.axisLine.onZero), [false, false]);
+  assert.deepEqual(option.yAxis.map(axis => axis.axisLine.onZero), [false, false]);
+  assert.deepEqual(option.dataZoom[0], {
+    type: 'inside', xAxisIndex: [0, 1], start: 25, end: 75, filterMode: 'empty',
+    moveOnMouseMove: 'shift', zoomOnMouseWheel: true, moveOnMouseWheel: false,
+  });
+  assert.equal(option.dataZoom[1].type, 'slider');
+  assert.equal(option.dataZoom[2].yAxisIndex, 1);
+  assert.equal(option.dataZoom[2].zoomOnMouseWheel, false);
+  assert.equal(option.dataZoom.length, 3);
+});
+
+test('Cartesian defaults add controls to slider-only views and leave the pie alone', () => {
+  const { standardizeCartesianZoom } = createLoader({})('src/utils/lib/cartesianChartNavigation.ts');
+  const pie = { series: [{ type: 'pie', data: [{ value: 1 }] }] };
+  standardizeCartesianZoom(pie);
+  assert.equal(pie.dataZoom, undefined);
+  const view = {
+    xAxis: { type: 'category' }, yAxis: { type: 'value' }, series: [{ type: 'bar' }],
+    dataZoom: { type: 'slider', startValue: 'A', endValue: 'M', filterMode: 'filter' },
+  };
+  standardizeCartesianZoom(view);
+  assert.equal(view.dataZoom[1].startValue, 'A');
+  assert.equal(view.dataZoom[1].endValue, 'M');
+  assert.equal(view.dataZoom[1].filterMode, 'filter');
+  assert.equal(view.dataZoom[1].moveOnMouseMove, true);
+});
+
+test('double-clicking each axis resets only that axis and the plot resets both', () => {
+  const { installCartesianGestures } = createLoader({})('src/utils/lib/cartesianChartNavigation.ts');
+  const handlers = new Map();
+  const root = {
+    style: {}, hasAttribute: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+    addEventListener: (type, handler) => handlers.set(type, handler),
+  };
+  const yOption = { min: -10, max: 30, position: 'left' };
+  const xOption = { type: 'category' };
+  let timeWindow = [15, 85];
+  let ready;
+  const components = {
+    grid: [{ componentIndex: 0, coordinateSystem: { getRect: () => ({ x: 60, y: 30, width: 300, height: 200 }) } }],
+    xAxis: [{ componentIndex: 0, option: xOption }],
+    yAxis: [{ componentIndex: 0, option: yOption }],
+    dataZoom: [{
+      id: 'time', option: { type: 'inside' },
+      getPercentRange: () => timeWindow,
+      eachTargetAxis: (callback) => callback('x', 0),
+    }],
+  };
+  const chart = {
+    isSSR: () => false,
+    getDom: () => root,
+    getModel: () => ({ eachComponent: (type, visit) => components[type].forEach(visit) }),
+    convertFromPixel: (_, y) => y === 30 ? yOption.max : yOption.min,
+    dispatchAction: ({ batch: [{ start, end }] }) => { timeWindow = [start, end]; },
+    setOption: ({ yAxis: [range] }) => { Object.assign(yOption, range); },
+    on: (_, callback) => { ready = callback; },
+    dispose() {},
+  };
+  const event = (x, y) => ({ clientX: x, clientY: y, deltaY: -400, preventDefault() {}, stopImmediatePropagation() {} });
+  const wheel = (x, y) => handlers.get('wheel')(event(x, y));
+  const doubleClick = (x, y) => handlers.get('dblclick')(event(x, y));
+  const yRange = () => [yOption.min, yOption.max];
+  installCartesianGestures(chart);
+  ready();
+
+  wheel(210, 245);
+  const zoomedTime = timeWindow;
+  assert.notDeepEqual(zoomedTime, [15, 85]);
+  assert.deepEqual(yRange(), [-10, 30]);
+  wheel(45, 130);
+  const zoomedY = yRange();
+  assert.notDeepEqual(zoomedY, [-10, 30]);
+  doubleClick(210, 245);
+  assert.deepEqual(timeWindow, [15, 85]);
+  assert.deepEqual(yRange(), zoomedY);
+  wheel(210, 245);
+  doubleClick(45, 130);
+  assert.deepEqual(timeWindow, zoomedTime);
+  assert.deepEqual(yRange(), [-10, 30]);
+  wheel(45, 130);
+  doubleClick(210, 130);
+  assert.deepEqual(timeWindow, [15, 85]);
+  assert.deepEqual(yRange(), [-10, 30]);
 });

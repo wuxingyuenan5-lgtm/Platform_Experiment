@@ -357,21 +357,22 @@ def capture_metadata():
     Full ``capture_status`` also reads archive sizes for the capacity estimate.
     Ordinary chart reads only need publication bounds and the manifest version.
     """
+    # Read boundary rows and the cursor in one snapshot. The full manifest
+    # checksum belongs to capture_status, not each chart response.
     with read_only_connection() as db:
-        rows = db.execute(
-            "SELECT first_at,last_at,checksum FROM research_strategy_parts ORDER BY rowid"
-        ).fetchall()
-        checkpoint_row = db.execute(
-            "SELECT cursor,status_json FROM research_strategy_capture WHERE id=1"
+        row = db.execute(
+            """
+            SELECT
+              (SELECT first_at FROM research_strategy_parts ORDER BY rowid LIMIT 1) first_at,
+              (SELECT last_at FROM research_strategy_parts ORDER BY rowid DESC LIMIT 1) last_at,
+              (SELECT part_id FROM research_strategy_parts ORDER BY rowid DESC LIMIT 1) last_part,
+              (SELECT cursor FROM research_strategy_capture WHERE id=1) cursor
+            """
         ).fetchone()
-    checksums = [row["checksum"] for row in rows]
     return {
-        "runtime": json.loads(checkpoint_row["status_json"]) if checkpoint_row else {},
-        "publishedThrough": rows[-1]["last_at"] if rows else None,
-        "historyStart": rows[0]["first_at"] if rows else None,
-        "parts": len(rows),
-        "dataVersion": stable_hash(checksums),
-        "cursor": checkpoint_row["cursor"] if checkpoint_row else None,
+        "publishedThrough": row["last_at"],
+        "historyStart": row["first_at"],
+        "dataVersion": stable_hash(["manifest-head.v1", row["cursor"], row["last_part"]]),
     }
 
 
@@ -576,8 +577,11 @@ def _backup_shard(source: Path, objects: Path, checksum: str) -> Path:
 
 def backup(destination: Path):
     """Snapshot the catalog, then link verified shards into a portable flat package."""
+    from app.storage_inventory import prepare_backup, record_verified
+
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=False)
+    prepare_backup(destination / "platform.db")
     with (
         read_only_connection() as source,
         closing(sqlite3.connect(destination / "platform.db")) as target,
@@ -626,6 +630,7 @@ def backup(destination: Path):
         handle.flush()
         os.fsync(handle.fileno())
     pending.replace(destination / "manifest.json")
+    record_verified(destination / "platform.db", "research")
     return {"parts": len(manifest), "integrity": "ok"}
 
 

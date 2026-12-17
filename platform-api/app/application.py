@@ -48,7 +48,7 @@ from app.user_cache_control import UserNoStoreMiddleware
 from app.user_routes import router as user_router
 from app.venue_reconciliation_routes import router as venue_reconciliation_router
 
-PLATFORM_VERSION = "0.11.4"
+PLATFORM_VERSION = "0.12.1"
 
 configure_trade_command_port(create_trade_command)
 

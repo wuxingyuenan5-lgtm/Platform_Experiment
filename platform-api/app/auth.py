@@ -41,6 +41,7 @@ HUMAN_SESSION_PATHS = {
     "/api/v1/auth/reauth",
 }
 HUMAN_SESSION_PREFIXES = (
+    "/api/v1/research/etf-maintenance",
     "/api/v1/me",
     "/api/v1/users",
 )
@@ -316,6 +317,7 @@ def permission_for_request(method: str, path: str) -> str:
     if normalized_method == "POST" and path == "/api/v1/research/a-share/stock-pool/focus":
         return "profile.update_self"
     if (normalized_method, path) in {
+        ("POST", "/api/v1/research/etf-maintenance"),
         ("POST", "/api/v1/research/a-share/refresh"),
         ("POST", "/api/v1/research/hk-share/refresh"),
         ("POST", "/api/v1/research/a-share/stock-pool/add-batch"),

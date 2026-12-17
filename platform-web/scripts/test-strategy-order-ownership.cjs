@@ -139,6 +139,7 @@ test('Funding abnormal card appears only for active Funding errors and shows dis
     marketError: false,
     contextError: false,
     selectedPerpetualSymbol: '',
+    selectedSpotSymbol: '',
     symbolOptions: [],
     positionGroups: [],
     pendingDraft: null,

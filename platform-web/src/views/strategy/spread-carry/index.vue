@@ -2,6 +2,7 @@
   <div class="spread-page" data-testid="spread-original-structure">
     <CrossVenueResearchAnalysis
       v-if="activeSection === 'analysis' && variant !== 'domesticOverseas'"
+      v-model:history-filters="historyFilters"
     />
     <DomesticOverseasMarketInsight v-else-if="activeSection === 'analysis'" />
     <DomesticOverseasExecutionWorkspace
@@ -13,17 +14,19 @@
     />
     <div v-else class="execution-shell"
       ><CrossVenueExecutionWorkspace
+        v-model:history-filters="historyFilters"
         :left-leg-symbol="leftLegSymbol"
         :right-leg-symbol="rightLegSymbol"
     /></div>
   </div>
 </template>
 <script setup lang="ts">
+  import { ref } from 'vue';
   import CrossVenueResearchAnalysis from './components/CrossVenueResearchAnalysis.vue';
   import CrossVenueExecutionWorkspace from './components/CrossVenueExecutionWorkspace.vue';
   import DomesticOverseasExecutionWorkspace from './components/DomesticOverseasExecutionWorkspace.vue';
   import DomesticOverseasMarketInsight from './components/DomesticOverseasMarketInsight.vue';
-  import type { SpreadWorkspaceVariant } from './types';
+  import type { CrossSpreadHistoryFilters, SpreadWorkspaceVariant } from './types';
 
   withDefaults(
     defineProps<{
@@ -43,6 +46,12 @@
       variant: 'crossVenue',
     },
   );
+  const historyFilters = ref<CrossSpreadHistoryFilters>({
+    mode: 'initial',
+    window: '30d',
+    resolution: '1h',
+    resolutionBeforeAll: '1h',
+  });
 </script>
 <style lang="less">
   @import '../shared/strategy-theme.less';

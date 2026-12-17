@@ -2,7 +2,7 @@ import './macroSeriesChart.less';
 import { groupChartSources } from '@/utils/chartSources';
 import { useResearchViewState } from '../composables/researchWorkspace';
 import { useDashboardRefresh } from '../useDashboardRefresh';
-import { defineComponent, h, type PropType, ref, shallowRef } from 'vue';
+import { defineAsyncComponent, defineComponent, h, type PropType, ref, shallowRef } from 'vue';
 
 import {
   getCommodityDashboardV1,
@@ -16,12 +16,16 @@ import { curveAtDate, curveDates } from './curveHistory';
 import { initialChartYears, macroDisplayLabel } from './macroChartDefaults';
 import { unitText, frequencyText, regionalFlowColor } from './sourceSeriesOptions';
 
+const SeriesExplorer = defineAsyncComponent(
+  () => import('@/views/dashboard/workspace/SeriesExplorer.vue'),
+);
 const COLORS = ['#165dff', '#0f8b6d', '#c7931a', '#7c3aed', '#dc2626', '#64748b', '#0891b2'];
 const controlStyle = {
-  border: '1px solid #dbe4ea',
+  border: '1px solid var(--edge, #dbe4ea)',
   borderRadius: '7px',
   padding: '5px 10px',
-  background: '#fff',
+  background: 'var(--paper, #fff)',
+  color: 'var(--body, #344655)',
   fontSize: '12px',
   lineHeight: '18px',
   cursor: 'pointer',
@@ -91,6 +95,7 @@ export default defineComponent({
     );
     const tablePage = useResearchViewState(`macro:${props.groupId}:tablePage`, 0);
     const series = shallowRef<MacroDashboardSeries[]>([]);
+    const exploring = ref(false);
     const treasuryChanges = shallowRef<MacroDashboardSeries[]>([]);
     const treasuryCosts = shallowRef<MacroDashboardSeries[]>([]);
     const treasuryHoldingsHistory = shallowRef<MacroDashboardSeries[]>([]);
@@ -603,11 +608,6 @@ export default defineComponent({
               {
                 type: 'button',
                 'aria-pressed': selectedYears.value === years,
-                style: {
-                  ...controlStyle,
-                  color: selectedYears.value === years ? '#165dff' : 'inherit',
-                  background: selectedYears.value === years ? '#edf4ff' : '#fff',
-                },
                 onClick: () => {
                   selectedYears.value = years;
                   tablePage.value = 0;
@@ -624,7 +624,6 @@ export default defineComponent({
             onClick: () => {
               tableView.value = !tableView.value;
             },
-            style: controlStyle,
           },
           tableView.value ? '查看图表' : '查看数据',
         ),
@@ -735,7 +734,31 @@ export default defineComponent({
           ? h('a', { key, href: url, target: '_blank', rel: 'noopener noreferrer' }, label)
           : h('span', { key }, label);
       });
-      const sourceFooter = h('div', { class: 'source-series-footer' }, sourceLinks);
+      const sourceFooter = h('div', { class: 'source-series-footer' }, [
+        ...sourceLinks,
+        !props.loadSeries && series.value.length
+          ? h(
+              'button',
+              {
+                type: 'button',
+                style: controlStyle,
+                onClick: () => {
+                  exploring.value = true;
+                },
+              },
+              '数据详情与对比',
+            )
+          : null,
+        exploring.value
+          ? h(SeriesExplorer, {
+              domain: props.dataDomain,
+              keys: series.value.map((s) => s.seriesId),
+              onClose: () => {
+                exploring.value = false;
+              },
+            })
+          : null,
+      ]);
       if (tableView.value) {
         const tableSeries = plotted.filter(
           ({ item }) => isAggregate(item) || !hiddenSeries.has(item.seriesId),

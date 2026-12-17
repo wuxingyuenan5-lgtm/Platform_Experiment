@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -49,6 +50,32 @@ def store_path():
     return source.with_name(source.stem + "-management.sqlite3")
 
 
+def pack_history(value):
+    """Compress only the rebuildable private copy. Keep JSON byte-identical."""
+    if not isinstance(value, str) or len(value) < 256:
+        return value
+    raw = value.encode("utf-8")
+    packed = zlib.compress(raw, level=1)
+    return packed if len(packed) < len(raw) else value
+
+
+def unpack_history(value):
+    return zlib.decompress(value).decode("utf-8") if isinstance(value, bytes) else value
+
+
+def _history_views(db):
+    # Views are connection-local. SQLite can still push key/time filters to the
+    # original indexes. Do not decompress a payload unless it is selected.
+    db.create_function("history_json", 1, unpack_history, deterministic=True)
+    for name, (keys, values) in HISTORY_TABLES.items():
+        if "payload_json" in values:
+            fields = ",".join(
+                "history_json(payload_json) AS payload_json" if c == "payload_json" else c
+                for c in keys + values
+            )
+            db.execute(f"CREATE TEMP VIEW {name} AS SELECT {fields} FROM main.{name}")
+
+
 @contextmanager
 def store(*, read_only=False) -> Iterator[sqlite3.Connection]:
     uri = store_path().as_uri() + ("?mode=ro" if read_only else "?mode=rwc")
@@ -56,6 +83,7 @@ def store(*, read_only=False) -> Iterator[sqlite3.Connection]:
     db.row_factory = sqlite3.Row
     try:
         if read_only:
+            _history_views(db)
             db.execute("PRAGMA query_only=ON")
         with db:
             yield db
@@ -180,6 +208,12 @@ def prepare_store():
 def _write_rows(db, name, rows):
     keys, values = HISTORY_TABLES[name]
     columns = keys + values
+    if "payload_json" in columns:
+        pos = columns.index("payload_json")
+        rows = (
+            (*tuple(row)[:pos], pack_history(row[pos]), *tuple(row)[pos+1:])
+            for row in rows
+        )
     db.executemany(
         f"INSERT INTO {name} ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)}) "
         f"ON CONFLICT({','.join(keys)}) DO UPDATE SET "

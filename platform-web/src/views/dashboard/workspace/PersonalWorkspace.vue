@@ -1,7 +1,7 @@
 <template>
   <section class="workspace" aria-label="个人工作台">
     <header
-      ><div><h2>我的工作台</h2><p>组合需要关注的图表、数据表与指标</p></div
+      ><div><h2>我的工作台</h2></div
       ><div
         ><button @click="chooseWidget()">添加小组件</button
         ><button v-if="canResearch" @click="openChart()">自由图表</button
@@ -39,7 +39,7 @@
         >数据A<select v-model="draft.seriesA" required
           ><option disabled value="">选择指标</option
           ><option v-for="s in filteredSeries" :key="s.id" :value="s.id"
-            >{{ s.group }} · {{ s.name }} ({{ s.unit }})</option
+            >{{ seriesGroup(s.group) }} · {{ s.name }} ({{ s.unit }})</option
           ></select
         ></label
       >
@@ -47,7 +47,7 @@
         >数据B<select v-model="draft.seriesB"
           ><option value="">不叠加</option
           ><option v-for="s in filteredSeries" :key="s.id" :value="s.id"
-            >{{ s.group }} · {{ s.name }} ({{ s.unit }})</option
+            >{{ seriesGroup(s.group) }} · {{ s.name }} ({{ s.unit }})</option
           ></select
         ></label
       >
@@ -136,7 +136,15 @@
   </section>
 </template>
 <script setup lang="ts">
-  import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+  import {
+    computed,
+    defineAsyncComponent,
+    onMounted,
+    onBeforeUnmount,
+    ref,
+    shallowRef,
+    watch,
+  } from 'vue';
   import { useUserStore } from '@/store/modules/user';
   import { hasPermission } from '@/access/userAccess';
   import {
@@ -147,11 +155,13 @@
     type SeriesInfo,
   } from '@/api/workspace';
   import { moduleCatalog } from './moduleCatalog';
+  import { seriesGroup } from './seriesQuality';
   import { useRouter } from 'vue-router';
   import { canAccessMatchedRoute } from '@/access/routeAccess';
   import WidgetViewport from './WidgetViewport.vue';
-  import EmbeddedModule from './EmbeddedModule.vue';
-  import SeriesComparison from './SeriesComparison.vue';
+
+  const EmbeddedModule = defineAsyncComponent(() => import('./EmbeddedModule.vue'));
+  const SeriesComparison = defineAsyncComponent(() => import('./SeriesComparison.vue'));
 
   const user = useUserStore(),
     permissions = computed(() => user.getAuthentication?.permissions || []),
@@ -173,6 +183,7 @@
     editingId = ref(''),
     preview = ref(false),
     opened = ref(new Set<string>());
+  let savedLayout = '';
   let version = 0,
     generation = 0;
   onBeforeUnmount(() => {
@@ -185,7 +196,9 @@
   const filteredSeries = computed(() =>
     catalog.value.filter(
       (s) =>
-        (s.name + s.group + s.id).toLowerCase().includes(seriesSearch.value.toLowerCase()) ||
+        (s.name + s.group + seriesGroup(s.group) + s.id)
+          .toLowerCase()
+          .includes(seriesSearch.value.toLowerCase()) ||
         s.id === draft.value?.seriesA ||
         s.id === draft.value?.seriesB,
     ),
@@ -225,6 +238,7 @@
       const r = await loadWorkspace<WorkspaceCard>('cards');
       if (active !== generation) return;
       cards.value = r.items;
+      savedLayout = JSON.stringify(r.items);
       opened.value = new Set(
         r.items.filter((c) => c.type === 'module' && isWidget(c)).map((c) => c.id),
       );
@@ -252,6 +266,7 @@
       version = r.rowVersion;
       if (JSON.stringify(cards.value) === submitted) {
         cards.value = r.items;
+        savedLayout = JSON.stringify(r.items);
         notice.value = '已保存到当前账号';
       } else {
         notice.value = '此前布局已保存，后续修改尚未保存';
@@ -353,7 +368,23 @@
       void load();
     },
   );
-  onMounted(load);
+  function onFavorite() {
+    if (
+      !saving.value &&
+      !draft.value &&
+      !adding.value &&
+      JSON.stringify(cards.value) === savedLayout
+    ) {
+      void load();
+    } else {
+      notice.value = '首页已新增收藏。当前草稿已保留，重新载入可查看最新布局。';
+    }
+  }
+  onMounted(() => {
+    window.addEventListener('workspace-favorite', onFavorite);
+    void load();
+  });
+  onBeforeUnmount(() => window.removeEventListener('workspace-favorite', onFavorite));
 </script>
 <style scoped>
   .workspace {

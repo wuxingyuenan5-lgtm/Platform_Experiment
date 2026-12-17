@@ -5,7 +5,8 @@ from functools import lru_cache
 
 from fastapi import HTTPException
 
-from app.research_local_data import hedge_board_data_root, read_local_json
+from app import research_local_data
+from app.research_local_data import hedge_board_data_root
 from app.research_provider_errors import ResearchProviderError
 
 EQUITY = {
@@ -21,27 +22,136 @@ def _id(path, key=""):
     return hashlib.sha256((path + "#" + key).encode()).hexdigest()[:24]
 
 
+def dashboard_chart_id(domain: str, key: str) -> str:
+    if domain == "macro" or domain == "crypto" and key == "usdcnh":
+        return _id("public/v1/macro/dashboard.json", key)
+    if (
+        domain == "commodity"
+        and not (hedge_board_data_root() / "public/v1/commodity/series" / f"{key}.json").is_file()
+    ):
+        return _id("public/v1/commodity/dashboard.json", key)
+    return _id(f"public/v1/{domain}/series/{key}.json", key)
+
+
+def dashboard_series(groups):
+    """A series may be referenced by several panels, with different history windows."""
+    selected = {}
+    dates = {}
+    for group, rows in groups.items():
+        for item in rows:
+            key = item.get("seriesId", "unknown")
+            dates.setdefault(key, {})[group] = item.get("observationDate")
+            existing = selected.get(key)
+            if existing is None or _series_rank(item) > _series_rank(existing):
+                selected[key] = item
+    return selected, {
+        key: by_group for key, by_group in dates.items() if len(set(by_group.values())) > 1
+    }
+
+
+_MATCHED_WINDOWS = {"usHousingSales", "europeInflation", "japanInflation", "tokyoInflation"}
+
+
+def dashboard_comparisons(groups, selected):
+    """Check repeated series at the same observation, including intentional shared windows."""
+    from decimal import Decimal, InvalidOperation
+
+    result = {}
+    for group, members in groups.items():
+        for row in members:
+            sid = row.get("seriesId")
+            latest = selected.get(sid)
+            if latest is None or row is latest:
+                continue
+            day = row.get("observationDate")
+            if not day:
+                continue
+            other = next(
+                (
+                    point.get("value")
+                    for point in reversed(latest.get("observations") or [])
+                    if point.get("date") == day
+                ),
+                None,
+            )
+            value = row.get("latestValue")
+            if value is None:
+                value = next(
+                    (
+                        p.get("value")
+                        for p in reversed(row.get("observations") or [])
+                        if p.get("date") == day
+                    ),
+                    None,
+                )
+            if day == latest.get("observationDate") and latest.get("latestValue") is not None:
+                other = latest["latestValue"]
+            if value is None or other is None:
+                continue
+            try:
+                if row.get("unit") != latest.get("unit") or Decimal(str(value)) != Decimal(
+                    str(other)
+                ):
+                    result.setdefault(sid, {}).setdefault("valueConflict", {})[group] = {
+                        "date": day,
+                        "value": str(value),
+                        "reference": str(other),
+                    }
+                    continue
+            except InvalidOperation:
+                continue
+            if (
+                day == latest.get("observationDate")
+                or group not in _MATCHED_WINDOWS
+                or len(members) < 2
+                or any(m.get("seriesId") not in selected for m in members)
+                or not all(m.get("observationDate") == day for m in members)
+            ):
+                continue
+            dates = [
+                {
+                    p["date"]
+                    for p in selected[m["seriesId"]].get("observations", [])
+                    if p.get("date") and p.get("value") is not None
+                }
+                for m in members
+            ]
+            if max(set.intersection(*dates), default=None) == day:
+                result.setdefault(sid, {}).setdefault("comparisonThrough", {})[group] = day
+    return result
+
+
+def _series_rank(item):
+    return (item.get("observationDate") or "", len(item.get("observations") or []))
+
+
 def _files():
     root = hedge_board_data_root()
     paths = sorted(root.glob("public/v1/*/series/*.json"))
-    macro = root / "public/v1/macro/dashboard.json"
-    if macro.is_file():
-        paths.append(macro)
-    for relative in ("equity/cn.json", "equity/us.json", "a-share/etf-market-cap-ratios.json"):
+    for relative in (
+        "macro/dashboard.json",
+        "commodity/dashboard.json",
+        "equity/cn.json",
+        "equity/us.json",
+        "a-share/etf-market-cap-ratios.json",
+    ):
         path = root / "public/v1" / relative
         if path.is_file():
             paths.append(path)
-    return tuple(
-        (p.relative_to(root).as_posix(), p.stat().st_mtime_ns, p.stat().st_size) for p in paths
-    )
+    revisions = []
+    for path in paths:
+        stat = path.stat()
+        revisions.append(
+            (path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        )
+    return tuple(revisions)
 
 
-@lru_cache(maxsize=2)
 def _registry(revisions):
     result = {}
-    for path, _, _ in revisions:
+    for path, *_ in revisions:
         try:
-            data = read_local_json(path)
+            data = research_local_data.read_local_json(path)
         except ResearchProviderError:
             continue  # An unrelated unavailable series must not break the catalog.
         if "valuationCharts" in data:
@@ -89,11 +199,7 @@ def _registry(revisions):
                         }
                     )
         else:
-            series = (
-                [s for group in data.get("groups", {}).values() for s in group]
-                if "groups" in data
-                else [data]
-            )
+            series = dashboard_series(data["groups"])[0].values() if "groups" in data else [data]
         for item in series:
             points = item.get("observations")
             if not isinstance(points, list) or not points:
@@ -108,15 +214,37 @@ def _registry(revisions):
                 "sourceUrl": item.get("sourceUrl", ""),
                 "asOf": item.get("observationDate") or points[-1].get("date"),
                 "group": path.split("/")[2],
+                "seriesId": key,
+                "qualityFlags": item.get("qualityFlags", []),
+                "retrievedAt": item.get("retrievedAt"),
+                "isStale": item.get("isStale", False),
                 "observations": points,
             }
     return result
 
 
-def series_catalog():
-    out = [
-        {k: v for k, v in s.items() if k != "observations"} for s in _registry(_files()).values()
-    ]
+@lru_cache(maxsize=2048)
+def _metadata(root, revision):
+    # Cache metadata only. A new publication invalidates only its own entries.
+    return {
+        key: {k: v for k, v in item.items() if k != "observations"}
+        for key, item in _registry((revision,)).items()
+    }
+
+
+def series_catalog(domain=None):
+    root = hedge_board_data_root()
+    if domain:
+        if domain not in {"macro", "commodity", "crypto"}:
+            raise HTTPException(422, "Unknown research domain")
+        path = f"public/v1/{domain}/dashboard.json"
+        revision = research_local_data.local_json_revision(path)
+        if not revision:
+            return []
+        items = _metadata(root, (path, *revision[1:])).values()
+        return [{**s, "id": dashboard_chart_id(domain, s["seriesId"])} for s in items]
+
+    out = [item for rev in _files() for item in _metadata(root, rev).values()]
     out += [
         {
             "id": "equity-" + key,
@@ -134,6 +262,16 @@ def series_catalog():
 
 
 def series_data(series_id):
+    from app.research_history_coverage import CALENDAR_DAY_SERIES, series_coverage
+
+    item = _series_data(series_id)
+    calendar_days = item.get("seriesId") in CALENDAR_DAY_SERIES or (
+        item.get("group") == "crypto" and item.get("frequency") == "daily_last_collected_snapshot"
+    )
+    return {**item, "coverage": series_coverage(item, calendar_days=calendar_days)}
+
+
+def _series_data(series_id):
     if series_id.startswith("equity-") and series_id[7:] in EQUITY:
         import json
 
@@ -157,7 +295,20 @@ def series_data(series_id):
                 for r in records
             ],
         }
-    item = _registry(_files()).get(series_id)
+    # Resolve opaque ids against local artifacts only. Never turn user input into a path.
+    root = hedge_board_data_root()
+    revisions = _files()
+    candidates = [
+        rev
+        for rev in revisions
+        if "/series/" in rev[0] and _id(rev[0], rev[0].rsplit("/", 1)[1][:-5]) == series_id
+    ]
+    if not candidates:
+        for rev in sorted(revisions, key=lambda r: "/series/" in r[0]):
+            if series_id in _metadata(root, rev):
+                candidates.append(rev)
+                break
+    item = _registry(candidates).get(series_id)
     if item is None:
         raise HTTPException(404, "Unknown shared research series")
     return item

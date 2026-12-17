@@ -51,7 +51,6 @@
               }}</option></select
             ></label
           >
-          <span>周度观察 · 原始值 → {{ percentileLabel }} → 均值与标准差</span>
         </div>
         <p v-if="loading" role="status">正在读取研究历史…</p>
         <p v-if="error" role="alert">{{ error }} <button @click="loadHistory">重试</button></p>

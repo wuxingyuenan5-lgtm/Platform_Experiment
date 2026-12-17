@@ -299,6 +299,10 @@ def create_backup(request: CreateBackupRequest, *, actor: str) -> BackupResponse
         platform_backup = destination / "platform.db"
         runtime_backup = destination / "runtime_journal.db"
         avatar_backup = destination / "avatars.zip"
+        from app.storage_inventory import prepare_backup
+
+        prepare_backup(platform_backup)
+        prepare_backup(runtime_backup)
         online_backup(platform_source, platform_backup)
         online_backup(runtime_source, runtime_backup)
 

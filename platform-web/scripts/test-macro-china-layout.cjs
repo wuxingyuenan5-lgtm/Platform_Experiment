@@ -12,10 +12,28 @@ test('China policy adjustment events use effective-date steps and native units r
   assert.equal(unitText('hours'), '小时');
 });
 
+test('China liquidity keeps money growth on its dedicated panel', () => {
+  const read = (name) => require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '../src/views/hedgeBoard', name), 'utf8',
+  );
+  assert.match(read('index.vue'), /<ChinaLiquidityPanel/);
+  const panel = read('macro/ChinaLiquidityPanel.vue');
+  for (const id of ['cn_m1_yoy', 'cn_m2_yoy', 'cn_tsf_stock_yoy']) assert.ok(panel.includes(id));
+});
+
+test('PMI keeps 50 in the visible range for expansion and contraction', () => {
+  const input = [{ seriesId: 'pmi', unit: 'index', observations: [{ date: '2026-01-01', value: 53 }] }];
+  const options = buildSourceSeriesOptions(input, ['blue'], undefined, [], [], true);
+  assert.equal(options.series[0].markLine.data[0].yAxis, 50);
+  assert.ok(options.yAxis[0].min({ min: 53 }) < 50);
+  assert.ok(options.yAxis[0].max({ max: 47 }) > 50);
+  assert.equal(buildSourceSeriesOptions(input, ['blue']).series[0].markLine, undefined);
+});
+
 test('China expansion covers liquidity, policy, domestic cycle, labor, external demand and price composition', () => {
   const sections = researchModules.find(module => module.id === 'macro').sections;
   for (const [sectionId, keys] of Object.entries({
-    'macro-liquidity': ['money-stock', 'rrr', 'reserves'],
+    'macro-liquidity': ['rrr', 'reserves'],
     'macro-rates': ['policy-rates', 'rates', 'treasury'],
     'macro-growth': ['investment', 'property', 'trade', 'fiscal', 'profits', 'labor', 'youth-labor'],
     'macro-inflation': ['price-details', 'ppi-details'],

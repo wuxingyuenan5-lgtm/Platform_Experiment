@@ -45,9 +45,6 @@
               ><span>下次结算</span
               ><strong>{{ formatTime(marketQuotes?.nextFundingTime) }}</strong></div
             >
-            <div
-              ><span>资费基差</span><strong>{{ marketQuotes?.basis ?? '--' }}</strong></div
-            >
             <div class="spread-kpi" title="现货卖一 − 永续买一"
               ><span>开仓可成交基差</span><strong>{{ executableSpreadOpen }}</strong
               ><small>{{ executableSpreadOpenPercent }}%</small></div
@@ -63,7 +60,10 @@
         </article>
       </section>
 
-      <FundingBasisPanel />
+      <FundingBasisPanel
+        :perpetual-symbol="selectedPerpetualSymbol"
+        :spot-symbol="selectedSpotSymbol"
+      />
     </div>
 
     <div class="funding-lower-grid">
@@ -502,6 +502,7 @@
     marketError: boolean;
     contextError: boolean;
     selectedPerpetualSymbol: string;
+    selectedSpotSymbol: string;
     symbolOptions: FundingSymbolOption[];
     positionGroups: Array<Record<string, any>>;
     pendingDraft: Record<string, any> | null;
@@ -788,7 +789,7 @@
     padding: 0 14px;
     border: 1px solid var(--strategy-border);
     border-radius: 12px;
-    background: #fff;
+    background: var(--strategy-surface);
   }
 
   .selector-chip span {
@@ -801,7 +802,7 @@
     padding: 0 14px;
     border: 1px solid var(--strategy-border-strong);
     border-radius: 10px;
-    background: #fff;
+    background: var(--strategy-surface);
     color: var(--strategy-text-2);
     font-weight: 700;
     cursor: pointer;
@@ -809,7 +810,7 @@
 
   .funding-upper-grid {
     display: grid;
-    grid-template-columns: 1.45fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr);
     gap: 12px;
   }
 
@@ -818,7 +819,7 @@
     padding: 16px 18px 18px;
     border: 1px solid var(--strategy-border);
     border-radius: 18px;
-    background: #fff;
+    background: var(--strategy-surface);
     box-shadow: var(--strategy-shadow-soft);
   }
 
@@ -840,7 +841,7 @@
     padding: 16px 18px 18px;
     border: 1px solid var(--strategy-border);
     border-radius: 18px;
-    background: #fff;
+    background: var(--strategy-surface);
     box-shadow: var(--strategy-shadow-card);
   }
 
@@ -880,7 +881,7 @@
     width: 28px;
     height: 28px;
     border-radius: 50%;
-    background: #f3f4f6;
+    background: var(--strategy-surface-2);
     font-weight: 800;
   }
 
@@ -984,7 +985,7 @@
     height: 40px;
     border: 1px solid var(--strategy-border-strong);
     border-radius: 10px;
-    background: #fff;
+    background: var(--strategy-surface);
     color: var(--strategy-text-2);
     font-weight: 700;
     cursor: pointer;
@@ -1026,7 +1027,8 @@
     padding: 0 12px;
     border: 1px solid var(--strategy-border-strong);
     border-radius: 12px;
-    background: #fff;
+    background: var(--strategy-surface);
+    color: var(--strategy-text-1);
   }
 
   .input-with-unit {
@@ -1110,8 +1112,8 @@
 
   .funding-close-table-wrap,
   .funding-abnormal {
-    border-color: #e9bcb6;
-    background: #fffaf8;
+    border-color: var(--strategy-danger);
+    background: var(--strategy-danger-soft);
   }
 
   .funding-abnormal article {
@@ -1224,7 +1226,7 @@
     padding: 14px;
     border: 1px solid var(--strategy-border-soft);
     border-radius: 12px;
-    background: var(--strategy-bg-soft, #f8faff);
+    background: var(--strategy-surface-2);
     gap: 10px;
   }
 
@@ -1247,7 +1249,7 @@
     padding: 6px 14px;
     border: 1px solid var(--strategy-border-strong);
     border-radius: 8px;
-    background: #fff;
+    background: var(--strategy-surface);
     color: var(--strategy-text-2);
     cursor: pointer;
   }

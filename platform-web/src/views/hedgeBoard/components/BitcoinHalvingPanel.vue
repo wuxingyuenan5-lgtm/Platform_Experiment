@@ -46,6 +46,7 @@
             role="img"
             aria-label="BTC 减半后的价格表现，使用左右方向键逐日查看"
             tabindex="0"
+            v-on="navigation"
             @pointermove="onChartPointerMove"
             @click="moveCursor"
             @keydown.left.prevent="moveCursorBy(-1)"
@@ -71,7 +72,12 @@
               </text>
             </g>
             <text x="60" y="12" class="axis">价格指数</text>
-            <g data-chart-kind="line">
+            <defs>
+              <clipPath :id="clipId">
+                <rect x="60" y="20" :width="rightEdge - 60" :height="plotBottom - 20" />
+              </clipPath>
+            </defs>
+            <g data-chart-kind="line" :clip-path="`url(#${clipId})`">
               <path
                 v-for="(cycle, index) in cycles"
                 :key="cycle.seriesId"
@@ -92,7 +98,12 @@
             />
             <template v-for="(cycle, index) in cycles" :key="`${cycle.seriesId}-cursor`">
               <circle
-                v-if="!hiddenCycles.has(cycle.seriesId) && pointAt(cycle)?.value != null"
+                v-if="
+                  !hiddenCycles.has(cycle.seriesId) &&
+                  pointAt(cycle)?.value != null &&
+                  y(Number(pointAt(cycle)?.value)) >= 20 &&
+                  y(Number(pointAt(cycle)?.value)) <= plotBottom
+                "
                 :cx="x(cursorDay)"
                 :cy="y(Number(pointAt(cycle)?.value))"
                 r="4"
@@ -153,7 +164,8 @@
 
   import { useElementSize } from '@vueuse/core';
   import { useChartReveal } from '@/hooks/web/chartMotion';
-  import { computed, ref, shallowRef, watch } from 'vue';
+  import { computed, ref, shallowRef, useId, watch } from 'vue';
+  import { useSvgChartNavigation } from '@/utils/lib/svgChartNavigation';
   import { getCryptoDashboardV1, type MacroDashboardSeries } from '@/api/hedgeResearch';
   import { renderChartRangeSelector } from '../charts/chartRange';
 
@@ -278,7 +290,14 @@
       .filter((v) => v > 0),
   );
   const transform = (value: number) => (logScale.value ? Math.log10(value) : value);
+  const clipId = useId();
+  const manualScale = ref<[number, number] | null>(null);
+  watch(logScale, () => {
+    manualScale.value = null;
+  });
   const bounds = computed(() => {
+    if (manualScale.value)
+      return { low: manualScale.value[0], span: manualScale.value[1] - manualScale.value[0] };
     const all = [...values.value, 100].map(transform);
     const minimum = Math.min(...all),
       maximum = Math.max(...all);
@@ -288,7 +307,12 @@
     return { low, span: high - low || 1 };
   });
   const ticks = computed(() =>
-    logScale.value
+    manualScale.value
+      ? [0, 0.25, 0.5, 0.75, 1].map((fraction) => {
+          const value = bounds.value.low + fraction * bounds.value.span;
+          return logScale.value ? 10 ** value : value;
+        })
+      : logScale.value
       ? Array.from(
           { length: Math.round(bounds.value.span) + 1 },
           (_, index) => 10 ** (bounds.value.low + index),
@@ -300,6 +324,22 @@
   const y = (value: number) =>
     plotBottom.value -
     ((transform(value) - bounds.value.low) / bounds.value.span) * (plotBottom.value - 20);
+  const navigation = useSvgChartNavigation({
+    plot: () => ({ left: 60, right: rightEdge.value, top: 20, bottom: plotBottom.value }),
+    x: () => [rangeStart.value, rangeEnd.value],
+    setX: ([start, end]) => {
+      rangeStart.value = Math.round(start);
+      rangeEnd.value = Math.round(end);
+    },
+    xLimit: () => [0, maxDay.value],
+    left: {
+      get: () => [bounds.value.low, bounds.value.low + bounds.value.span],
+      set: (range) => {
+        manualScale.value = range;
+      },
+    },
+    onChange: () => reveal.cancel(),
+  });
   function linePath(
     points: CyclePoint[],
     projectX: (day: number) => number,

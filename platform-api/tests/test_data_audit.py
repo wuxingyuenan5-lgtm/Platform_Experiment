@@ -103,7 +103,8 @@ def test_header_summary_keeps_counts_and_staleness_without_detailed_report(store
     audit.persist_report([audit.check("x", "test", "test", "error", "stopped")], now)
     full = audit.read_report()
     small = audit.read_report(summary_only=True)
-    assert small == {key: full[key] for key in ("checkedAt", "summary", "monitorStale")}
+    assert small == {key: full[key] for key in ("checkedAt", "summary", "monitorStale", "issueCount")}
+    assert small["issueCount"] == 1
     assert small["summary"]["error"] == 1 and small["monitorStale"] is True
     assert "checks" not in small and "alerts" not in small
     assert len(full["checks"]) == 1 and len(full["alerts"]) == 1
@@ -215,6 +216,11 @@ def test_http_internal_roles_only(store):
         assert response.status_code == 200
         response = client.get("/api/v1/risk/data-audit")
         assert response.status_code == (403 if role == "member" else 200)
+        storage = client.get("/api/v1/risk/data-audit/storage")
+        assert storage.status_code == (200 if role == "ceo" else 403)
+        if role == "ceo":
+            assert storage.headers["cache-control"] == "no-store"
+            assert "items" in storage.json()
 
 
 def test_independent_calendar_finds_whole_missing_day(store):
@@ -327,6 +333,17 @@ def test_weekly_released_daily_fx_uses_publication_tolerance(monkeypatch):
     assert [c for c in audit.inspect_artifacts(now) if c["key"] == fx["key"]][0][
         "status"
     ] == "error"
+
+
+def test_retrieving_an_old_week_again_does_not_clear_observation_lag():
+    now = datetime(2026, 12, 12, 10, tzinfo=UTC)
+    row = {"seriesId": "wgc_etf_weekly_global", "frequency": "weekly", "status": "ready",
+           "observationDate": "2026-11-27", "retrievedAt": now.isoformat()}
+    check = audit.observation_freshness("example", row, now, [])
+    assert check["status"] == "warning"
+    assert check["evidence"]["sourceDate"] == "2026-11-27"
+    row["observationDate"] = "2026-12-04"
+    assert audit.observation_freshness("example", row, now, [])["status"] == "healthy"
 
 
 def test_recent_field_sample_continues_through_same_date_batches(monkeypatch):

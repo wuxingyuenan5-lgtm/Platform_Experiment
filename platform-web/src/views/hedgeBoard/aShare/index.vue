@@ -79,6 +79,7 @@
     { key: 'themes', label: '市场结构', short: '结构' },
     { key: 'capital', label: '资金面', short: '资金' },
     { key: 'derivatives', label: '衍生品', short: '衍生品' },
+    { key: 'limit-board', label: '打板信息', short: '打板' },
     { key: 'timing-radar', label: '择时雷达', short: '择时', pending: true },
     { key: 'stocks', label: '股票池', short: '股票' },
     { key: 'hk', label: '港股观察', short: '港股' },
@@ -86,7 +87,9 @@
   watch(
     () => [route.query.view, route.query.section],
     ([view, section]) => {
-      if (view === 'capital' && section === 'derivatives')
+      if (view === 'themes' && section === 'limit-board')
+        void router.replace({ query: { ...route.query, view: 'limit-board', section: undefined } });
+      else if (view === 'capital' && section === 'derivatives')
         void router.replace({ query: { ...route.query, view: 'derivatives', section: undefined } });
       else if (view === 'capital' && section === 'liquidity')
         void router.replace({
@@ -105,7 +108,9 @@
     { immediate: true },
   );
   const activePage = computed(() =>
-    ['etf', 'financing', 'funds'].includes(String(route.query.view))
+    route.query.view === 'themes' && route.query.section === 'limit-board'
+      ? 'limit-board'
+      : ['etf', 'financing', 'funds'].includes(String(route.query.view))
       ? 'capital'
       : ['valuation', 'crowding'].includes(String(route.query.view))
       ? 'themes'

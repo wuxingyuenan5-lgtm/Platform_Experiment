@@ -1,5 +1,24 @@
 import type { MacroDashboardObservation, MacroDashboardSeries } from '@/api/hedgeResearch';
 
+export const pmiAxis = {
+  min: ({ min }: { min: number }) => Math.floor(Math.min(min, 49.5)),
+  max: ({ max }: { max: number }) => Math.ceil(Math.max(max, 50.5)),
+};
+
+export const pmiReference = {
+  silent: true,
+  symbol: 'none' as const,
+  lineStyle: { type: 'dashed' as const, color: '#a16a16', width: 1.4 },
+  label: {
+    position: 'insideEndTop' as const,
+    formatter: '荣枯线 50',
+    color: '#895711',
+    backgroundColor: 'rgba(255, 251, 235, .94)',
+    padding: [2, 4],
+  },
+  data: [{ yAxis: 50 }],
+};
+
 const DAY_MS = 86_400_000;
 
 function observationLineData(observations: MacroDashboardObservation[]) {
@@ -146,6 +165,7 @@ export function buildSourceSeriesOptions(
   overrideUnit?: string,
   barSeriesIds: string[] = [],
   rightAxisSeriesIds: string[] = [],
+  isPmi = false,
 ) {
   const axes = new Map<string, MacroDashboardSeries[]>();
   const axisKey = (item: MacroDashboardSeries) =>
@@ -215,6 +235,7 @@ export function buildSourceSeriesOptions(
       offset: Math.max(0, index - 1) * 65,
       nameGap: 16,
       nameTextStyle: { color: '#627488', fontSize: 12 },
+      ...(isPmi ? pmiAxis : {}),
       scale: !axes.get(key)!.some((item) => barSeriesIds.includes(item.seriesId)),
       splitNumber: 4,
       axisLabel: {
@@ -250,6 +271,7 @@ export function buildSourceSeriesOptions(
     series: series.map((item, index) => {
       const { data, dated } = observationLineData(item.observations);
       return {
+        ...(isPmi && index === 0 ? { markLine: pmiReference } : {}),
         id: item.seriesId,
         name: item.label,
         type: barSeriesIds.includes(item.seriesId) ? 'bar' : 'line',

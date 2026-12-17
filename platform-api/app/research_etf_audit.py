@@ -1,6 +1,8 @@
 """Read the producer's compact ETF evidence, without fetching or scanning history."""
 
 from datetime import datetime, time
+from hashlib import sha256
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 
@@ -41,25 +43,40 @@ def broad_etf_checks(document, now, sessions):
     elif expected is None:
         result[0].update(status="warning", message="交易日历不可用，无法验证ETF应更新日期")
     for member in members:
-        ready = (
+        source_error = member.get("sourceError")
+        cached = (
             expected is not None
             and member.get("expectedDate") == expected
+            and member.get("sourceDate") == expected
             and member.get("turnoverReady")
             and member.get("flowReady")
-            and not member.get("sourceError")
         )
+        ready = cached and not source_error
         result.append(
             check(
                 "etf.broad.member." + member["code"],
                 member["code"] + " · " + member["name"],
                 group,
                 "healthy" if ready else "warning",
-                "当日成交额与净申购输入齐备" if ready else "成员输入缺失、滞后或采集异常",
+                "当日成交额与净申购输入齐备"
+                if ready
+                else "行情源请求失败，已保留当日完整输入"
+                if cached and source_error
+                else "成员输入缺失、滞后或采集异常",
                 **{k: v for k, v in member.items() if k not in {"missingDates", "name"}},
                 auditExpectedDate=expected,
                 lastSuccessAt=member.get("sourceRetrievedAt"),
             )
         )
+        host = urlsplit(member.get("sourceUrl") or "").hostname
+        if host:
+            result[-1]["evidence"].setdefault("source", host)
+            if source_error and cached:
+                signature = sha256(f"{host}|{source_error}|{expected}".encode()).hexdigest()[:16]
+                result[-1]["evidence"].update(
+                    issueKey="etf.quotes." + signature,
+                    issueName=f"宽基 ETF 行情采集 · {host}",
+                )
     gaps = {m["code"]: m["missingDates"] for m in members if m.get("missingDates")}
     result.append(
         check(
@@ -111,12 +128,28 @@ def minute_etf_check(document, now, sessions):
         ready = False
     if expected and (expected < today or local.time() >= time(15, 10)):
         ready = ready and all(c.get("through") == "15:00" for c in coverage.values())
+    retained_complete = (
+        document.get("status") == "stale"
+        and expected is not None
+        and document.get("observationDate") == expected
+        and set(coverage) == set(LIVE_SYMBOLS)
+        and not gaps
+        and (expected < today or local.time() >= time(15, 10))
+        and all(
+            c.get("date") == expected and c.get("through") == "15:00" for c in coverage.values()
+        )
+    )
     return check(
         "etf.minutes",
         "25只ETF分钟与累计成交额",
         "ETF数据",
         "healthy" if ready else "warning",
-        "分钟输入齐备" if ready else "分钟输入有缺口、日期滞后或采集异常",
+        "分钟输入齐备"
+        if ready
+        else "最近收盘分钟完整，最新请求未成功"
+        if retained_complete
+        else "分钟输入有缺口、日期滞后或采集异常",
+        retainedComplete=retained_complete,
         sourceDate=document.get("observationDate"),
         expectedDate=expected,
         lastSuccessAt=document.get("retrievedAt"),

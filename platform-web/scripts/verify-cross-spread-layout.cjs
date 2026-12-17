@@ -79,9 +79,9 @@ const spreadChartPath = path.join(
   'strategy',
   'spread-carry',
   'components',
-  'CrossVenueSpreadChart.vue',
+  'CrossVenueResearchAnalysis.vue',
 );
-const spreadAnalysisPath = path.join(
+const spreadMonitorPath = path.join(
   __dirname,
   '..',
   'src',
@@ -89,7 +89,7 @@ const spreadAnalysisPath = path.join(
   'strategy',
   'spread-carry',
   'components',
-  'CrossVenueSpreadAnalysis.vue',
+  'CrossVenueSpreadMonitor.vue',
 );
 const tradingRulesPath = path.join(
   __dirname,
@@ -150,7 +150,6 @@ const requiredComposables = [
 const pageComposables = requiredComposables.filter(
   (fileName) => fileName !== 'useCrossSpreadFormatting.ts',
 );
-const requiredSupportFiles = ['crossSpreadFixtures.ts'];
 const requiredMapperFiles = ['mapCrossSpreadPositions.ts'];
 
 assert(!fs.existsSync(retiredReplicaPath), 'Retired CrossVenueExecutionReplica must remain removed.');
@@ -165,7 +164,7 @@ const mountedProductSources = [
   fs.readFileSync(marketQuotesPath, 'utf8'),
   fs.readFileSync(spreadSummaryPath, 'utf8'),
   fs.readFileSync(spreadChartPath, 'utf8'),
-  fs.readFileSync(spreadAnalysisPath, 'utf8'),
+  fs.readFileSync(spreadMonitorPath, 'utf8'),
   fs.readFileSync(tradingRulesPath, 'utf8'),
   fs.readFileSync(positionOverviewPath, 'utf8'),
   fs.readFileSync(confirmModalPath, 'utf8'),
@@ -213,8 +212,9 @@ const spreadSummarySource = fs.readFileSync(spreadSummaryPath, 'utf8');
 assert(
   source.includes('CrossVenueMarketQuotes') &&
     source.includes('CrossVenueSpreadSummary') &&
-    source.includes('CrossVenueSpreadChart') &&
-    source.includes('CrossVenueSpreadAnalysis') &&
+    source.includes('CrossVenueResearchAnalysis') &&
+    source.includes('history-only') &&
+    source.includes('CrossVenueSpreadMonitor') &&
     source.includes('CrossVenueTradingRules') &&
     source.includes('SpreadPositionOverview') &&
     source.includes('SpreadExecutionCommand') &&
@@ -234,14 +234,6 @@ for (const fileName of requiredComposables) {
   assert(fs.existsSync(composablePath), `Expected composable to exist: ${fileName}`);
 }
 
-for (const fileName of requiredSupportFiles) {
-  const supportPath = path.join(composablesDir, fileName);
-  assert(fs.existsSync(supportPath), `Expected support file to exist: ${fileName}`);
-  assert(
-    workspaceComposableSource.includes(fileName.replace(/\.ts$/, '')),
-    `Expected cross venue composable to use support file: ${fileName}`,
-  );
-}
 
 for (const fileName of requiredMapperFiles) {
   const mapperPath = path.join(composablesDir, fileName);

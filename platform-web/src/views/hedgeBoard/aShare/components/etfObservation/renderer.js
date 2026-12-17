@@ -18,9 +18,9 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
   };
   const window = {
     __ISLANDS: initialData,
-    addEventListener(type, handler) {
-      realWindow.addEventListener(type, handler);
-      listeners.push([type, handler]);
+    addEventListener(type, handler, capture = false) {
+      realWindow.addEventListener(type, handler, capture);
+      listeners.push([type, handler, capture]);
     },
   };
   const echarts = {
@@ -380,9 +380,9 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
               nameTextStyle: { align: 'right' },
             },
           ],
-          /* moveOnMouseMove:false —— 让左键拖动留给区间框选，而不是 dataZoom 平移 */
+          /* 普通拖动留给区间框选，Shift 拖动平移图面 */
           dataZoom: [
-            { type: 'inside', xAxisIndex: 0, moveOnMouseMove: false, zoomOnMouseWheel: true },
+            { type: 'inside', xAxisIndex: 0, moveOnMouseMove: 'shift', zoomOnMouseWheel: true },
             { type: 'slider', xAxisIndex: 0, height: 16, bottom: 12 },
           ],
           series: [
@@ -1328,9 +1328,9 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
           { type: 'value', name: '亿元', scale: true, nameTextStyle: { align: 'left' } },
           { type: 'value', name: '上证指数（点）', scale: true, nameTextStyle: { align: 'right' } },
         ],
-        /* moveOnMouseMove:false —— 让左键拖动留给区间框选，而不是 dataZoom 平移 */
+        /* 普通拖动留给区间框选，Shift 拖动平移图面 */
         dataZoom: [
-          { type: 'inside', xAxisIndex: 0, moveOnMouseMove: false, zoomOnMouseWheel: true },
+          { type: 'inside', xAxisIndex: 0, moveOnMouseMove: 'shift', zoomOnMouseWheel: true },
           { type: 'slider', xAxisIndex: 0, height: 16, bottom: 14 },
         ],
         series: [
@@ -1579,9 +1579,9 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
               splitLine: { show: false },
             },
           ],
-          /* moveOnMouseMove:false —— 让左键拖动留给区间框选，而不是 dataZoom 平移 */
+          /* 普通拖动留给区间框选，Shift 拖动平移图面 */
           dataZoom: [
-            { type: 'inside', xAxisIndex: 0, moveOnMouseMove: false, zoomOnMouseWheel: true },
+            { type: 'inside', xAxisIndex: 0, moveOnMouseMove: 'shift', zoomOnMouseWheel: true },
             { type: 'slider', xAxisIndex: 0, height: 16, bottom: 14 },
           ],
           series: bseries,
@@ -1652,8 +1652,7 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
    两个实现要点：
    1) 求和只累加 type==="bar" 的系列，排除上证综指、累计净流入这些折线，
       否则会把点位/累计值加进金额里。堆积图（宽基）各分类会自动加总成当日合计。
-   2) 这几个图的 inside dataZoom 已改为 moveOnMouseMove:false，
-      否则左键拖动会被 ECharts 当成平移缩放，框选永远拖不出来。
+   2) 这些图用 Shift 拖动平移，普通拖动继续框选。
    ========================================================================== */
   (function () {
     'use strict';
@@ -1763,7 +1762,7 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
       }
 
       el.addEventListener('mousedown', function (e) {
-        if (e.button !== 0 && e.button !== 2) return; // 只认左键 / 右键
+        if (e.shiftKey || (e.button !== 0 && e.button !== 2)) return; // 只认左键 / 右键
         if (localY(e) > el.clientHeight - SLIDER_H) return; // 底部是 dataZoom 滑块，别抢
         dragging = true;
         x0 = x1 = localX(e);
@@ -1775,20 +1774,28 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
         e.preventDefault();
       });
 
-      window.addEventListener('mousemove', function (e) {
-        if (!dragging) return;
-        x1 = localX(e);
-        drawBand(x0, x1);
-      });
-      window.addEventListener('mouseup', function (e) {
-        if (!dragging) return;
-        dragging = false;
-        if (Math.abs(x1 - x0) < 4) {
-          hide();
-          return;
-        } // 视作单击，清除
-        compute(x0, x1);
-      });
+      window.addEventListener(
+        'mousemove',
+        function (e) {
+          if (!dragging) return;
+          x1 = localX(e);
+          drawBand(x0, x1);
+        },
+        true,
+      );
+      window.addEventListener(
+        'mouseup',
+        function (e) {
+          if (!dragging) return;
+          dragging = false;
+          if (Math.abs(x1 - x0) < 4) {
+            hide();
+            return;
+          } // 视作单击，清除
+          compute(x0, x1);
+        },
+        true,
+      );
     }
 
     /* 图表实例在前面各段里同步创建，这里直接绑定即可 */
@@ -1809,7 +1816,9 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
     resize.disconnect();
     intervals.forEach((id) => realWindow.clearInterval(id));
     timeouts.forEach((id) => realWindow.clearTimeout(id));
-    listeners.forEach(([type, handler]) => realWindow.removeEventListener(type, handler));
+    listeners.forEach(([type, handler, capture]) =>
+      realWindow.removeEventListener(type, handler, capture),
+    );
     root.removeEventListener('click', navClick);
     root.removeEventListener('toggle', revealCharts, true);
     root.querySelectorAll('[_echarts_instance_]').forEach((el) => {

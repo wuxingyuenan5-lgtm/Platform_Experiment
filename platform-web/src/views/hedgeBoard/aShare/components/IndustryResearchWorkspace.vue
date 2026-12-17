@@ -64,10 +64,10 @@
         </template>
         <template #note>
           <template v-if="isPrimary && valuationCharts.size">
-            Choice CSD 月末样本，当月使用最新已完成交易日。<template
+            月末估值 · 当月至最新交易日<template
               v-if="valuationError || industryValuation?.status === 'stale'"
             >
-              估值暂未更新。</template
+              · 估值待更新</template
             >
           </template>
           <template v-else-if="isPrimary && valuationLoading">正在读取一级行业估值。</template>
@@ -405,13 +405,9 @@
               <p v-if="monitorLoading" class="object-source" role="status">正在读取行业景气…</p>
             </section>
           </section>
-          <p v-if="rawRows.length" class="industry-history-source object-source"
-            >周度观察 · 成交与换手来自乐咕乐股，缺失指数收盘价由 Choice 补齐<template
-              v-if="rawProvisional"
-            >
-              · {{ rawProvisional }} 尚未纳入整周分位</template
-            ></p
-          >
+          <p v-if="rawRows.length && rawProvisional" class="industry-history-source object-source">
+            {{ rawProvisional }} 尚未纳入整周分位
+          </p>
           <div class="industry-history">
             <FinancingChart
               class="industry-activity-history"

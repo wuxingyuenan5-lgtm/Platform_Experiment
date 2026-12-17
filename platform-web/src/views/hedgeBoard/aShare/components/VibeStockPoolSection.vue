@@ -2,7 +2,14 @@
   <section id="a-share-watchlist-pool" ref="poolRoot" class="pool-card">
     <header class="pool-head"
       ><div><h2>自选股与核心股票池</h2></div
-      ><button type="button" class="toolbar" :disabled="loading || pending" @click="load()">{{
+      ><button
+        type="button"
+        class="toolbar"
+        :aria-expanded="directoryOpen"
+        @click="directoryOpen = !directoryOpen"
+        >{{ directoryOpen ? '收起全市场' : '全市场查询与组合' }}</button
+      >
+      <button type="button" class="toolbar" :disabled="loading || pending" @click="load()">{{
         loading ? '刷新中…' : '刷新股票池'
       }}</button></header
     >
@@ -24,6 +31,16 @@
       <span v-if="data.marketStatus.HK?.status === 'stale'"> · 更新失败，保留旧数据</span>
     </p>
     <template v-if="data">
+      <template v-if="directoryOpen">
+        <p v-if="operationMessage" role="status">{{ operationMessage }}</p>
+        <StockDirectory
+          :pending="pending"
+          :focus="focusCodes"
+          :can-focus="canFocus"
+          :refresh-key="refreshKey"
+          @focus-change="toggleFocus"
+        />
+      </template>
       <div class="pool-grid">
         <section class="sub-panel"
           ><div class="sub-panel-head"
@@ -241,9 +258,13 @@
           </section>
         </template>
       </div>
-      <div v-if="operationMessage" class="operation-message" role="status" aria-live="polite">{{
-        operationMessage
-      }}</div>
+      <div
+        v-if="operationMessage && !directoryOpen"
+        class="operation-message"
+        role="status"
+        aria-live="polite"
+        >{{ operationMessage }}</div
+      >
       <div v-if="focusOpen" class="focus-form"
         ><input
           v-model="focusInput"
@@ -613,6 +634,7 @@
 
   import { Modal, Input, Button } from 'ant-design-vue';
   import type { Stock, Period } from '@/api/platform/aShareStockPool';
+  import StockDirectory from './StockDirectory.vue';
   import { useStockPool } from '../useStockPool';
 
   const emit = defineEmits<{ (event: 'query', code: string): void; (event: 'ready'): void }>();
@@ -633,9 +655,11 @@
     load,
     addFocus,
     removeFocus,
+    toggleFocus,
     addBatch,
     removePool,
   } = useStockPool();
+  const directoryOpen = ref(false);
   const query = useResearchViewState('query', '');
   const stockTableOpen = useResearchViewState('stockTableOpen', false);
   const filter = useResearchViewState('filter', '');

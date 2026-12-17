@@ -1,5 +1,6 @@
 <template>
   <div class="carry-grid">
+    <CrossSpreadCarrySummary />
     <section class="carry-card" aria-labelledby="cross-funding-title">
       <ChartExpand title="资金费率走势" v-slot="{ expanded }">
         <header>
@@ -133,6 +134,7 @@
   import { useKeepAliveActive } from '@/hooks/web/useKeepAliveActive';
 
   import ChartExpand from '@/views/hedgeBoard/components/ChartExpand.vue';
+  import CrossSpreadCarrySummary from './CrossSpreadCarrySummary.vue';
   import ResearchRangeTabs from '../../shared/ResearchRangeTabs.vue';
   import ResearchResolutionSelect from '../../shared/ResearchResolutionSelect.vue';
   import FundingAnalysisChart from '../../funding-carry/components/FundingAnalysisChart.vue';
@@ -191,7 +193,7 @@
     {
       name: '已结算资费',
       points: fundingRows.value.map(([at, rate]): [number, number] => [at, Number(rate) * 100]),
-      color: '#22856b',
+      color: '#087457',
       bars: true,
     },
   ]);
@@ -214,13 +216,13 @@
       {
         name: '多头库存费',
         points: points.map(({ at, long }): [number, number] => [at, long]),
-        color: '#cc504f',
+        color: '#b4232c',
         bars: true,
       },
       {
         name: '空头库存费',
         points: points.map(({ at, short }): [number, number] => [at, short]),
-        color: '#22856b',
+        color: '#087457',
         bars: true,
       },
     ];

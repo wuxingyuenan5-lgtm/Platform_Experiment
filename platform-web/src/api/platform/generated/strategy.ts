@@ -239,6 +239,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/research/strategies/cross-spread/carry-summary': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Cross Spread Carry Summary */
+    get: operations['cross_spread_carry_summary_api_v1_research_strategies_cross_spread_carry_summary_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/research/strategies/cross-spread/history': {
     parameters: {
       query?: never;
@@ -2136,6 +2153,40 @@ export interface components {
       /** Recoveryidempotencykey */
       recoveryIdempotencyKey?: string | null;
     };
+    /** CrossSpreadCarryReturn */
+    CrossSpreadCarryReturn: {
+      /** Annualizedlong */
+      annualizedLong: string | null;
+      /** Annualizedshort */
+      annualizedShort: string | null;
+      /** Expected */
+      expected: number;
+      /** Long */
+      long: string | null;
+      /** Observed */
+      observed: number;
+      /** Short */
+      short: string | null;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: 'complete' | 'partial' | 'unavailable';
+    };
+    /** CrossSpreadCarrySummary */
+    CrossSpreadCarrySummary: {
+      /** Through */
+      through: string;
+      /** Windows */
+      windows: components['schemas']['CrossSpreadCarryWindow'][];
+    };
+    /** CrossSpreadCarryWindow */
+    CrossSpreadCarryWindow: {
+      /** Days */
+      days: number;
+      funding: components['schemas']['CrossSpreadCarryReturn'];
+      inventory: components['schemas']['CrossSpreadCarryReturn'];
+    };
     /** CrossSpreadClosePoint */
     CrossSpreadClosePoint: {
       /** At */
@@ -2166,6 +2217,14 @@ export interface components {
     };
     /** CrossSpreadDistribution */
     CrossSpreadDistribution: {
+      /** Latestpercentile */
+      latestPercentile?: string | null;
+      /** Maximum */
+      maximum?: string | null;
+      /** Mean */
+      mean?: string | null;
+      /** Minimum */
+      minimum?: string | null;
       /** P10 */
       p10: string | null;
       /** P25 */
@@ -2178,6 +2237,8 @@ export interface components {
       p90: string | null;
       /** Samplecount */
       sampleCount: number;
+      /** Stddev */
+      stdDev?: string | null;
     };
     /** CrossSpreadExitEvaluationResponse */
     CrossSpreadExitEvaluationResponse: {
@@ -2306,10 +2367,8 @@ export interface components {
       distribution: components['schemas']['CrossSpreadDistribution'];
       /** Points */
       points: components['schemas']['CrossSpreadPoint'][];
-      /** Sessiondistribution */
-      sessionDistribution?: {
-        [key: string]: components['schemas']['CrossSpreadSessionDistribution'];
-      } | null;
+      /** Referencemt5Close */
+      referenceMt5Close?: string | null;
       /** Windowend */
       windowEnd: number;
       /** Windowstart */
@@ -2731,17 +2790,6 @@ export interface components {
       netPnl: string | null;
       /** Pricepnl */
       pricePnl: string;
-    };
-    /** CrossSpreadSessionDistribution */
-    CrossSpreadSessionDistribution: {
-      /** P10 */
-      p10: string | null;
-      /** P50 */
-      p50: string | null;
-      /** P90 */
-      p90: string | null;
-      /** Samplecount */
-      sampleCount: number;
     };
     /** CrossSpreadSnapshotResponse */
     CrossSpreadSnapshotResponse: {
@@ -5939,6 +5987,26 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['ResearchResponse'];
+        };
+      };
+    };
+  };
+  cross_spread_carry_summary_api_v1_research_strategies_cross_spread_carry_summary_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CrossSpreadCarrySummary'];
         };
       };
     };

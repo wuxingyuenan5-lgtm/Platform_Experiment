@@ -54,6 +54,7 @@ const detailLayouts: Record<string, DetailLayout> = {
     ],
   },
   'macro-growth:cn': {
+    showAllIndicators: true,
     primary: [
       {
         title: '中国经济活动与消费',

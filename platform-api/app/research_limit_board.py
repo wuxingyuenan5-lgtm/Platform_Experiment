@@ -195,6 +195,38 @@ def limit_board_ready(day: str) -> bool:
     return day in _available_dates(days) and days[day].get("referenceVersion") == REFERENCE_VERSION
 
 
+def _review_history(days, dates, selected):
+    history = []
+    for key in dates:
+        if key > selected:
+            continue
+        day = days[key]
+        previous = days.get(day.get("previousDate"))
+        now = _metrics(day, previous)
+        groups = day.get("groups") or _groups(previous, day)
+        prior = [r for g in groups if g["level"] > 0 for r in g["stocks"]]
+        rates = [r["pct"] for r in prior if r.get("pct") is not None]
+        top = now["highest"]
+        history.append(
+            {
+                "date": key,
+                "up": now["upLimit"],
+                "down": now["downLimit"],
+                "broken": now["broken"],
+                "highest": top,
+                "consecutive": now["consecutive"],
+                "seal": now["sealRate"],
+                "priorCount": len(prior),
+                "valid": len(rates),
+                "priorReturn": round(sum(rates) / len(rates), 3) if rates else None,
+                "leaders": [s["name"] for s in day["pools"]["up"] if s["streak"] == top],
+            }
+        )
+        if len(history) >= 60:
+            break
+    return history
+
+
 def get_limit_board(date: str | None = None):
     days = _read_archive(local_json_revision(ARTIFACT))
     dates = _available_dates(days)
@@ -217,6 +249,7 @@ def get_limit_board(date: str | None = None):
         "date": selected,
         "dates": dates,
         "previousDate": current.get("previousDate"),
+        "history":_review_history(days,dates,selected),
         "metrics": pairs,
         "metricCurves": current.get("metricCurves", {}),
         "pools": current["pools"],

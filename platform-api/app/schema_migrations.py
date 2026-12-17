@@ -1306,6 +1306,15 @@ PLATFORM_MIGRATIONS += (
         name="management-history-change-journal",
         statements=_management_history_migration_statements(),
     ),
+    Migration(
+        version=50,
+        name="compact-balance-currency-lookup",
+        statements=(
+            "DROP INDEX idx_balance_current_currency",
+            "CREATE INDEX idx_balance_current_currency "
+            "ON balance_snapshots(account_id,upper(currency),as_of DESC)",
+        ),
+    ),
 )
 
 

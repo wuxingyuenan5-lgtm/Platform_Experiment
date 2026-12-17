@@ -49,6 +49,19 @@ export interface LimitBoard {
   >;
   pools: Record<PoolKind, LimitStock[] | null>;
   groups: LimitGroup[];
+  history: Array<{
+    date: string;
+    up: number;
+    down: number;
+    broken: number;
+    highest: number;
+    consecutive: number;
+    seal: number | null;
+    priorReturn: number | null;
+    leaders: string[];
+    valid: number;
+    priorCount: number;
+  }>;
 }
 
 export interface SectorRow {

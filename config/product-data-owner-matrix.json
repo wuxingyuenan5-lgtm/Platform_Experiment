@@ -492,6 +492,7 @@
         "platform-web/src/api/marketAnalytics.ts"
       ],
       "api_endpoints": [
+        "GET /api/v1/research/macro/dashboard-v1",
         "/api/v1/research/macro/expectations",
         "/api/v1/research/macro/liquidity-lens",
         "/api/v1/research/reference-boards/liquidity"
@@ -554,6 +555,8 @@
         "platform-web/src/api/marketAnalytics.ts"
       ],
       "api_endpoints": [
+        "GET /api/v1/research/commodity/dashboard-v1",
+        "GET /api/v1/research/crypto/dashboard-v1",
         "/api/v1/research/equity/ai",
         "/api/v1/research/equity/ai/{ticker}",
         "/api/v1/research/equity/history-risk",
@@ -618,6 +621,9 @@
       "api_endpoints": [
         "/api/v1/research/a-share/dashboard",
         "/api/v1/research/a-share/etf-observation",
+        "GET /api/v1/research/a-share/etf-tracking",
+        "GET /api/v1/research/a-share/etf-tracking/{code}",
+        "GET /api/v1/research/a-share/broad-etfs/{key}",
         "/api/v1/research/a-share/mutual-funds",
         "/api/v1/research/a-share/mutual-funds/{code}",
         "/api/v1/research/a-share/stocks/{code}/snapshot",
@@ -1087,30 +1093,47 @@
       ],
       "view_owner": "platform-web/src/views/risk/data-audit/index.vue",
       "frontend_services": [
-        "platform-web/src/api/platform/dataAudit.ts"
+        "platform-web/src/api/platform/dataAudit.ts",
+        "platform-web/src/api/workspace.ts"
       ],
       "api_endpoints": [
-        "/api/v1/risk/data-audit"
+        "GET /api/v1/risk/data-audit",
+        "GET /api/v1/research/chart-catalog",
+        "GET /api/v1/research/chart-series/{series_id}",
+        "POST /api/v1/research/etf-maintenance",
+        "GET /api/v1/me/workspace/cards",
+        "PUT /api/v1/me/workspace/cards"
       ],
       "application_services": [
         "platform-api/app/data_audit.py",
+        "platform-api/app/research_routes.py",
+        "platform-api/app/research_etf_tracking.py",
+        "platform-api/app/personal_workspace.py",
         "platform-api/app/data_audit_history.py"
       ],
       "repository_or_provider": [
         "platform-api/app/data_audit.py",
         "platform-api/app/data_audit_calendar.py",
+        "platform-api/app/research_chart_catalog.py",
+        "platform-api/app/research_etf_native.py",
+        "platform-api/app/research_etf_observation.py",
+        "platform-api/app/research_etf_audit.py",
         "platform-api/app/data_audit_history.py"
       ],
-      "real_data_source": "persisted data_audit_runs, operational_alerts and history-change findings; bounded recent checks and isolated research-copy baselines retain individual coverage and quality states",
+      "real_data_source": "Persisted data_audit_runs, operational_alerts and history findings. Dashboard groups and local job receipts link sources to boards. ETF evidence comes from broad-quality and minute snapshots.",
       "permissions": [
-        "risk.read"
+        "risk.read",
+        "research.read",
+        "research.write",
+        "profile.read_self",
+        "profile.update_self"
       ],
       "roles": [
         "ceo",
         "tech_lead",
         "employee"
       ],
-      "refresh": "bounded background audit every 5 minutes; isolated weekly full research audit starts 03:00-05:00 Asia/Shanghai; visible page reads every 60 seconds or manually",
+      "refresh": "Audit every 5 minutes, weekly isolated history checks, visible page reads every 60 seconds. risk.read for reports, research.read for charts. Explicit ETF maintenance additionally requires research.write, favorites use profile.update_self. Writes require CSRF.",
       "as_of": "checkedAt, per-check source timestamps and full-copy history sequence cutoff; monitorStale and baseline age remain explicit",
       "timezone": "UTC evidence; source calendars remain independent",
       "currency": "not-applicable",
@@ -1119,10 +1142,13 @@
       "empty_state": "no_data",
       "unavailable_state": "request_error",
       "fallback": "last persisted report remains dated; absent or stalled monitor is not healthy",
-      "writes": false,
+      "writes": true,
       "live_write": false,
-      "e2e": [],
+      "e2e": [
+        "platform-web/e2e/platform-visual/data-audit.spec.ts"
+      ],
       "provider_smoke": [
+        "platform-api/tests/test_quality_center.py",
         "platform-api/tests/test_data_audit.py"
       ],
       "closure_status": "verified",

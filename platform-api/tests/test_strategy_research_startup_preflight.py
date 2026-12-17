@@ -62,6 +62,31 @@ def run_check(tmp_path: Path, db_path: Path) -> subprocess.CompletedProcess[str]
     )
 
 
+def test_verify_business_requires_an_intact_offline_snapshot(tmp_path: Path) -> None:
+    command = [sys.executable, str(OPS), "verify-business", "--destination", str(tmp_path)]
+
+    def verify():
+        return subprocess.run(command, capture_output=True, text=True, check=False)
+
+    snapshot = tmp_path / "business-platform.db"
+    assert verify().returncode != 0 and not snapshot.exists()
+    make_ledger(snapshot, omit_latest=True)
+    original = snapshot.read_bytes()
+    digest = hashlib.sha256(original).hexdigest()
+    checksum = snapshot.with_suffix(".db.sha256")
+    checksum.write_text(f"{digest}  {snapshot.name}\n", encoding="ascii")
+    result = verify()
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "verified" and payload["migrationPending"] is True
+    assert snapshot.read_bytes() == original
+    assert set(tmp_path.iterdir()) == {snapshot, checksum}
+    snapshot.write_bytes(original + b"changed")
+    assert "checksum" in verify().stderr
+    snapshot.with_suffix(".db-wal").touch()
+    assert "standalone" in verify().stderr
+
+
 def test_check_reports_pending_only_for_missing_declared_migration(tmp_path: Path) -> None:
     db_path = tmp_path / "platform.db"
     make_ledger(db_path, omit_latest=True)

@@ -1,7 +1,7 @@
 <template>
   <section class="sector-strength" aria-labelledby="sector-strength-title">
     <header class="sector-strength__header">
-      <div>
+      <div class="panel-heading">
         <h2 id="sector-strength-title">板块强度</h2>
         <p class="sector-strength__subline"
           >{{ date }} · {{ kindLabel }}
@@ -11,19 +11,40 @@
           ></p
         >
       </div>
-      <div class="sector-strength__controls" role="group" aria-label="板块强度视图">
-        <div class="segmented-control">
-          <button
-            v-for="view in views"
-            :key="view.key"
-            type="button"
-            :class="{ 'is-active': activeView === view.key }"
-            :aria-pressed="activeView === view.key"
-            @click="activeView = view.key"
-            >{{ view.label }}</button
-          >
-        </div>
-        <div v-if="activeView === 'matrix'" class="segmented-control segmented-control--quiet">
+      <div v-if="selected" class="sector-strength__selection" role="status">
+        <span
+          >{{ selected }} ·
+          {{ matchedCount ? '关联 ' + matchedCount + ' 只' : '当日无归属个股' }}</span
+        >
+        <button type="button" aria-label="清除板块选择" @click="emit('select', null)">清除</button>
+      </div>
+      <div class="segmented-control board-switch" role="group" aria-label="板块强度视图">
+        <button
+          v-for="view in views"
+          :key="view.key"
+          type="button"
+          :class="{ 'is-active': activeView === view.key }"
+          :aria-pressed="activeView === view.key"
+          @click="activeView = view.key"
+          >{{ view.label }}</button
+        >
+      </div>
+    </header>
+    <div class="sector-toolbar">
+      <div class="sector-tabs" role="tablist" aria-label="板块分类">
+        <button
+          v-for="item in kinds"
+          :key="item.key"
+          type="button"
+          role="tab"
+          :aria-selected="kind === item.key"
+          :class="{ 'is-active': kind === item.key }"
+          @click="emit('kind', item.key)"
+          >{{ item.label }}</button
+        >
+      </div>
+      <div v-if="activeView === 'matrix'" class="sector-strength__controls">
+        <div class="board-switch" role="group" aria-label="榜单范围">
           <button
             v-for="direction in directions"
             :key="direction.key"
@@ -34,7 +55,7 @@
             >{{ direction.label }}</button
           >
         </div>
-        <div v-if="activeView === 'matrix'" class="segmented-control segmented-control--quiet">
+        <div class="board-switch" role="group" aria-label="日期方向">
           <button
             v-for="direction in dateDirections"
             :key="direction.key"
@@ -46,15 +67,7 @@
           >
         </div>
       </div>
-      <div v-if="selected" class="sector-strength__selection">
-        <span
-          >{{ selected }} ·
-          {{ matchedCount ? '关联 ' + matchedCount + ' 只' : '当日无归属个股' }}</span
-        >
-        <button type="button" aria-label="清除板块选择" @click="emit('select', null)">清除</button>
-      </div>
-    </header>
-
+    </div>
     <div
       v-if="!pending && activeView === 'matrix' && orderedDays.length"
       class="repeat-strip"
@@ -92,68 +105,69 @@
       </article>
     </div>
 
-    <div class="sector-tabs" role="tablist" aria-label="板块分类">
-      <button
-        v-for="item in kinds"
-        :key="item.key"
-        type="button"
-        role="tab"
-        :aria-selected="kind === item.key"
-        :class="{ 'is-active': kind === item.key }"
-        @click="emit('kind', item.key)"
-        >{{ item.label }}</button
-      >
-    </div>
-
     <div v-if="!pending && activeView === 'matrix'" class="matrix-wrap">
       <div v-if="orderedDays.length" class="matrix-stack">
-        <div v-for="board in visibleBoards" :key="board.key" class="matrix-board matrix-scroll">
+        <div
+          v-for="board in visibleBoards"
+          :key="board.key"
+          class="matrix-board"
+          :class="'side-' + board.key"
+        >
           <div class="matrix-board__heading"
             ><h3>{{ board.label }}</h3
             ><small>{{ board.hint }}</small></div
           >
-          <table class="matrix-table">
-            <thead
-              ><tr
-                ><th class="matrix-table__rank">排名</th
-                ><th
-                  v-for="day in displayedDays"
-                  :key="day.date"
-                  :title="day.date"
-                  :class="{ 'latest-session': day.date === latestDate }"
-                  >{{ shortDate(day.date) }}</th
-                ></tr
-              ></thead
-            >
-            <tbody>
-              <tr v-for="row in board.rows" :key="`${board.key}-${row.rank}`">
-                <th class="matrix-table__rank" scope="row">{{ row.rank }}</th>
-                <td v-for="cell in row.cells" :key="`${board.key}-${row.rank}-${cell.date}`">
-                  <button
-                    v-if="cell.row"
-                    type="button"
-                    class="heat-cell"
-                    :title="
-                      cellTooltip(cell.row, cell.date, board.key, row.rank, cell.count, cell.streak)
-                    "
-                    :class="{
-                      'is-selected': selected === cell.row.name,
-                      'is-repeat': cell.count >= 2,
-                      'is-streak': cell.streak >= 3,
-                    }"
-                    :style="heatStyle(board.key, row.rank)"
-                    :aria-label="`${cell.row.name} ${cell.date} ${formatPct(cell.row.pct)}`"
-                    @click="toggleSelection(cell.row.name, selectionRow(cell.row))"
-                  >
-                    <strong>{{ cell.row.name }}</strong
-                    ><span :class="tone(cell.row.pct)">{{ formatPct(cell.row.pct, 1) }}</span
-                    ><small v-if="cell.count >= 2">{{ cell.count }}</small>
-                  </button>
-                  <span v-else class="heat-cell heat-cell--empty">—</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="matrix-scroll" tabindex="0" :aria-label="board.label + '轮动'">
+            <table class="matrix-table">
+              <thead
+                ><tr
+                  ><th class="matrix-table__rank">排名</th
+                  ><th
+                    v-for="day in displayedDays"
+                    :key="day.date"
+                    :title="day.date"
+                    :class="{ 'latest-session': day.date === latestDate }"
+                    >{{ shortDate(day.date) }}</th
+                  ></tr
+                ></thead
+              >
+              <tbody>
+                <tr v-for="row in board.rows" :key="`${board.key}-${row.rank}`">
+                  <th class="matrix-table__rank" scope="row">{{ row.rank }}</th>
+                  <td v-for="cell in row.cells" :key="`${board.key}-${row.rank}-${cell.date}`">
+                    <button
+                      v-if="cell.row"
+                      type="button"
+                      class="heat-cell"
+                      :title="
+                        cellTooltip(
+                          cell.row,
+                          cell.date,
+                          board.key,
+                          row.rank,
+                          cell.count,
+                          cell.streak,
+                        )
+                      "
+                      :class="{
+                        'is-selected': selected === cell.row.name,
+                        'is-repeat': cell.count >= 2,
+                        'is-streak': cell.streak >= 3,
+                      }"
+                      :style="heatStyle(board.key, row.rank)"
+                      :aria-label="`${cell.row.name} ${cell.date} ${formatPct(cell.row.pct)}`"
+                      @click="toggleSelection(cell.row.name, selectionRow(cell.row))"
+                    >
+                      <strong>{{ cell.row.name }}</strong
+                      ><span :class="tone(cell.row.pct)">{{ formatPct(cell.row.pct, 1) }}</span
+                      ><small v-if="cell.count >= 2">{{ cell.count }}</small>
+                    </button>
+                    <span v-else class="heat-cell heat-cell--empty">—</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
       <p v-else class="empty-state">暂无近十日板块强度数据</p>
@@ -163,7 +177,12 @@
       v-else-if="!pending && today && (today.top.length || today.bottom.length)"
       class="daily-layout"
     >
-      <article v-for="board in boards" :key="board.key" class="daily-board">
+      <article
+        v-for="board in boards"
+        :key="board.key"
+        class="daily-board"
+        :class="'side-' + board.key"
+      >
         <div class="daily-board__heading">
           <div>
             <h3>{{ board.label }}</h3>
@@ -411,11 +430,8 @@
     return result == null ? '' : result >= 0 ? 'is-up' : 'is-down';
   }
   function heatStyle(direction: 'up' | 'down', rank: number) {
-    const magnitude = Math.max(0.12, direction === 'up' ? (11 - rank) / 10 : rank / 10);
-    return {
-      '--heat': magnitude.toFixed(2),
-      '--heat-color': direction === 'up' ? '239,68,68' : '16,185,129',
-    };
+    const strength = direction === 'up' ? 11 - rank : rank;
+    return { '--heat': 2 + strength * 1.45 + '%' };
   }
   function longestStreak(cells: Set<string>) {
     let best = 0;
@@ -470,476 +486,458 @@
   }
 </script>
 
-<style scoped lang="less">
-  .sector-strength {
-    padding: 18px;
-    border: 1px solid var(--strategy-border);
-    border-radius: var(--strategy-radius-card);
-    background: var(--strategy-surface);
-    box-shadow: var(--strategy-shadow-soft);
-    color: var(--strategy-text-2);
+<style scoped>
+  .sector-strength__header,
+  .sector-toolbar,
+  .sector-strength__selection,
+  .repeat-group__meta,
+  .sector-strength__controls,
+  .sector-tabs,
+  .repeat-tags,
+  .daily-board__heading > div,
+  .matrix-board__heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
   }
 
   .sector-strength__header,
-  .daily-board__heading {
-    display: flex;
-    align-items: flex-start;
+  .sector-toolbar,
+  .sector-strength__selection {
+    flex-wrap: wrap;
     justify-content: space-between;
-    gap: 16px;
   }
 
-  h2,
+  .sector-strength__subline,
   h3 {
     margin: 0;
-    color: var(--strategy-text-1);
-  }
-
-  h2 {
-    font-size: 18px;
-  }
-
-  h3 {
-    font-size: 15px;
-  }
-
-  .sector-strength__subline {
-    margin: 6px 0 0;
-    color: var(--strategy-text-3);
-    font-size: 12px;
-  }
-
-  .sector-strength__selection {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-left: auto;
-    color: var(--strategy-text-2);
-    font-size: 12px;
-  }
-
-  .sector-strength__selection button {
-    padding: 5px 8px;
-    border: 1px solid var(--strategy-border);
-    border-radius: 6px;
-    background: transparent;
-    color: var(--strategy-text-3);
-    font-size: 11px;
-  }
-
-  .repeat-strip {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-    margin: 14px 0 12px;
-  }
-
-  .repeat-group {
-    min-width: 0;
-    padding: 10px 12px;
-    border: 1px solid var(--strategy-border);
-    border-radius: 10px;
-    background: var(--strategy-surface-2);
-  }
-
-  .repeat-group__meta {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .repeat-group__meta strong {
-    color: var(--strategy-text-1);
-    font-size: 12px;
-  }
-
-  .repeat-group__meta span {
-    color: var(--strategy-text-4);
-    font-size: 11px;
-    white-space: nowrap;
-  }
-
-  .repeat-tags {
-    display: flex;
-    margin-top: 8px;
-    padding-bottom: 2px;
-    overflow-x: auto;
-    gap: 5px;
-  }
-
-  .repeat-tags button {
-    flex: 0 0 auto;
-    padding: 5px 8px;
-    border: 1px solid var(--strategy-border);
-    border-radius: 999px;
-    background: var(--strategy-surface);
-    color: var(--strategy-text-2);
-    font-size: 11px;
-  }
-
-  .repeat-tags button.is-selected {
-    border-color: var(--strategy-accent-strong);
-    color: var(--strategy-accent-strong);
-  }
-
-  .repeat-tags small {
-    color: var(--strategy-text-4);
-  }
-
-  .repeat-tags__empty {
-    color: var(--strategy-text-4);
-    font-size: 11px;
-  }
-
-  .sector-strength__controls,
-  .segmented-control,
-  .sector-tabs {
-    display: flex;
-    gap: 5px;
-    flex-wrap: wrap;
-  }
-
-  .segmented-control {
-    padding: 3px;
-    border: 1px solid var(--strategy-border);
-    border-radius: 9px;
-    background: var(--strategy-surface-2);
   }
 
   button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
     font: inherit;
     cursor: pointer;
   }
 
-  .segmented-control button,
-  .sector-tabs button {
-    padding: 7px 10px;
-    border: 0;
+  .sector-strength__selection {
+    margin-left: auto;
+    padding: 7px 12px;
     border-radius: 6px;
-    background: transparent;
+    background: var(--strategy-accent-soft);
+    color: var(--strategy-accent);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .sector-strength__selection button {
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .sector-toolbar {
+    margin: 10px 0 14px;
+    border-bottom: 1px solid var(--board-line);
+  }
+
+  .sector-strength__controls {
+    padding-bottom: 6px;
+  }
+
+  .sector-tabs {
+    align-self: stretch;
+    gap: 20px;
+  }
+
+  .sector-tabs button {
+    position: relative;
+    padding: 10px 2px;
+    color: var(--strategy-text-2);
+    font-size: 14px;
+    white-space: nowrap;
+  }
+
+  .sector-tabs button:hover,
+  .sector-tabs button.is-active {
+    color: var(--strategy-accent);
+  }
+
+  .sector-tabs button.is-active {
+    box-shadow: inset 0 -2px var(--strategy-accent);
+    font-weight: 600;
+  }
+
+  .repeat-strip {
+    margin-bottom: 16px;
+  }
+
+  .repeat-group__meta {
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin-bottom: 8px;
     color: var(--strategy-text-3);
     font-size: 12px;
   }
 
-  .segmented-control button.is-active,
-  .sector-tabs button.is-active {
-    background: var(--strategy-text-1);
-    color: var(--strategy-surface);
-  }
-
-  .segmented-control--quiet button.is-active {
-    background: var(--strategy-accent-strong);
-    color: #fff;
-  }
-
-  .sector-tabs {
-    margin: 16px 0 12px;
-    border-bottom: 1px solid var(--strategy-border);
-  }
-
-  .sector-tabs button {
-    padding: 8px 12px;
-    border-radius: 6px 6px 0 0;
-  }
-
-  .sector-tabs button.is-active {
-    background: transparent;
-    box-shadow: inset 0 -2px 0 var(--strategy-accent-strong);
+  .repeat-group__meta strong {
     color: var(--strategy-text-1);
+    font-size: 13px;
   }
 
-  .matrix-wrap,
-  .daily-board {
-    border: 1px solid var(--strategy-border);
-    border-radius: 12px;
+  .repeat-tags {
+    padding-bottom: 2px;
+    overflow-x: auto;
+    gap: 6px;
+    scrollbar-width: thin;
+  }
+
+  .repeat-tags button {
+    flex: 0 0 auto;
+    padding: 5px 9px;
+    border-radius: 6px;
     background: var(--strategy-surface-2);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
   }
 
-  .matrix-stack {
+  .repeat-tags button.is-selected,
+  .repeat-tags button:hover {
+    background: var(--strategy-accent-soft);
+    color: var(--strategy-accent);
+  }
+
+  .repeat-tags small,
+  .repeat-tags__empty {
+    margin-left: 4px;
+    color: var(--strategy-text-3);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  .repeat-tags small span {
+    margin-left: 3px;
+    color: #98601a;
+    font-weight: 600;
+  }
+
+  .side-up {
+    --side: var(--strategy-up);
+  }
+
+  .side-down {
+    --side: var(--strategy-down);
+  }
+
+  .matrix-stack,
+  .daily-layout {
     display: grid;
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
   }
 
-  .matrix-board {
-    padding: 12px;
-    border: 1px solid var(--strategy-border);
-    border-radius: 12px;
-    background: var(--strategy-surface-2);
-  }
-
-  .matrix-board__heading {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
+  .matrix-board__heading,
+  .daily-board__heading {
     margin-bottom: 8px;
   }
 
-  .matrix-board__heading small {
-    color: var(--strategy-text-4);
-    font-size: 11px;
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--strategy-text-1);
+    font-size: 15px;
+    font-weight: 650;
+  }
+
+  h3::before {
+    content: '';
+    width: 3px;
+    height: 14px;
+    border-radius: 2px;
+    background: var(--side);
+  }
+
+  .matrix-board__heading small,
+  .daily-board__heading small {
+    color: var(--strategy-text-3);
+    font-size: 12px;
   }
 
   .matrix-scroll,
   .daily-table-wrap {
     overflow-x: auto;
+    scrollbar-width: thin;
   }
 
   table {
     width: 100%;
-    border-collapse: collapse;
-  }
-
-  th,
-  td {
-    padding: 9px 8px;
-    border-bottom: 1px solid var(--strategy-border);
-    font-size: 12px;
+    border-spacing: 0;
+    border-collapse: separate;
+    font-size: 13px;
     text-align: center;
     white-space: nowrap;
   }
 
   thead th {
-    background: var(--strategy-surface);
+    background: var(--strategy-surface-2);
     color: var(--strategy-text-3);
-    font-weight: 700;
-  }
-
-  tbody tr:last-child td,
-  tbody tr:last-child th {
-    border-bottom: 0;
-  }
-
-  .matrix-table__rank {
-    width: 32px;
-    color: var(--strategy-text-3);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .sector-link {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--strategy-text-1);
-    font-weight: 700;
-    text-align: left;
-  }
-
-  .sector-link:hover,
-  .sector-link.is-selected {
-    color: var(--strategy-accent-strong);
-  }
-
-  .heat-cell {
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-width: 0;
-    height: 29px;
-    padding: 2px 4px;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: rgb(var(--heat-color) calc(0.06 + var(--heat) * 0.2));
-    color: var(--strategy-text-1);
-    gap: 3px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .heat-cell strong,
-  .heat-cell span,
-  .heat-cell small {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .heat-cell strong {
-    flex: 1;
-    min-width: 0;
-    color: var(--strategy-text-1);
     font-size: 12px;
-    text-align: left;
-  }
-
-  .heat-cell small {
-    padding: 0 2px;
-    border-radius: 3px;
-    background: var(--strategy-accent-soft);
-    color: var(--strategy-accent-strong);
-    font-size: 10px;
-  }
-
-  .heat-cell.is-streak {
-    outline: 2px solid var(--strategy-accent-strong);
-    outline-offset: -2px;
-  }
-
-  .matrix-table th.latest-session {
-    color: var(--strategy-accent);
-    font-weight: 700;
-  }
-
-  .heat-cell.is-selected {
-    border-color: var(--strategy-accent-strong);
-    background: var(--strategy-accent-soft);
-    box-shadow: 0 0 0 1px var(--strategy-accent-strong);
-  }
-
-  .heat-cell--empty {
-    display: inline-block;
-    background: transparent;
-    color: var(--strategy-text-4);
+    font-weight: 500;
+    text-align: center;
   }
 
   .matrix-table {
-    min-width: 1100px;
+    min-width: 1070px;
     table-layout: fixed;
+    border-spacing: 3px;
   }
 
-  .matrix-table td,
   .matrix-table th {
-    padding: 2px;
-    border-bottom: 0;
+    padding-block: 5px;
+    border-radius: 5px;
   }
 
-  .matrix-table thead th {
-    padding-block: 6px;
+  .matrix-table td {
+    padding: 0;
+  }
+
+  .matrix-table__rank {
+    position: sticky;
+    z-index: 1;
+    left: 0;
+    width: 34px;
+    background: var(--strategy-surface-2);
+    color: var(--strategy-text-3);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .matrix-table th.latest-session {
+    background: var(--strategy-accent-soft);
+    color: var(--strategy-accent);
+    font-weight: 650;
+  }
+
+  .heat-cell {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    height: 45px;
+    padding: 4px 8px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--side) var(--heat), var(--strategy-surface));
+    color: var(--strategy-text-1);
+    line-height: 1.35;
+    text-align: left;
+  }
+
+  .heat-cell strong {
+    grid-column: 1 / -1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
   }
 
   .heat-cell span {
-    font-size: 10px;
+    font-size: 12px;
+  }
+
+  .heat-cell small {
+    min-width: 16px;
+    padding: 0 3px;
+    border-radius: 4px;
+    background: rgb(255 255 255 / 78%);
+    color: var(--strategy-text-2);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 15px;
+    text-align: center;
+  }
+
+  .heat-cell.is-streak small {
+    background: #fbe4b4;
+    color: #7d500f;
   }
 
   .heat-cell.is-repeat {
-    border-color: var(--strategy-accent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--side) 19%, transparent);
   }
 
-  .daily-table small {
-    display: block;
-    margin-top: 2px;
+  .heat-cell.is-streak {
+    box-shadow: inset 0 0 0 1px #d7a356;
+  }
+
+  .heat-cell:hover,
+  .heat-cell.is-selected {
+    box-shadow: inset 0 0 0 1.5px var(--strategy-accent);
+  }
+
+  .heat-cell.is-selected {
+    background: var(--strategy-accent-soft);
+    color: var(--strategy-accent);
+  }
+
+  .heat-cell--empty {
+    display: grid;
+    place-items: center;
+    background: var(--strategy-surface-2);
     color: var(--strategy-text-4);
-    font-size: 10px;
   }
 
   .daily-layout {
-    display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
   }
 
-  .daily-board {
-    padding: 14px;
-  }
-
-  .daily-board__heading {
-    align-items: center;
-    margin-bottom: 10px;
-  }
-
-  .daily-board__heading small {
-    display: block;
-    margin-top: 3px;
-    color: var(--strategy-text-4);
-  }
-
-  .daily-board__heading > span {
-    color: var(--strategy-text-4);
-    font-size: 11px;
+  .daily-table-wrap {
+    border: 1px solid var(--board-line);
+    border-radius: 9px;
   }
 
   .daily-table td,
   .daily-table th {
-    padding: 9px 7px;
+    padding: 7px;
+    border-bottom: 1px solid var(--board-line);
   }
 
-  .daily-table tbody tr.is-selected {
-    background: rgb(124 92 255 / 8%);
+  .daily-table tbody tr:last-child td {
+    border: 0;
+  }
+
+  .daily-table td:first-child {
+    color: var(--strategy-text-3);
+    font-size: 12px;
+  }
+
+  .daily-table tr:nth-child(-n + 3) td:first-child {
+    color: var(--side);
+    font-weight: 650;
   }
 
   .daily-table tbody tr {
     cursor: pointer;
   }
 
+  .daily-table tbody tr:hover {
+    background: var(--strategy-surface-2);
+  }
+
+  .daily-table tbody tr.is-selected {
+    background: var(--strategy-accent-soft);
+  }
+
+  .sector-link,
+  .daily-table strong {
+    color: var(--strategy-text-1);
+    font-weight: 600;
+  }
+
+  .sector-link:hover,
+  .sector-link.is-selected {
+    color: var(--strategy-accent);
+  }
+
+  .daily-table small {
+    display: block;
+    color: var(--strategy-text-3);
+    font-size: 11px;
+  }
+
   .is-left {
     text-align: left;
   }
 
-  .is-right {
-    text-align: right;
+  .is-up,
+  .daily-table .is-up {
+    color: var(--strategy-up);
+    font-weight: 600;
   }
 
-  .is-up {
-    color: var(--strategy-up, #ef4444) !important;
-    font-weight: 700;
-  }
-
-  .is-down {
-    color: var(--strategy-down, #10b981) !important;
-    font-weight: 700;
+  .is-down,
+  .daily-table .is-down {
+    color: var(--strategy-down);
+    font-weight: 600;
   }
 
   .empty-state,
   .empty-cell {
-    padding: 28px;
+    padding: 24px;
     color: var(--strategy-text-3);
     text-align: center;
   }
 
-  @media (max-width: 900px) {
-    .sector-strength__header {
-      flex-direction: column;
+  @container board (max-width: 1020px) {
+    .daily-layout {
+      grid-template-columns: minmax(0, 1fr);
     }
+  }
 
+  @container board (max-width: 720px) {
     .sector-strength__selection {
-      margin-left: 0;
-    }
-
-    .repeat-strip {
-      grid-template-columns: 1fr;
-    }
-
-    .repeat-group__meta {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 3px;
-    }
-
-    .sector-strength__controls {
+      order: 1;
       width: 100%;
     }
 
-    .daily-layout {
-      grid-template-columns: 1fr;
-    }
-  }
-
-  @media (max-width: 560px) {
-    .sector-strength {
-      padding: 14px;
-    }
-
-    .sector-strength__controls {
-      display: grid;
-      grid-template-columns: 1fr;
-    }
-
-    .segmented-control {
-      width: max-content;
-      max-width: 100%;
+    .sector-toolbar {
+      border-bottom: 0;
     }
 
     .sector-tabs {
-      flex-wrap: nowrap;
-      overflow-x: auto;
+      justify-content: space-between;
+      width: 100%;
+      border-bottom: 1px solid var(--board-line);
+      gap: 4px;
     }
-  }
 
-  @media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-      scroll-behavior: auto !important;
-      transition: none !important;
+    .sector-tabs button {
+      font-size: 13px;
+    }
+
+    .sector-strength__controls {
+      flex-wrap: wrap;
+      padding-bottom: 0;
+      gap: 6px;
+    }
+
+    .sector-strength__subline {
+      flex-basis: 100%;
+      font-size: 11px;
+    }
+
+    .sector-strength__subline span {
+      white-space: nowrap;
+    }
+
+    .sector-strength__header .panel-heading {
+      flex: 1;
+      min-width: 125px;
+    }
+
+    .daily-table tr > :nth-child(2) {
+      position: sticky;
+      left: 0;
+      max-width: 125px;
+      background: var(--strategy-surface);
+    }
+
+    .daily-table .sector-link {
+      max-width: 110px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .daily-table th:nth-child(2) {
+      background: var(--strategy-surface-2);
+    }
+
+    .daily-table .is-selected td:nth-child(2) {
+      background: var(--strategy-accent-soft);
     }
   }
 </style>

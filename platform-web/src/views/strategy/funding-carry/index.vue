@@ -16,6 +16,7 @@
         :market-error="marketError"
         :context-error="contextError"
         :selected-perpetual-symbol="selectedPerpetualSymbol"
+        :selected-spot-symbol="selectedSpotSymbol"
         :symbol-options="symbolOptions"
         :position-groups="positionGroups"
         :pending-draft="pendingDraft"
@@ -79,6 +80,7 @@
     marketError,
     contextError,
     selectedPerpetualSymbol,
+    selectedSpotSymbol,
     symbolOptions,
     positionGroups,
     pendingDraft,

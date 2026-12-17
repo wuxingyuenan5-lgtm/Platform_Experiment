@@ -184,6 +184,22 @@ def cn_market_monitor(
     )
 
 
+@router.get("/topics/{topic}")
+def research_topic(
+    topic: str, _: ResearchPrincipal, response: Response,
+    date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+):
+    from app.research_public_topics import read_topic
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return read_topic(topic, date)
+    except ValueError as exc:
+        raise HTTPException(422, "无效的研究主题") from exc
+    except ResearchProviderError as exc:
+        raise HTTPException(503, "研究数据暂不可用") from exc
+
+
 @router.get("/a-share/limit-board")
 def limit_board(_: ResearchPrincipal, date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
     from app.research_limit_board import get_limit_board
@@ -267,10 +283,12 @@ def macro_liquidity_lens(_: ResearchPrincipal):
 
 
 @router.get("/chart-catalog")
-def chart_catalog(_: ResearchPrincipal):
+def chart_catalog(
+    _: ResearchPrincipal, domain: Literal["macro", "commodity", "crypto"] | None = None
+):
     from app.research_chart_catalog import series_catalog
 
-    return series_catalog()
+    return series_catalog(domain)
 
 
 @router.get("/chart-series/{series_id}")
@@ -620,6 +638,25 @@ async def a_share_live_market_turnover(
     return result
 
 
+@router.get("/a-share/directory")
+def a_share_directory(response: Response, _: ResearchPrincipal):
+    from app.research_observation_basket import stock_directory
+
+    response.headers["Cache-Control"] = "no-store"
+    return {"rows": stock_directory()}
+
+
+@router.get("/a-share/observation-basket")
+def a_share_basket(response: Response, _: ResearchPrincipal, codes: str = Query(max_length=349)):
+    from app.research_observation_basket import observation_basket
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return observation_basket(codes.split(","))
+    except ValueError as exc:
+        raise HTTPException(422, "请选择 2 至 50 只不同的 A 股") from exc
+
+
 @router.get("/a-share/stock-pool", tags=["research"])
 async def a_share_stock_pool(response: Response, principal: ResearchPrincipal) -> dict[str, object]:
     response.headers["Cache-Control"] = "no-store"
@@ -644,6 +681,19 @@ async def a_share_stock_history(
         raise HTTPException(422, detail={"code": "invalid_stock_code", "message": "证券代码无效"})
     response.headers["Cache-Control"] = "no-store"
     return {"data": await asyncio.to_thread(read_stock_detail, normalized)}
+
+
+@router.post("/etf-maintenance")
+def maintain_etf_inputs(
+    action: Literal["refresh", "backfill", "minutes"],
+    _: Annotated[Principal, Depends(require_permission("research.write"))],
+    _risk: Annotated[Principal, Depends(require_permission("risk.read"))],
+):
+    from app.research_etf_tracking import maintain_inputs
+
+    if not settings.research_refresh_enabled:
+        raise HTTPException(403, "本机未启用研究数据采集")
+    return maintain_inputs(action)
 
 
 @router.get("/a-share/refresh-status", tags=["research"])

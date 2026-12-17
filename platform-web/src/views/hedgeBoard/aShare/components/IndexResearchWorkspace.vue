@@ -62,11 +62,13 @@
         </template>
       </EquityObservatoryPanel>
     </div>
+    <IndexComposition :refresh-key="refreshKey" />
   </section>
 </template>
 <script setup lang="ts">
   import { defineAsyncComponent } from 'vue';
 
+  const IndexComposition = defineAsyncComponent(() => import('./IndexRebalancePanel.vue'));
   const IndexValuationPanel = defineAsyncComponent(
     () => import('../../components/IndexValuationPanel.vue'),
   );

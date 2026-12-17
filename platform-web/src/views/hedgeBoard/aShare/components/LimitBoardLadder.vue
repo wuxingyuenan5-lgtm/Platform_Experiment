@@ -1,28 +1,31 @@
 <template>
   <section class="ladder" aria-label="涨停雁阵图">
     <header class="ladder-heading">
-      <div>
+      <div class="panel-heading">
         <h3>涨停雁阵图</h3>
         <p v-if="previousDate"
           >{{ previousDate }} 梯队 <span aria-hidden="true">→</span> {{ date }} 晋级</p
         >
       </div>
-      <div class="switch" role="group" aria-label="雁阵图范围">
+      <div class="legend" aria-label="涨跌幅限制">
+        <span v-for="item in bands" :key="item.limit" :class="'band-' + item.limit"
+          >{{ item.label }} {{ item.limit }}%</span
+        >
+      </div>
+      <div class="switch board-switch" role="group" aria-label="雁阵图范围">
         <button type="button" :aria-pressed="!onlyUp" @click="setOnlyUp(false)">全部</button>
         <button type="button" :aria-pressed="onlyUp" @click="setOnlyUp(true)">仅涨停</button>
       </div>
     </header>
-    <div class="legend" aria-label="涨跌幅限制">
-      <span v-for="item in bands" :key="item.limit" :class="'band-' + item.limit"
-        >{{ item.label }} {{ item.limit }}%</span
-      >
-    </div>
     <p v-if="!visibleGroups.length" class="empty" role="status">{{
       onlyUp && groups.length ? '该日没有封板个股' : '该日暂无梯队明细'
     }}</p>
     <article v-for="group in visibleGroups" :key="group.level" class="level">
       <div class="level-head">
         <h4>{{ group.label }}</h4>
+        <span v-if="group.rate != null" class="level-meter" aria-hidden="true">
+          <i :style="{ width: group.rate + '%' }"></i>
+        </span>
         <b>{{ group.rate == null ? '—' : group.rate.toFixed(0) + '%' }}</b>
         <span
           >{{ group.level === 0 ? '封板' : '晋级' }} {{ group.promoted ?? '—' }} /
@@ -50,7 +53,8 @@
             class="tag"
             :class="{
               sealed: groupStatus(s) === 'promoted',
-              broken: ['failed', 'first_broken', 'broken'].includes(groupStatus(s)),
+              broken: ['first_broken', 'broken'].includes(groupStatus(s)),
+              'limit-down': groupStatus(s) === 'limit_down',
             }"
             >{{ statusLabel(s) }}</span
           >
@@ -161,78 +165,24 @@
   }
 </script>
 <style scoped>
-  .ladder {
-    padding: 16px;
-    border: 1px solid var(--strategy-border);
-    border-radius: var(--strategy-radius-card);
-    background: var(--strategy-surface);
-  }
-
   .ladder-heading,
   .level-head,
   .legend {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 10px 14px;
   }
 
   .ladder-heading {
     justify-content: space-between;
-  }
-
-  h3,
-  h4,
-  p {
-    margin: 0;
-  }
-
-  h3 {
-    color: var(--strategy-text-1);
-    font-size: 17px;
-  }
-
-  p,
-  .legend,
-  .level-head span {
-    color: var(--strategy-text-3);
-    font-size: 12px;
-  }
-
-  .switch {
-    display: inline-flex;
-    padding: 3px;
-    border-radius: 8px;
-    background: var(--strategy-surface-2);
-  }
-
-  button {
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-  }
-
-  button:focus-visible {
-    outline: 2px solid var(--strategy-accent);
-    outline-offset: 1px;
-  }
-
-  .switch button {
-    padding: 4px 12px;
-    border-radius: 5px;
-    font-size: 12px;
-  }
-
-  .switch button[aria-pressed='true'] {
-    background: var(--strategy-accent-soft);
-    color: var(--strategy-accent);
-    font-weight: 600;
+    margin-bottom: 14px;
   }
 
   .legend {
-    margin: 12px 0 8px;
+    margin-left: auto;
+    color: var(--strategy-text-3);
+    font-size: 12px;
   }
 
   .legend span {
@@ -245,28 +195,38 @@
   }
 
   .band-10 {
-    --band: #829fca;
+    --band: #89a8d3;
   }
 
   .band-20 {
-    --band: #a38bc6;
+    --band: #a487cc;
   }
 
   .band-30 {
-    --band: #c69f68;
+    --band: #d5a45c;
+  }
+
+  h4,
+  p {
+    margin: 0;
   }
 
   .level + .level {
-    margin-top: 14px;
+    margin-top: 16px;
   }
 
   .level-head {
-    padding: 7px 10px;
+    gap: 10px;
+    margin-bottom: 7px;
+    padding: 6px 10px;
     border-radius: 6px;
     background: var(--strategy-surface-2);
+    color: var(--strategy-text-3);
+    font-size: 12px;
   }
 
   .level-head h4 {
+    min-width: 42px;
     color: var(--strategy-text-1);
     font-size: 14px;
     font-weight: 650;
@@ -277,36 +237,63 @@
     font-size: 13px;
   }
 
+  .level-meter {
+    width: 76px;
+    height: 5px;
+    overflow: hidden;
+    border-radius: 4px;
+    background: var(--strategy-border);
+  }
+
+  .level-meter i {
+    display: block;
+    max-width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--strategy-accent);
+  }
+
   .stock-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 258px), 1fr));
-    gap: 5px 10px;
-    margin-top: 6px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+    gap: 5px 12px;
   }
 
   .stock {
-    display: flex;
+    display: grid;
+    grid-template-columns: 4.7em auto 4.3em minmax(0, 1fr) auto;
     align-items: center;
     min-width: 0;
-    padding: 4px 6px;
+    min-height: 33px;
+    padding: 4px 7px;
     border-left: 3px solid var(--band, var(--strategy-border));
-    box-shadow: inset 0 -1px var(--strategy-border);
-    font-size: 12px;
-    gap: 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--band) 6%, var(--strategy-surface));
+    font-size: 13px;
+    gap: 5px;
+  }
+
+  .stock:hover {
+    background: var(--strategy-surface-2);
   }
 
   .stock.highlighted {
-    border-radius: 3px;
     outline: 1px solid var(--strategy-accent);
     background: var(--strategy-accent-soft);
   }
 
   .name,
   .sector {
+    min-width: 0;
     padding: 0;
     overflow: hidden;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    text-align: left;
     text-overflow: ellipsis;
     white-space: nowrap;
+    cursor: pointer;
   }
 
   .name {
@@ -315,9 +302,8 @@
   }
 
   .sector {
-    flex: 1;
     color: var(--strategy-accent);
-    text-align: left;
+    font-size: 12px;
   }
 
   .name:hover,
@@ -328,28 +314,38 @@
   .tag,
   small {
     padding: 1px 4px;
-    border-radius: 3px;
-    font-size: 10px;
+    border-radius: 4px;
+    font-size: 11px;
     white-space: nowrap;
   }
 
   .tag {
-    background: var(--strategy-surface-2);
+    min-width: 37px;
+    background: var(--board-line);
     color: var(--strategy-text-3);
+    text-align: center;
   }
 
   .sealed {
-    background: #fbeeed;
-    color: #ac403f;
+    background: #fcecea;
+    color: #ab413b;
   }
 
   .broken {
-    background: #fcf4df;
-    color: #886018;
+    background: #fff2d6;
+    color: #895c0d;
+  }
+
+  .limit-down {
+    background: #dcf5eb;
+    color: #117357;
   }
 
   .stock strong {
-    font-size: 11px;
+    padding-right: 3px;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: right;
     white-space: nowrap;
   }
 
@@ -362,12 +358,44 @@
   }
 
   small {
-    margin-left: auto;
     background: #f1edf7;
     color: #705198;
   }
 
   .empty {
     margin: 20px 0 6px;
+    color: var(--strategy-text-3);
+    font-size: 13px;
+  }
+
+  @container board (max-width: 840px) {
+    .legend {
+      order: 1;
+      width: 100%;
+    }
+  }
+
+  @container board (max-width: 530px) {
+    .ladder-heading {
+      gap: 8px;
+    }
+
+    .panel-heading {
+      flex: 1;
+    }
+
+    .panel-heading p {
+      flex-basis: 100%;
+      font-size: 11px;
+    }
+
+    .level-meter {
+      width: 52px;
+    }
+
+    .stock {
+      font-size: 12px;
+      gap: 4px;
+    }
   }
 </style>

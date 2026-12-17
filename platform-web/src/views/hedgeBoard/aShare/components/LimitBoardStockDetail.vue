@@ -6,18 +6,23 @@
     :destroy-on-close="true"
     @close="emit('close')"
   >
-    <div class="stock-detail" role="dialog" aria-modal="true" :aria-label="title">
+    <div
+      class="stock-detail limit-board-stock-detail"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="title"
+    >
       <template v-if="stock">
-        <div class="detail-status"
-          ><span class="status" :class="statusTone">{{ statusLabel }}</span></div
-        >
         <div class="facts"
-          ><span v-if="stock.sector"
+          ><span class="status" :class="statusTone">{{ statusLabel }}</span>
+          <span v-if="stock.sector"
             >归属 <strong>{{ stock.sector }}</strong></span
           ><span v-if="stock.streak != null"
             >连板 <strong>{{ stock.streak }}板</strong></span
-          ></div
-        >
+          ><span
+            >涨跌停幅 <strong>{{ formatPct(stock.limitPct) }}</strong></span
+          >
+        </div>
         <div class="metrics"
           ><div v-for="metric in metrics" :key="metric.label"
             ><span>{{ metric.label }}</span
@@ -51,19 +56,31 @@
           ><div v-else-if="dayError" class="state error" role="alert">{{ dayError }}</div>
           <template v-else-if="chartRows.length"
             ><div class="chart"
-              ><svg viewBox="0 0 640 330" role="img" :aria-label="title + '前复权日K与成交量'">
+              ><svg
+                viewBox="0 0 640 305"
+                role="img"
+                :aria-label="title + '前复权日K与成交量'"
+                v-on="dayNavigation"
+              >
+                <defs>
+                  <clipPath :id="dayClip"><rect x="42" y="24" width="586" height="182" /></clipPath>
+                </defs>
                 <line x1="42" y1="24" x2="628" y2="24" class="grid" />
                 <line x1="42" y1="206" x2="628" y2="206" class="grid" />
                 <line x1="42" y1="264" x2="628" y2="264" class="grid" />
-                <text x="45" y="18" class="axis">{{ formatNumber(priceMax) }}</text>
-                <text x="45" y="258" class="axis">{{ formatNumber(priceMin) }}</text>
-                <text x="45" y="318" class="axis">成交量（手）</text>
+                <text x="40" y="28" text-anchor="end" class="axis">
+                  {{ formatNumber(priceMax) }}
+                </text>
+                <text x="40" y="210" text-anchor="end" class="axis">
+                  {{ formatNumber(priceMin) }}
+                </text>
                 <polyline
                   v-for="line in movingAverageLines"
                   :key="line.window"
                   :points="line.points"
                   class="ma-line"
                   :style="{ stroke: line.color }"
+                  :clip-path="`url(#${dayClip})`"
                 />
                 <g
                   v-for="(row, index) in chartRows"
@@ -77,6 +94,7 @@
                     :y1="priceY(row.high)"
                     :y2="priceY(row.low)"
                     :class="candleTone(row)"
+                    :clip-path="`url(#${dayClip})`"
                   />
                   <rect
                     :x="x(index) - candleWidth / 2"
@@ -84,6 +102,7 @@
                     :width="candleWidth"
                     :height="bodyHeight(row)"
                     :class="candleTone(row)"
+                    :clip-path="`url(#${dayClip})`"
                   />
                   <rect
                     :x="x(index) - candleWidth / 2"
@@ -107,12 +126,13 @@
                     :cy="priceY(hoveredRow.close)"
                     r="3.5"
                     class="dot"
+                    :clip-path="`url(#${dayClip})`"
                   />
                 </g>
-                <text v-if="chartRows[0]" x="42" y="314" class="axis">
+                <text v-if="chartRows[0]" x="42" y="290" class="axis">
                   {{ shortDate(chartRows[0].date) }}
                 </text>
-                <text v-if="chartRows.at(-1)" x="628" y="314" text-anchor="end" class="axis">
+                <text v-if="chartRows.at(-1)" x="628" y="290" text-anchor="end" class="axis">
                   {{ shortDate(chartRows.at(-1)!.date) }}
                 </text></svg
               ><div v-if="hoveredRow" class="tooltip" :style="tooltipStyle"
@@ -135,7 +155,7 @@
                 :style="{ color: item.color }"
                 >MA{{ item.window }} {{ formatNumber(item.value) }}</span
               ></div
-            ><p class="note">历史已按复盘日期截断，不显示未来数据。</p></template
+            ></template
           >
           <p v-else class="state">该日期暂无可用日K数据</p>
         </template>
@@ -144,7 +164,17 @@
           ><div v-else-if="minuteError" class="state error" role="alert">{{ minuteError }}</div>
           <template v-else-if="minuteRows.length"
             ><div class="chart"
-              ><svg viewBox="0 0 640 260" role="img" :aria-label="title + '分时走势'">
+              ><svg
+                viewBox="0 0 640 260"
+                role="img"
+                :aria-label="title + '分时走势'"
+                v-on="minuteNavigation"
+              >
+                <defs>
+                  <clipPath :id="minuteClip">
+                    <rect x="42" y="24" width="586" height="136" />
+                  </clipPath>
+                </defs>
                 <line x1="42" y1="24" x2="628" y2="24" class="grid" />
                 <line x1="42" y1="190" x2="628" y2="190" class="grid" />
                 <line
@@ -154,11 +184,20 @@
                   x2="628"
                   :y2="minuteY(previousClose)"
                   class="previous-line"
+                  :clip-path="`url(#${minuteClip})`"
                 />
-                <polyline :points="minuteLine" class="minute-line" />
-                <polyline :points="averageLine" class="average-line" />
+                <g :clip-path="`url(#${minuteClip})`">
+                  <polyline :points="minuteLine" class="minute-line" />
+                  <polyline :points="averageLine" class="average-line" />
+                </g>
+                <text x="40" y="28" text-anchor="end" class="axis">
+                  {{ formatNumber(minuteMax) }}
+                </text>
+                <text x="40" y="164" text-anchor="end" class="axis">
+                  {{ formatNumber(minuteMin) }}
+                </text>
                 <text x="45" y="20" class="axis">昨收 {{ formatNumber(previousClose) }}</text>
-                <text x="45" y="246" class="axis">成交量（手）</text>
+                <text x="335" y="245" text-anchor="middle" class="axis">成交量（手）</text>
                 <rect
                   v-for="(row, index) in minuteRows"
                   :key="row.time + '-volume'"
@@ -181,6 +220,7 @@
                     :cy="minuteY(minuteHover.price)"
                     r="3.5"
                     class="dot"
+                    :clip-path="`url(#${minuteClip})`"
                   />
                 </g>
                 <rect
@@ -215,7 +255,8 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onBeforeUnmount, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, ref, useId, watch } from 'vue';
+  import { useSvgChartNavigation } from '@/utils/lib/svgChartNavigation';
   import { Drawer } from 'ant-design-vue';
   import { researchRequest } from '@/api/hedgeResearch';
   import type { LimitStock } from './limitBoardTypes';
@@ -289,7 +330,6 @@
       },
       { label: '成交额', value: formatMoney(s?.amount), tone: '' },
       { label: '封成比', value: formatPct(s?.sealRatio), tone: '' },
-      { label: '涨跌停幅', value: formatPct(s?.limitPct), tone: '' },
     ];
   });
   const safeHistory = computed(() =>
@@ -298,7 +338,20 @@
       .sort((a, b) => a.date.localeCompare(b.date))
       .slice(-120),
   );
-  const chartRows = computed(() => safeHistory.value.slice(-range.value));
+  const dayClip = useId();
+  const minuteClip = useId();
+  const dayWindow = ref<[number, number] | null>(null);
+  const minuteWindow = ref<[number, number] | null>(null);
+  const dayScale = ref<[number, number] | null>(null);
+  const minuteScale = ref<[number, number] | null>(null);
+  const dayDefault = computed<[number, number]>(() => [
+    Math.max(0, safeHistory.value.length - range.value),
+    Math.max(0, safeHistory.value.length - 1),
+  ]);
+  const dayRange = computed(() => dayWindow.value ?? dayDefault.value);
+  const chartRows = computed(() =>
+    safeHistory.value.slice(dayRange.value[0], dayRange.value[1] + 1),
+  );
   const priceValues = computed(() =>
     chartRows.value.flatMap((row) =>
       [row.high, row.low, row.close, row.ma5, row.ma10, row.ma20, row.ma60].filter(
@@ -306,7 +359,7 @@
       ),
     ),
   );
-  const priceDomain = computed(() => paddedDomain(priceValues.value));
+  const priceDomain = computed(() => dayScale.value ?? paddedDomain(priceValues.value));
   const priceMin = computed(() => priceDomain.value[0]);
   const priceMax = computed(() => priceDomain.value[1]);
   const volumeMax = computed(() => Math.max(...chartRows.value.map((row) => row.volume || 0), 1));
@@ -316,13 +369,11 @@
   const candleWidth = computed(() =>
     Math.max(4, Math.min(14, 540 / Math.max(chartRows.value.length, 1) - 3)),
   );
-  const tooltipStyle = computed(() => ({
-    left:
-      Math.min(
-        82,
-        Math.max(12, ((hoveredIndex.value || 0) / Math.max(chartRows.value.length - 1, 1)) * 100),
-      ) + '%',
-  }));
+  function tooltipPosition(index: number | null, length: number) {
+    const position = ((index ?? 0) / Math.max(length - 1, 1)) * 100;
+    return { left: `clamp(90px, ${position}%, 100% - 90px)` };
+  }
+  const tooltipStyle = computed(() => tooltipPosition(hoveredIndex.value, chartRows.value.length));
   const movingAverages = computed(() =>
     averageWindows
       .map((window, index) => ({
@@ -332,26 +383,25 @@
       }))
       .filter((item) => item.value != null),
   );
-  const minuteRows = computed(() => minutes.value.filter((row) => row.time && row.price != null));
+  const allMinutes = computed(() => minutes.value.filter((row) => row.time && row.price != null));
+  const minuteRange = computed<[number, number]>(
+    () => minuteWindow.value ?? [0, Math.max(0, allMinutes.value.length - 1)],
+  );
+  const minuteRows = computed(() =>
+    allMinutes.value.slice(minuteRange.value[0], minuteRange.value[1] + 1),
+  );
   const minuteHover = computed(() =>
     hoveredMinuteIndex.value == null ? null : minuteRows.value[hoveredMinuteIndex.value] || null,
   );
-  const minuteTooltipStyle = computed(() => ({
-    left:
-      Math.min(
-        82,
-        Math.max(
-          12,
-          ((hoveredMinuteIndex.value || 0) / Math.max(minuteRows.value.length - 1, 1)) * 100,
-        ),
-      ) + '%',
-  }));
+  const minuteTooltipStyle = computed(() =>
+    tooltipPosition(hoveredMinuteIndex.value, minuteRows.value.length),
+  );
   const minuteValues = computed(() =>
     [...minuteRows.value.flatMap((row) => [row.price, row.average]), previousClose.value].filter(
       (value): value is number => value != null && Number.isFinite(value),
     ),
   );
-  const minuteDomain = computed(() => paddedDomain(minuteValues.value));
+  const minuteDomain = computed(() => minuteScale.value ?? paddedDomain(minuteValues.value));
   const minuteMin = computed(() => minuteDomain.value[0]);
   const minuteMax = computed(() => minuteDomain.value[1]);
   const minuteVolumeMax = computed(() =>
@@ -381,6 +431,51 @@
       }))
       .filter((line) => line.points),
   );
+  const dayNavigation = useSvgChartNavigation({
+    plot: () => ({ left: 42, right: 628, top: 24, bottom: 206 }),
+    horizontalAxis: () => 264,
+    x: () => dayRange.value,
+    setX: ([start, end]) => {
+      dayWindow.value = [Math.round(start), Math.round(end)];
+    },
+    xLimit: () => [0, Math.max(0, safeHistory.value.length - 1)],
+    resetX: () => {
+      dayWindow.value = null;
+    },
+    left: {
+      get: () => [priceMin.value, priceMax.value],
+      set: (scale) => {
+        dayScale.value = scale;
+      },
+    },
+    onChange: () => {
+      hoveredIndex.value = null;
+    },
+  });
+  const minuteNavigation = useSvgChartNavigation({
+    plot: () => ({ left: 42, right: 628, top: 24, bottom: 160 }),
+    horizontalAxis: () => 220,
+    x: () => minuteRange.value,
+    setX: ([start, end]) => {
+      minuteWindow.value = [Math.round(start), Math.round(end)];
+    },
+    xLimit: () => [0, Math.max(0, allMinutes.value.length - 1)],
+    left: {
+      get: () => [minuteMin.value, minuteMax.value],
+      set: (scale) => {
+        minuteScale.value = scale;
+      },
+    },
+    onChange: () => {
+      hoveredMinuteIndex.value = null;
+    },
+  });
+  watch([range, safeHistory], () => {
+    dayWindow.value = dayScale.value = null;
+  });
+  watch(allMinutes, () => {
+    minuteWindow.value = minuteScale.value = null;
+  });
   async function loadDay() {
     dayRequest?.abort();
     const s = props.stock;
@@ -589,24 +684,17 @@
     font-size: 15px;
   }
 
-  .history-head small,
-  .note {
+  .history-head small {
     margin: 4px 0 0;
     color: var(--strategy-text-3);
     font-size: 12px;
   }
 
   .status {
-    padding: 5px 9px;
-    border-radius: 999px;
+    padding: 3px 9px;
+    border-radius: 5px;
     font-size: 12px;
     font-weight: 700;
-  }
-
-  .detail-status {
-    display: flex;
-    justify-content: flex-end;
-    margin-bottom: 8px;
   }
 
   .status.is-up {
@@ -627,10 +715,11 @@
   .facts {
     display: flex;
     flex-wrap: wrap;
-    gap: 7px 16px;
-    margin: 14px 0;
+    align-items: center;
+    margin: 0 0 16px;
     color: var(--strategy-text-3);
     font-size: 12px;
+    gap: 7px 16px;
   }
 
   .facts strong {
@@ -640,28 +729,30 @@
   .metrics {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
+    gap: 1px;
+    overflow: hidden;
+    border: 1px solid var(--strategy-border);
+    border-radius: 10px;
+    background: var(--strategy-border);
   }
 
   .metrics > div {
     min-width: 0;
-    padding: 10px;
-    border: 1px solid var(--strategy-border);
-    border-radius: 9px;
-    background: var(--strategy-surface-2);
+    padding: 12px 14px;
+    background: var(--strategy-surface);
   }
 
   .metrics span {
     display: block;
     color: var(--strategy-text-3);
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .metrics strong {
     display: block;
     margin-top: 4px;
     color: var(--strategy-text-1);
-    font-size: 16px;
+    font-size: 19px;
   }
 
   .is-up-text {
@@ -688,19 +779,21 @@
 
   .switch button,
   .range button {
-    padding: 5px 8px;
+    padding: 5px 10px;
     border: 0;
     border-radius: 5px;
     background: transparent;
     color: var(--strategy-text-3);
-    font-size: 11px;
+    font-size: 12px;
     cursor: pointer;
   }
 
   .switch button.active,
   .range button.active {
-    background: var(--strategy-accent-strong);
-    color: #fff;
+    background: var(--strategy-surface);
+    box-shadow: 0 1px 4px rgb(22 58 111 / 12%);
+    color: var(--strategy-accent);
+    font-weight: 600;
   }
 
   .range {
@@ -715,7 +808,7 @@
   }
 
   .state.error {
-    color: var(--strategy-down, #10b981);
+    color: var(--strategy-up);
   }
 
   .chart {
@@ -726,7 +819,6 @@
   svg {
     display: block;
     width: 100%;
-    min-height: 300px;
     overflow: visible;
   }
 
@@ -736,8 +828,8 @@
   }
 
   .axis {
-    fill: var(--strategy-text-4);
-    font-size: 10px;
+    fill: var(--strategy-text-3);
+    font-size: 11px;
   }
 
   .candle-up {
@@ -797,7 +889,7 @@
   }
 
   .minute-volume {
-    fill: var(--strategy-accent-soft);
+    fill: #b2c7e6;
   }
 
   .tooltip {
@@ -825,12 +917,9 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px 14px;
-    padding: 0 4px;
-    font-size: 11px;
-  }
-
-  .note {
-    margin-top: 8px;
+    padding: 2px 4px;
+    font-size: 12px;
+    font-weight: 600;
   }
 
   @media (max-width: 520px) {
@@ -839,12 +928,24 @@
     }
 
     .history-head {
-      flex-direction: column;
-      align-items: flex-start;
+      gap: 10px;
+      flex-wrap: wrap;
     }
 
     .range {
-      margin-left: 0;
+      margin-left: auto;
+    }
+
+    .axis {
+      font-size: 15px;
+    }
+
+    .metrics > div {
+      padding: 9px 12px;
+    }
+
+    .metrics strong {
+      font-size: 16px;
     }
 
     .tooltip {

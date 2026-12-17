@@ -413,7 +413,7 @@ function Invoke-LoginSmoke {
   } else {
     $invalidBody = @{
       username = "startup_probe_$([guid]::NewGuid().ToString('N'))"
-      password = "Invalid-$([guid]::NewGuid().ToString('N'))!9aA"
+      password = 'Invalid-' + [guid]::NewGuid().ToString('N') + '!9aA'
     } | ConvertTo-Json
     try {
       Invoke-WebRequest -Uri 'http://127.0.0.1:8000/api/v1/auth/login' -Method Post `

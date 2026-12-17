@@ -304,6 +304,32 @@ def test_short_term_emotion_preserves_pool_mapping(monkeypatch: pytest.MonkeyPat
     assert result.trade_date == date(2026, 9, 24)
 
 
+@pytest.mark.parametrize("missing", [True, False])
+def test_empty_limit_pool_needs_same_day_confirmation(monkeypatch, missing):
+    provider = _provider()
+    day = date.today()
+
+    async def fake_pool(endpoint, _trade_date, _sort):
+        if endpoint == "getTopicDTPool":
+            return (None if missing else day), []
+        return day, [{"c": "1"}]
+
+    monkeypatch.setattr(provider, "_limit_pool", fake_pool)
+    if missing:
+        with pytest.raises(a_share.ResearchProviderError, match="short_term_emotion_empty"):
+            asyncio.run(provider.short_term_emotion())
+    else:
+        assert asyncio.run(provider.short_term_emotion()).limit_down_count == 0
+
+
+@pytest.mark.parametrize("pool", [None, {}, "invalid", [1]])
+def test_invalid_limit_pool_is_not_a_verified_zero(monkeypatch, pool):
+    monkeypatch.setattr(a_share.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(_Response, "json", lambda self: {"data": {"qdate": 20260731, "pool": pool}})
+    result = asyncio.run(_provider()._limit_pool("getTopicDTPool", "20260731", "fund:asc"))
+    assert result == (None, [])
+
+
 def test_limit_pool_preserves_eastmoney_http_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

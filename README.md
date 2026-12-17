@@ -24,9 +24,22 @@ Windows 下可双击根目录的 `启动平台.bat`，启动成功后打开 [本
 
 - 看行情、宏观及市场研究：进入「对冲基金看板」。
 - 看账户、策略和执行记录：进入「策略 → 策略管理」；研究分析与执行操作分开。
-- 检查数据是否更新：进入「风控管理 → 数据审计」，同时核对具体页面的数据日期、缺数和失败状态。
+- 在「风险管理 → 数据质量中心」按来源、任务或看板查找指标，点「查看证据」核对观测日期、缺口和关联页面。
 
 研究页的计算与统计不代表已成交；交易操作仍以明确账户、方向、数量和实际回执为准。显示缺数或更新失败时，不把旧数据当作最新值，也不把缺失当零。
+
+## 本地验证
+
+在已安装依赖的工作区，从仓库根目录按改动选择一条 PowerShell 命令。
+
+```powershell
+.\scripts\test-platform.ps1 -Scope Docs
+.\scripts\test-platform.ps1 -Scope Data -SkipInstall
+.\scripts\test-platform.ps1 -Scope Web -SkipInstall
+.\scripts\test-platform.ps1 -Scope Api -Tests tests/test_research_etf_tracking.py -SkipInstall
+```
+
+`Docs` 检查仓库结构、版本和文档，`Data` 检查数据质量、ETF、个人工作台和页面接口归属，`Web` 运行策略范围和完整类型检查，以及本机代理隔离测试。`Api` 和 `Runtime` 可用 `-Tests` 指定模块内测试文件，仅运行这些用例。省略 `-Tests` 时运行该模块的 Ruff 和 pytest。全量入口为 `.\scripts\test-platform.ps1 -SkipInstall`。本机切换、回退与恢复见[运行手册](docs/operations/RUNBOOK.md)。
 
 ## Authorities
 

@@ -21,6 +21,39 @@ def seed_rate(db, account, at, rate):
     )
 
 
+def test_private_json_roundtrip_and_mixed_history():
+    from app.management_history import _write_rows
+
+    initialize_database()
+    prepare_store()
+    value = '{"venue":"test","note":"' + "回放" * 500 + '","equity":"1.200"}'
+    with store() as db:
+        _write_rows(db, "account_risk_snapshots", [("a", "t", "USD", "1.200", "s", "1", value)])
+        _write_rows(db, "market_spread_snapshots", [("s", "k", "i", "t", value)])
+        db.execute("INSERT INTO market_spread_snapshots VALUES('x','k','i','u','{}')")
+        assert (
+            db.execute("SELECT typeof(payload_json) FROM account_risk_snapshots").fetchone()[0]
+            == "blob"
+        )
+    with history_for_projection(), history_connection() as db:
+        assert db.execute("SELECT payload_json FROM account_risk_snapshots").fetchone()[0] == value
+        assert (
+            db.execute(
+                "SELECT json_extract(payload_json,'$.equity') "
+                "FROM market_spread_snapshots WHERE id='s'"
+            ).fetchone()[0]
+            == "1.200"
+        )
+        assert (
+            db.execute("SELECT payload_json FROM market_spread_snapshots WHERE id='x'").fetchone()[
+                0
+            ]
+            == "{}"
+        )
+        with pytest.raises(sqlite3.OperationalError):
+            db.execute("UPDATE main.account_risk_snapshots SET equity='0'")
+
+
 def test_backfill_replay_resumes_and_catches_replacement_and_deletion():
     initialize_database()
     with connection() as db:

@@ -1481,6 +1481,124 @@
         "title": "CrossSpreadAbnormalOrderResponse",
         "type": "object"
       },
+      "CrossSpreadCarryReturn": {
+        "properties": {
+          "annualizedLong": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annualizedlong"
+          },
+          "annualizedShort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annualizedshort"
+          },
+          "expected": {
+            "title": "Expected",
+            "type": "integer"
+          },
+          "long": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Long"
+          },
+          "observed": {
+            "title": "Observed",
+            "type": "integer"
+          },
+          "short": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short"
+          },
+          "status": {
+            "enum": [
+              "complete",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "long",
+          "short",
+          "annualizedLong",
+          "annualizedShort",
+          "observed",
+          "expected",
+          "status"
+        ],
+        "title": "CrossSpreadCarryReturn",
+        "type": "object"
+      },
+      "CrossSpreadCarrySummary": {
+        "properties": {
+          "through": {
+            "title": "Through",
+            "type": "string"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/CrossSpreadCarryWindow"
+            },
+            "title": "Windows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "through",
+          "windows"
+        ],
+        "title": "CrossSpreadCarrySummary",
+        "type": "object"
+      },
+      "CrossSpreadCarryWindow": {
+        "properties": {
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "funding": {
+            "$ref": "#/components/schemas/CrossSpreadCarryReturn"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/CrossSpreadCarryReturn"
+          }
+        },
+        "required": [
+          "days",
+          "funding",
+          "inventory"
+        ],
+        "title": "CrossSpreadCarryWindow",
+        "type": "object"
+      },
       "CrossSpreadClosePoint": {
         "properties": {
           "at": {
@@ -1563,6 +1681,50 @@
       },
       "CrossSpreadDistribution": {
         "properties": {
+          "latestPercentile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latestpercentile"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "minimum": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum"
+          },
           "p10": {
             "anyOf": [
               {
@@ -1621,6 +1783,17 @@
           "sampleCount": {
             "title": "Samplecount",
             "type": "integer"
+          },
+          "stdDev": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stddev"
           }
         },
         "required": [
@@ -2044,19 +2217,16 @@
             "title": "Points",
             "type": "array"
           },
-          "sessionDistribution": {
+          "referenceMt5Close": {
             "anyOf": [
               {
-                "additionalProperties": {
-                  "$ref": "#/components/schemas/CrossSpreadSessionDistribution"
-                },
-                "type": "object"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Sessiondistribution"
+            "title": "Referencemt5Close"
           },
           "windowEnd": {
             "title": "Windowend",
@@ -3381,55 +3551,6 @@
           "breakEvenExitSpread"
         ],
         "title": "CrossSpreadScenarioResult",
-        "type": "object"
-      },
-      "CrossSpreadSessionDistribution": {
-        "properties": {
-          "p10": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "P10"
-          },
-          "p50": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "P50"
-          },
-          "p90": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "P90"
-          },
-          "sampleCount": {
-            "title": "Samplecount",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "sampleCount",
-          "p10",
-          "p50",
-          "p90"
-        ],
-        "title": "CrossSpreadSessionDistribution",
         "type": "object"
       },
       "CrossSpreadSnapshotResponse": {
@@ -12395,7 +12516,7 @@
   },
   "info": {
     "title": "Platform API",
-    "version": "0.11.4"
+    "version": "0.12.1"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -12990,6 +13111,27 @@
           }
         },
         "summary": "Catalog",
+        "tags": [
+          "strategy-research"
+        ]
+      }
+    },
+    "/api/v1/research/strategies/cross-spread/carry-summary": {
+      "get": {
+        "operationId": "cross_spread_carry_summary_api_v1_research_strategies_cross_spread_carry_summary_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrossSpreadCarrySummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Cross Spread Carry Summary",
         "tags": [
           "strategy-research"
         ]

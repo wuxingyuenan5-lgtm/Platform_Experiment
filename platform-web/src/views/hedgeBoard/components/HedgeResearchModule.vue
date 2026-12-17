@@ -61,7 +61,7 @@
           :key="tab.key"
           type="button"
           :aria-pressed="capitalTab === tab.key"
-          @click="capitalTab = tab.key"
+          @click="selectCapitalTab(tab.key)"
           >{{ tab.label }}</button
         >
       </nav>
@@ -81,12 +81,17 @@
         >
       </nav>
 
+      <OilProductsResearch
+        v-if="section.id === 'gold-flows' && capitalTab === 'oil-products'"
+        id="gold-flows-content"
+      />
       <div
-        v-if="!isCollapsibleSection(section) || isMarketDetailExpanded(section.id)"
+        v-else-if="!isCollapsibleSection(section) || isMarketDetailExpanded(section.id)"
         :id="`${section.id}-content`"
         class="widget-grid"
         :class="`widget-grid--${section.layout ?? 'three'}`"
       >
+        <slot name="leading-chart"></slot>
         <template
           v-for="(
             { widget, id, group, options, secondary, firstSecondary, wide }, widgetIndex
@@ -176,19 +181,20 @@
                 </div>
                 <p
                   v-if="
-                    group ||
-                    widget.region === '中国' ||
-                    widget.region === '日本' ||
-                    widget.region === '欧元区' ||
-                    widget.region === '全球' ||
-                    [
-                      'macro-nfci-details',
-                      'macro-us-confidence',
-                      'macro-soma-bills',
-                      'macro-treasury-issuance',
-                      'macro-financial-stress',
-                      'macro-fed-hawk-dove',
-                    ].includes(widget.localKey || '')
+                    widget.subtitle &&
+                    (group ||
+                      widget.region === '中国' ||
+                      widget.region === '日本' ||
+                      widget.region === '欧元区' ||
+                      widget.region === '全球' ||
+                      [
+                        'macro-nfci-details',
+                        'macro-us-confidence',
+                        'macro-soma-bills',
+                        'macro-treasury-issuance',
+                        'macro-financial-stress',
+                        'macro-fed-hawk-dove',
+                      ].includes(widget.localKey || ''))
                   "
                   class="research-definition"
                   >{{ widget.subtitle }}</p
@@ -241,21 +247,28 @@
               <div v-else-if="widget.kind === 'external-link'" class="external-reference-card">
                 <p>{{ widget.subtitle }}</p>
               </div>
-              <component
-                :is="localChartWidget"
-                v-else-if="widget.localKey?.endsWith('-market-detail-table')"
-                :widget="widget"
-              />
-              <VisibleChart
-                v-else-if="widget.kind === 'local-chart' && widget.localKey"
-                :height="widget.height"
-                fit-content
-              >
-                <component :is="localChartWidget" :widget="widget" />
+              <VisibleChart v-else :height="widget.height" fit-content>
+                <component
+                  :is="
+                    (widget.kind === 'local-chart' && widget.localKey) ||
+                    widget.localKey?.endsWith('-market-detail-table')
+                      ? localChartWidget
+                      : tradingViewWidget
+                  "
+                  :widget="widget"
+                />
               </VisibleChart>
-              <component :is="tradingViewWidget" v-else :widget="widget" />
             </component>
           </ChartExpand>
+          <MacroBreakdown
+            v-if="
+              section.id === 'macro-growth' &&
+              ((macroDetailGroup === 'cn' && id === 'macro-cn-inflation') ||
+                (macroDetailGroup === 'us' && id === 'macro-us-consumption'))
+            "
+            :key="macroDetailGroup"
+            :us="macroDetailGroup === 'us'"
+          />
         </template>
       </div>
     </section>
@@ -263,7 +276,8 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, type Component } from 'vue';
+  import { computed, defineAsyncComponent, type Component } from 'vue';
+  import { useRoute, useRouter } from 'vue-router';
   import { useResearchViewState } from '../composables/researchWorkspace';
   import HedgeBoardSubnav from './HedgeBoardSubnav.vue';
   import VisibleChart from './VisibleChart';
@@ -278,6 +292,8 @@
     type WidgetConfig,
   } from '../nativeData/dashboardClean';
 
+  const MacroBreakdown = defineAsyncComponent(() => import('../macro/MacroBreakdown.vue'));
+  const OilProductsResearch = defineAsyncComponent(() => import('./OilProductsResearch.vue'));
   const props = defineProps<{
     standalone?: boolean;
     hideHeadings?: boolean;
@@ -300,10 +316,20 @@
     widgetErrorBoundary: Component;
   }>();
 
-  const capitalTab = useResearchViewState<NonNullable<WidgetConfig['capitalCategory']>>(
-    'commodity-capital-tab',
-    'etf',
+  type CommodityCapitalTab = (typeof commodityCapitalTabs)[number]['key'];
+  const route = useRoute();
+  const router = useRouter();
+  const savedCapitalTab = useResearchViewState<CommodityCapitalTab>('commodity-capital-tab', 'etf');
+  const capitalTab = computed(
+    () =>
+      commodityCapitalTabs.find((tab) => tab.key === route.query.subsection)?.key ??
+      savedCapitalTab.value,
   );
+
+  function selectCapitalTab(tab: CommodityCapitalTab) {
+    savedCapitalTab.value = tab;
+    void router.replace({ query: { ...route.query, subsection: tab } });
+  }
   const cryptoCapitalTab = useResearchViewState<(typeof cryptoCapitalTabs)[number]['key']>(
     'crypto-capital-tab',
     'etf',

@@ -10,8 +10,9 @@ import math
 import sqlite3
 import time
 import zlib
+from calendar import monthrange
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypedDict
 from zoneinfo import ZoneInfo
@@ -22,7 +23,8 @@ from fastapi.responses import JSONResponse
 from app import monitor_health, runtime_transport
 from app.auth import require_permission
 from app.config import get_settings
-from app.data_audit_calendar import calendar_snapshot, refresh_calendar
+from app.data_audit_calendar import cached_sessions, calendar_snapshot, refresh_calendar
+from app.data_audit_quality import archive_differences, compare_boards, data_priority, triage
 from app.database_connection import connection, database_path, read_only_connection
 from app.production_monitoring import SCHEMA_SQL as ALERT_SCHEMA
 
@@ -165,19 +167,100 @@ def freshness(key, name, group, timestamp, hours, now, **evidence):
     )
 
 
-def valid_number(value, *, positive=False, maximum=None):
+def valid_number(value, *, positive=False, maximum=None, signed=False):
+    if isinstance(value, bool):
+        return False
     try:
         number = float(value)
         return (
             math.isfinite(number)
-            and (number > 0 if positive else number >= 0)
+            and (number > 0 if positive else signed or number >= 0)
             and (maximum is None or number <= maximum)
         )
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return False
 
 
 def history_row_valid(dataset, entity, payload):
+    if dataset == "market_price":
+        source, symbol = payload.get("source"), payload.get("symbol")
+        if not source or not symbol or entity != f"{source}:{symbol}":
+            return False
+        # USD spot prices must be positive. Futures and rate series can be signed.
+        spot = source == "Yahoo Finance" and str(symbol).endswith("-USD")
+        return valid_number(payload.get("close"), positive=spot, signed=not spot)
+    if dataset == "stock_choice_qfq":
+        return (
+            payload.get("symbol") == entity
+            and payload.get("adjustment") == "forward"
+            and valid_number(payload.get("close"), signed=True)
+        )
+    if dataset in {"stock_tencent_qfq_native", "stock_tencent_day_native"}:
+        adjusted = dataset == "stock_tencent_qfq_native"
+        return (
+            entity == f"{payload.get('symbol')}:{payload.get('adjustmentAsOf')}"
+            and payload.get("sourceField") == ("qfqday" if adjusted else "day")
+            and valid_number(payload.get("close"), signed=adjusted, positive=not adjusted)
+        )
+    if dataset == "hot_stocks":
+        return (
+            payload.get("stock_code") == entity
+            and valid_number(payload.get("close"), positive=True)
+            and valid_number(payload.get("amount_100m"))
+        )
+    if dataset == "shenwan_history":
+        return payload.get("指数代码") == entity and valid_number(
+            payload.get("收盘指数"), positive=True
+        )
+    if dataset in {"crypto_etf_flow", "crypto_eth_etf_flow"}:
+        if entity == "__meta__":
+            coin = "BTC" if dataset == "crypto_etf_flow" else "ETH"
+            return (
+                payload.get("unit") == "US$m"
+                and payload.get("coinUnit", coin) == coin
+                and isinstance(payload.get("tickers"), list)
+                and bool(payload["tickers"])
+            )
+        # Individual rows can predate a fund's listing. Blank values are not zero flows.
+        if "flow" not in payload:
+            return False
+        if payload["flow"] is None:
+            return entity != "Total" and payload.get("coinFlow") is None
+        return valid_number(payload["flow"], signed=True) and (
+            payload.get("coinFlow") is None or valid_number(payload["coinFlow"], signed=True)
+        )
+    if dataset in {"crypto_iv_snapshot", "crypto_iv_term"}:
+        if entity == "__meta__":
+            return valid_number(payload.get("index"), positive=True) and (
+                payload.get("dvol") is None or valid_number(payload["dvol"])
+            )
+        return (
+            valid_number(payload.get("iv"), positive=True)
+            and valid_number(payload.get("daysToExpiry"))
+            and (payload.get("strike") is None or valid_number(payload["strike"], positive=True))
+        )
+    if dataset == "theme_amount_public":
+        return valid_number(payload.get("amountYuan"))
+    if dataset == "theme_amount":
+        return valid_number(payload.get("amountYuan")) and (
+            entity != "__market__" or valid_number(payload.get("count"), positive=True)
+        )
+    if dataset == "cumulative_volatility":
+        try:
+            return (
+                payload["asset"] in {"btc", "gold"}
+                and payload["session"] in {"asia", "europe", "americas"}
+                and payload["interval"] in {"15m", "1h", "4h"}
+                and entity == f"{payload['asset']}:{payload['session']}:{payload['interval']}"
+                and datetime.fromisoformat(payload["timestamp"]).tzinfo is not None
+                and valid_number(payload.get("value"), signed=True)
+                and all(
+                    payload.get(k) is None or valid_number(payload[k], positive=True)
+                    for k in ("price", "priceBaseline")
+                )
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
     if entity.startswith("__"):
         return True  # Explicit empty-day / metadata records are not measurements.
     if dataset == "market":
@@ -265,6 +348,19 @@ def a_share_archive_check(db: sqlite3.Connection, *, since=None) -> AuditCheck:
         "WHERE reason != 'premature_close_corrected'" + (" AND observed_at>=?" if since else ""),
         args,
     ).fetchone()["n"]
+    rounded, conflicts = (
+        archive_differences(
+            db.execute(
+                "SELECT table_name,natural_key,existing_payload_json,incoming_payload_json "
+                "FROM research_a_share_archive_conflicts WHERE reason='natural_key_conflict'"
+                + (" AND observed_at>=?" if since else "")
+                + " ORDER BY observed_at DESC LIMIT 100",
+                args,
+            )
+        )
+        if conflict_count
+        else (0, [])
+    )
     corrected_count = db.execute(
         "SELECT COUNT(*) AS n FROM research_a_share_archive_conflicts "
         "WHERE reason = 'premature_close_corrected'" + (" AND observed_at>=?" if since else ""),
@@ -290,7 +386,9 @@ def a_share_archive_check(db: sqlite3.Connection, *, since=None) -> AuditCheck:
     message = (
         "归档包含无效质量状态或价格"
         if status == "error"
-        else "归档品种不完整或存在待核对冲突"
+        else "归档品种不完整"
+        if missing_markets or missing_prices
+        else f"按两位小数比较一致 {rounded} 条，仍需核对 {conflict_count - rounded} 条"
         if status == "warning"
         else "A股来源归档完整且无待核对冲突"
     )
@@ -307,6 +405,9 @@ def a_share_archive_check(db: sqlite3.Connection, *, since=None) -> AuditCheck:
         invalidRows=invalid_rows,
         missingCloses=missing_closes,
         conflicts=conflict_count,
+        consistentAfterRounding=rounded,
+        unresolvedDifferences=conflict_count - rounded,
+        conflictExamples=conflicts,
         correctedConflicts=corrected_count,
         scope="recent_window" if since else "all_stored_archive",
         windowStart=since,
@@ -366,7 +467,9 @@ def _recent_field_checks():
                     ).fetchall()
                 except sqlite3.OperationalError as exc:
                     if (getattr(exc, "sqlite_errorcode", 0) & 255) not in (
-                        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT,
+                        sqlite3.SQLITE_BUSY,
+                        sqlite3.SQLITE_LOCKED,
+                        sqlite3.SQLITE_INTERRUPT,
                     ):
                         raise
                     complete = False
@@ -395,7 +498,10 @@ def _recent_field_checks():
                 "error" if invalid else "healthy" if complete and checked else "warning",
                 f"检查最近 {checked} 条；无效 {invalid} 条"
                 + ("" if complete else "；繁忙时本轮采样未完成"),
-                samples=examples, limit=limit, checked=checked, complete=complete,
+                samples=examples,
+                limit=limit,
+                checked=checked,
+                complete=complete,
             )
 
 
@@ -438,6 +544,7 @@ def inspect_database(now):
             "WHERE run_id LIKE 'a-share-%' ORDER BY started_at DESC LIMIT 1"
         ).fetchone()
         calendar = calendar_snapshot(db, local.date().isoformat())
+        china_sessions = [date.fromisoformat(day) for day in calendar["days"]] if calendar else []
         is_trading_day = (
             local.date().isoformat() in calendar["days"] if calendar is not None else None
         )
@@ -485,16 +592,21 @@ def inspect_database(now):
             if not row:
                 checks.append(check("snapshot." + name, name, "A股研究", "error", "应有快照未落库"))
                 continue
-            item = freshness(
+            item = observation_freshness(
                 "snapshot." + name,
-                name,
-                "A股研究",
-                row["fetched_at"],
-                96,
+                {
+                    "seriesId": name,
+                    "status": row["status"],
+                    "frequency": "exchange_trading_day",
+                    "timezone": "Asia/Shanghai",
+                    "observationDate": row["observed_at"],
+                    "retrievedAt": row["fetched_at"],
+                },
                 now,
-                sourceDate=row["observed_at"],
-                sourceStatus=row["status"],
+                china_sessions,
+                "A股研究",
             )
+            item["evidence"]["sourceStatus"] = row["status"]
             if row["status"] != "ready":
                 evidence = item["evidence"]
                 evidence.pop("lastSuccessAt", None)
@@ -537,6 +649,24 @@ def inspect_database(now):
                     else "error",
                     message="市场数据不完整：" + str(payload.get("status")),
                 )
+            elif item["status"] == "healthy":
+                observation = observation_freshness(
+                    "snapshot." + name,
+                    {
+                        "seriesId": name,
+                        "status": "ready",
+                        "timezone": "UTC" if market_id == "crypto" else "America/New_York",
+                        "frequency": "daily" if market_id == "crypto" else "exchange_trading_day",
+                        "observationDate": payload.get("asOf"),
+                        "retrievedAt": payload.get("retrievedAt"),
+                    },
+                    now,
+                    [],
+                    "市场明细",
+                )
+                item["evidence"].update(observation["evidence"])
+                if observation["status"] != "healthy":
+                    item.update(status=observation["status"], message=observation["message"])
             checks.append(item)
         groups = history_inventory(db)
         for name in sorted(set(HISTORY) | set(groups)):
@@ -554,6 +684,23 @@ def inspect_database(now):
                         "info",
                         "按原始来源与复权版本归档，不设日更要求",
                         **(row or {}),
+                    )
+                )
+            elif name == "theme_amount" and row:
+                checks.append(
+                    observation_freshness(
+                        "history.theme_amount",
+                        {
+                            "seriesId": name,
+                            "label": "主题代表股票收盘成交额",
+                            "frequency": "exchange_trading_day",
+                            "status": "ready",
+                            "observationDate": row["end"],
+                            "retrievedAt": row["fetched"],
+                        },
+                        now,
+                        china_sessions,
+                        "A股研究",
                     )
                 )
             elif name not in HISTORY:
@@ -750,15 +897,519 @@ def inspect_database(now):
     return checks
 
 
+OBSERVATION_GRACE_DAYS = {
+    "daily": 2,
+    "daily_collected_snapshot": 2,
+    "daily_last_collected_snapshot": 2,
+    "daily_weekly_release": 14,
+    "weekly": 10,
+    "monthly": 45,
+    "quarterly": 120,
+}
+CHINA_CLOSE_SERIES = {
+    "theme_amount",
+    "cn_dr001",
+    "cn_dr007",
+    "cn-industry-strength",
+    "cn-industry-valuation",
+}
+
+
+def observation_freshness(key, row, now, china_sessions, group="研究文件库"):
+    series_id = row["seriesId"]
+    frequency = str(row.get("frequency") or "").lower()
+    china_close = series_id in CHINA_CLOSE_SERIES
+    margin = series_id.startswith("cn_margin_")
+    try:
+        local = now.astimezone(
+            ZoneInfo("Asia/Shanghai" if china_close or margin else row.get("timezone") or "UTC")
+        )
+    except (KeyError, ValueError):
+        local = now.astimezone(UTC)
+    today = local.date()
+    source_date = row.get("observationDate")
+    expected = None
+    grace = OBSERVATION_GRACE_DAYS.get(frequency)
+    if frequency in {"daily_business_day", "exchange_trading_day"}:
+        cutoff = today - timedelta(days=1)
+        if china_close and local.hour >= 18:
+            cutoff = today
+        if series_id in SNAPSHOTS and local.hour >= 18:
+            cutoff = today
+        if margin and local.hour < 10:
+            cutoff -= timedelta(days=1)
+        if (china_close or margin or local.tzinfo == ZoneInfo("Asia/Shanghai")) and china_sessions:
+            expected = max((day for day in china_sessions if day <= cutoff), default=None)
+        if expected is None:
+            while cutoff.weekday() >= 5:
+                cutoff -= timedelta(days=1)
+            expected = cutoff
+    elif grace is not None:
+        expected = today - timedelta(days=grace)
+
+    item = check(
+        key,
+        row.get("label", series_id),
+        group,
+        frequency=frequency,
+        sourceDate=source_date,
+        retrievedAt=row.get("retrievedAt"),
+        lastSuccessAt=row.get("retrievedAt")
+        if row.get("status") in {"ready", "available"}
+        else None,
+        expectedDate=expected.isoformat() if expected else None,
+    )
+    try:
+        observed = date.fromisoformat(str(source_date)[:10])
+    except ValueError:
+        item.update(status="error", message="缺少有效观测日期")
+        return item
+    if observed > today:
+        item.update(status="error", message="观测日期超前")
+        return item
+    retrieved = row.get("retrievedAt")
+    if retrieved and age_seconds(retrieved, now) is not None:
+        retrieved_on = (
+            datetime.fromisoformat(retrieved.replace("Z", "+00:00")).astimezone(local.tzinfo).date()
+        )
+        if retrieved_on < observed - timedelta(days=1):
+            item.update(status="error", message="采集时间早于观测日期")
+            return item
+    period_end = observed
+    if frequency in {"monthly", "quarterly"}:
+        month = observed.month if frequency == "monthly" else (observed.month + 2) // 3 * 3
+        period_end = observed.replace(month=month, day=monthrange(observed.year, month)[1])
+    if expected and period_end < expected:
+        late = (expected - period_end).days
+        item["evidence"]["reason"] = "past_due"
+        item["evidence"]["daysPastExpected"] = late
+        item.update(
+            status="error" if late > (grace or 3) else "warning", message="实际观测已落后于发布时限"
+        )
+    elif row.get("isStale") or row.get("status") not in {"ready", "available"}:
+        item["evidence"]["reason"] = "source_stale"
+        item.update(status="warning", message="来源未就绪或声明数据陈旧")
+    elif expected is None:
+        item.update(status="info", message="按事件或披露更新，暂无固定发布时限")
+    return item
+
+
+def _paper_release(now, observation):
+    """A fresh DCPN3M response can end weeks before the collection date."""
+    from app.research_local_data import hedge_board_data_root
+
+    directory = hedge_board_data_root() / "raw/research/us_nonfinancial_cp_3m"
+    try:
+        raw = max(directory.glob("*.csv"), key=lambda path: path.name, default=None)
+        if not raw:
+            return None
+        stamp = datetime.strptime(raw.stem, "%Y%m%dT%H%M%S%fZ").replace(tzinfo=UTC)
+        if not timedelta() <= now - stamp <= timedelta(hours=30):
+            return None
+        rows = raw.read_text(encoding="utf-8-sig").strip().splitlines()
+        if len(rows[0].split(",")) != 2 or rows[0].split(",")[-1] != "DCPN3M":
+            return None
+        last = next(r for r in reversed(rows[1:]) if r.split(",")[-1] not in {"", "."})
+        if last.split(",")[0] == observation and math.isfinite(float(last.split(",")[-1])):
+            return stamp.isoformat()
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+    return None
+
+
+def _series_check(key, row, now, china_sessions, paper_receipt):
+    item = observation_freshness(key, row, now, china_sessions)
+    sid = row["seriesId"]
+    flags = row.get("qualityFlags") or []
+    evidence = item["evidence"]
+    evidence.update(source=row.get("source"), sourceSeriesId=row.get("sourceSeriesId"))
+    if evidence.get("reason") not in {"past_due", "source_stale"}:
+        return item
+    if (
+        sid
+        in {
+            "bykaranteli_deribit_call_oi",
+            "bykaranteli_deribit_put_oi",
+            "bykaranteli_deribit_put_call_ratio",
+        }
+        and "historical_archive" in flags
+    ):
+        item.update(status="info", message="历史归档，后续持仓由 Deribit 日度快照接续")
+        evidence.update(reason="historical_archive", expectedDate=None)
+    elif (
+        sid == "cn_omo_7d"
+        and row.get("sourceSeriesId") == "EMM00088132"
+        and evidence["sourceDate"] == "2026-10-30"
+        and now.date() >= date(2026, 11, 2)
+    ):
+        item.update(status="info", message="原固定利率口径截至 10 月 30 日，后续为多重价位招标")
+        evidence.update(
+            reason="fixed_rate_series_ended",
+            expectedDate=None,
+            reference="https://www.beijing.gov.cn/ywdt/zybwdt/202611/t20261102_4928131.html",
+        )
+    elif (
+        sid in {"us_nonfinancial_cp_3m", "nonfinancial_cp_sofr_spread"}
+        and paper_receipt
+        and paper_receipt[0] == evidence["sourceDate"]
+        and "upstream_refresh_failed" not in flags
+    ):
+        item.update(status="warning", message="FRED 未给出更新的有效报价，利差只按同日数据计算")
+        evidence.update(
+            reason="no_new_quote",
+            sourceCheckedAt=paper_receipt[1],
+            issueKey="fred.dcpn3m.no_quote",
+            issueName="90 天 AA 非金融商业票据及利差",
+        )
+    if item["status"] == "info":
+        evidence.pop("daysPastExpected", None)
+        evidence["frequency"] = "historical_archive"
+    return item
+
+
+def _job_names(path, field, key):
+    """Optional local receipts describe jobs, never the freshness of a series."""
+    from app.research_local_data import read_local_json
+    from app.research_provider_errors import ResearchProviderError
+
+    try:
+        rows = read_local_json(path).get(field)
+    except (OSError, ValueError, ResearchProviderError):
+        return set()
+    if not isinstance(rows, list):
+        return set()
+    return {r[key] for r in rows if isinstance(r, dict) and isinstance(r.get(key), str)}
+
+
+# Match the producer's declared series, never a partial match on a label or URL.
+# A receipt confirms the job name only. Its result is independent of freshness.
+_EXTENSION_SERIES = {
+    "commodity": {
+        "CFTC Disaggregated Futures Only": {"comex_gold_open_interest": "comex_gold_open_interest"},
+        "CME Group": {"comex_gold_": "comex_gold"},
+        "ChartExchange / Interactive Brokers": {"gld_borrow_": "gld_borrow_fee"},
+        "SPDR Gold Shares": {"spdr_holdings": "spdr", "spdr_holdings_change": "spdr"},
+        "MT5 · Bybit-Live-2 · XAUUSD+": {"xauusd_daily_close": "xauusd"},
+        "World Gold Council": {
+            "wgc_central_bank_quarterly_purchases": "wgc_central_bank_history",
+            "wgc_etf_": "wgc_flows",
+            "wgc_china_etf_": "wgc_china_flows",
+        },
+        "World Gold Council / IMF IFS": {"wgc_reserves_": "wgc_reserves"},
+        "World Gold Council · monthly reported activity": {"wgc_purchases_": "wgc_purchases"},
+        "World Gold Council · monthly central bank statistics": {
+            "wgc_reported_monthly_net": "wgc_purchases"
+        },
+    },
+    "crypto": {
+        "CoinStats": {
+            "btc_treasury_coinstats_": "treasuries",
+            "eth_reserve_coinstats_": "eth_reserves",
+        },
+        "BGeometrics": {"urpd_": "urpd"},
+        "OKX P2P public ads": {"okx_usdt_cny_": "okx_cny"},
+        "Alternative.me": {"fear_greed": "sentiment"},
+        "Bitview": {"bitview_btc_address_balance_": "bitcoin_addresses_bitview"},
+        "ChainQuery": {"btc_address_balance_": "bitcoin_addresses"},
+        "Blockchain.com": {"btc_halving_": "bitcoin_halving"},
+        "Bybit public VIP margin data": {"bybit_usdt_borrow": "margin_rate"},
+        "Coinbase Exchange / Binance": {"coinbase_premium": "coinbase_premium"},
+        "DefiLlama": {
+            "stablecoin_market_cap": "stablecoins",
+            "stablecoin_cap_": "stablecoin_composition",
+        },
+        "Yahoo Finance": {"strc_close": "strc"},
+        "Bitwise": {"bitb_premium_discount": "bitb_premium"},
+        "VanEck": {"hodl_premium_discount": "hodl_premium"},
+        "iShares / BlackRock": {"ibit_premium_discount": "ibit_premium"},
+    },
+    "macro": {
+        "宏观边际": {"fed_hawk_dove_": "fed_hawk_dove"},
+        "Bank for International Settlements": {"bis_offshore_usd_credit": "bis_usd_credit"},
+        "Cboe Global Indices": {"vxeem": "cboe_vxeem"},
+        "Choice EDB": {
+            "ea_zew_expectations": "article_choice",
+            "jp_industrial_index": "article_choice",
+            "in_manufacturing_pmi": "article_choice",
+            "in_services_pmi": "article_choice",
+        },
+        "Eurostat": {"ea_": "europe_public", "de_industrial_yoy": "europe_public"},
+        "Federal Reserve Bank of Cleveland": {"nowcast_": "nowcast"},
+        "Federal Reserve Bank of New York": {
+            "soma_tbill_holdings": "soma_bills",
+            "primary_dealer_treasury_net": "primary_dealer_treasuries",
+            "tgcr": "nyfed_secured_rates",
+            "bgcr": "nyfed_secured_rates",
+        },
+        "Federal Reserve Bank of New York (SCE)": {"sce_": "nyfed_sce"},
+        "Federal Reserve Bank of Philadelphia · SPF": {"us_profit_forecast_": "spf_profits"},
+        "ISM / Jin10 / Choice EDB": {"us_ism_": "us_ism_pmi"},
+        "Japan Ministry of Finance": {"jp_treasury_10y": "jp10y"},
+        "Statistics Bureau of Japan via e-Stat": {"jp_": "japan_cpi"},
+        "U.S. Treasury Fiscal Data": {"treasury_gross_issuance": "treasury_auctions"},
+        "Yahoo Finance / ICE BofA": {"move": "move_index"},
+    },
+}
+
+# FRED is shared by several producers. Only these upstream codes belong to fred_macro.
+_FRED_CORE = frozenset(
+    "VIXCLS DFF SOFR DFII10 T10YIE CPIAUCSL PCEPI UNRATE M2SL WALCL WDTGAL RRPONTSYD "
+    "GDPC1 INDPRO IC4WSA CFNAI CFNAIMA3 CPILFESL PCEPILFE PPIFIS T5YIE T5YIFR "
+    "DFEDTARL DFEDTARU IORB RRPONTSYAWARD EFFR BAMLH0A0HYM2 BAMLC0A1CAAAEY "
+    "BAMLC0A4CBBBEY BAMLH0A3HYCEY WALCL-WDTGAL-RRPONTSYD*1000".split()
+)
+
+
+def _extension_job(domain, source, sid):
+    if domain == "commodity" and source == "Shanghai Futures Exchange":
+        if sid == "shfe_gold_open_interest":
+            return "shfe_gold_open_interest"
+        if sid.startswith("shfe_au_") and sid.endswith("_settlement"):
+            return "shfe_gold"
+        if sid.startswith("shfe_au") and sid.endswith("_iv"):
+            return "shfe_gold_iv"
+    for key, job in _EXTENSION_SERIES.get(domain, {}).get(source, {}).items():
+        if sid == key or (key.endswith("_") and sid.startswith(key)):
+            return job
+    return None
+
+
+def _collection_task(domain, row, steps, extensions):
+    sid, source = row["seriesId"], row.get("source")
+    upstream = row.get("sourceSeriesId")
+    if source in {"derived", "methodology_proxy"} or (source, sid) in {
+        ("fred", "fed_on_rrp_million"),
+        ("fred", "fed_treasury_under_1y"),
+        ("U.S. Treasury · 30Y minus 10Y", "us_treasury_30y_10y_spread"),
+        ("NAR via FRED / Choice EDB", "us_existing_home_sales_yoy"),
+    }:
+        return {"collectionTask": "看板计算，无独立采集"}
+    if domain == "crypto":
+        if (
+            source == "CoinGecko"
+            and sid.startswith("btc_treasury_coinstats_")
+            and sid.endswith("_history")
+        ):
+            return {
+                "collectionTask": "企业持仓历史回补",
+                "importer": "crypto_treasuries.backfill_btc_treasury_history",
+            }
+        if source == "Tardis · Deribit" and sid.startswith("tardis_deribit_"):
+            return {
+                "collectionTask": "期权月初样本回补",
+                "importer": "platform-api/scripts/backfill_deribit_monthly.py",
+            }
+        if source == "FlowMonkey" and sid.startswith("flowmonkey_ibit_"):
+            return {
+                "collectionTask": "IBIT 历史文件导入",
+                "importer": "platform-data/scripts/import_ibit_gamma_csv.py",
+            }
+        if (
+            sid == "strategy_btc_disclosures"
+            and source == "Strategy official Bitcoin Ledger / CoinStats"
+        ):
+            if "treasuries" in extensions:
+                return {
+                    "collectionTask": "官方披露与 CoinStats 后续变动合并",
+                    "collector": "refresh-research-extensions",
+                    "collectionJob": "treasuries",
+                }
+    candidates = [_extension_job(domain, source, sid)]
+    if domain == "macro" and source == "fred":
+        candidates.extend([f"liquidity_{sid}", f"macro_{sid}", upstream])
+    for job in candidates:
+        if job and job in extensions:
+            return {
+                "collectionTask": "研究扩展采集",
+                "collector": "refresh-research-extensions",
+                "collectionJob": job,
+            }
+
+    if source == "fred" and upstream in _FRED_CORE and domain in {"macro", "commodity"}:
+        task = ("FRED 核心宏观数据", "refresh-fred-macro-core")
+    elif (sid, upstream) in {("usdcnh", "CNH=X"), ("dxy", "DX-Y.NYB")} and source in {
+        "yahoo_chart",
+        "TradingView 历史 / yahoo_chart",
+    }:
+        task = ("外汇行情", "refresh-yahoo-macro-market")
+    elif source == "Choice EDB" and domain == "macro" and sid.startswith("cn_"):
+        task = ("中国宏观数据 · Choice", "refresh-china-macro")
+    else:
+        task = {
+            "Eastmoney / NBS / PBOC / CSDC": ("中国宏观数据", "refresh-china-macro"),
+            "CFETS / 中国货币网（历史前段 Choice）": ("银行间回购利率", "refresh-china-macro"),
+            "Eastmoney / Shanghai Interbank Offered Rate": (
+                "上海银行间同业拆放利率",
+                "refresh-china-macro",
+            ),
+            "National Bureau of Statistics of China": ("国家统计局就业数据", "refresh-china-macro"),
+            "Eastmoney / SSE": ("上证波动率", "refresh-cn-equity"),
+            "Eastmoney / SSE / SZSE + Choice history": ("沪深两融", "refresh-cn-equity"),
+            "binance_public_api": ("币安公开行情", "refresh-binance-crypto-core"),
+            "cftc_pre": ("CFTC 持仓", "refresh-cftc-commodity-core"),
+            "eia_api_v2": ("EIA 能源数据", "refresh-eia-commodity-core"),
+            "us_treasury": ("美国国债收益率", "refresh-treasury-market-tenors"),
+            "chinabond": ("中债收益率", "refresh-chinabond-market-tenors"),
+            "Deribit": ("Deribit 期权", "refresh-deribit-options"),
+        }.get(source)
+    if task and task[1] in steps:
+        return {"collectionTask": task[0], "collector": task[1]}
+    return {}
+
+
+def _link_dashboard_checks(checks, domain, groups, series, steps, extensions, references):
+    membership = {}
+    for group, rows in groups.items():
+        for row in rows:
+            membership.setdefault(row.get("seriesId"), set()).add(group)
+    for item in checks:
+        sid = item["key"].removeprefix(f"artifact.{domain}.")
+        row = series[sid]
+        evidence = item["evidence"]
+        source = row.get("source")
+        source_id = row.get("sourceSeriesId")
+        evidence.update(
+            source=source, sourceSeriesId=source_id, dashboardGroups=sorted(membership[sid])
+        )
+        # Only link across domains with a matching provider, instrument and internal series.
+        evidence["boards"] = [domain]
+        if source and source_id:
+            peers = references.setdefault((sid, source, source_id), [])
+            peers.append((domain, item, row))
+        build = f"build-{domain}-dashboard"
+        if build in steps:
+            evidence["dashboardBuild"] = build
+        inactive = (
+            evidence.get("reason")
+            in {
+                "closed_cycle",
+                "archived_contract",
+                "source_discontinued",
+                "historical_archive",
+                "fixed_rate_series_ended",
+            }
+            or "historical_archive" in (row.get("qualityFlags") or [])
+            or row.get("status") in {"permission_required", "reference", "external_link"}
+        )
+        if inactive:
+            evidence["collectionTask"] = "历史或参考数据"
+        else:
+            evidence.update(_collection_task(domain, row, steps, extensions))
+
+
 def inspect_artifacts(now):
+    from app.research_chart_catalog import (
+        dashboard_chart_id,
+        dashboard_comparisons,
+        dashboard_series,
+    )
+    from app.research_equity_sources import read_artifact
     from app.research_local_data import read_local_json
 
+    china_today = now.astimezone(ZoneInfo("Asia/Shanghai")).date()
+    china_sessions = [date.fromisoformat(day) for day in cached_sessions(china_today.isoformat())]
     results = []
+    for artifact, label in (
+        ("cn-industry-strength", "申万一级行业强弱矩阵"),
+        ("cn-industry-valuation", "申万一级行业完整估值 · Choice"),
+    ):
+        key = f"artifact.equity.{artifact}"
+        try:
+            doc = read_artifact(artifact)
+            results.append(
+                observation_freshness(
+                    key,
+                    {
+                        "seriesId": artifact,
+                        "label": label,
+                        "frequency": "exchange_trading_day",
+                        "observationDate": doc.get("date"),
+                        "retrievedAt": doc.get("fetchedAt"),
+                        "status": doc.get("status", "ready" if doc.get("rows") else "no_data"),
+                    },
+                    now,
+                    china_sessions,
+                    "A股研究",
+                )
+            )
+            official = None
+            if artifact == "cn-industry-valuation":
+                full = results[-1]
+                official = doc.get("officialLatest") or {}
+                headline = official.get("values") or {}
+                confirmed = (
+                    len(headline) == 31
+                    and set(headline) == set(doc.get("catalogue") or {})
+                    and all(
+                        valid_number(v.get("pb"), positive=True)
+                        and valid_number(v.get("pe"), positive=True)
+                        for v in headline.values()
+                    )
+                )
+                if confirmed:
+                    full["evidence"]["headlineThrough"] = official.get("date")
+                if "10001029" in (doc.get("error") or "") and full["status"] != "healthy":
+                    full["evidence"]["sourceLimit"] = "10001029"
+                    full["message"] = "Choice 查询受限，完整估值仍保留原日期"
+            if official:
+                results.append(
+                    observation_freshness(
+                        key + ".pe-pb",
+                        {
+                            "seriesId": artifact,
+                            "label": "申万一级行业 PE TTM / PB MRQ",
+                            "frequency": "exchange_trading_day",
+                            "observationDate": official.get("date"),
+                            "retrievedAt": official.get("fetchedAt"),
+                            "status": "ready" if confirmed else "partial",
+                        },
+                        now,
+                        china_sessions,
+                        "A股研究",
+                    )
+                )
+        except (OSError, ValueError, RuntimeError) as exc:
+            results.append(
+                check(
+                    key, label, "A股研究", "error", "研究文件不可读取", errorType=type(exc).__name__
+                )
+            )
+    try:
+        bulletin = read_local_json("public/v1/commodity/gold-options.json")
+        results.append(
+            observation_freshness(
+                "artifact.commodity.gold-options",
+                {
+                    **bulletin,
+                    "seriesId": "gold-options",
+                    "label": "CME 黄金期权日报",
+                    "frequency": "exchange_trading_day",
+                    "timezone": "America/Chicago",
+                },
+                now,
+                china_sessions,
+            )
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        results.append(
+            check(
+                "artifact.commodity.gold-options",
+                "CME 黄金期权日报",
+                "研究文件库",
+                "error",
+                "研究文件不可读取",
+                errorType=type(exc).__name__,
+            )
+        )
+    steps = _job_names("logs/refresh-latest.json", "steps", "command")
+    extensions = _job_names("public/v1/research-refresh.json", "sources", "source")
+    references = {}
     for name in ["macro", "crypto", "commodity"]:
         key = "artifact." + name
         try:
             document = read_local_json(f"public/v1/{name}/dashboard.json")
-            series = [s for group in document.get("groups", {}).values() for s in group]
+            series, inconsistent = dashboard_series(document.get("groups", {}))
+            comparisons = dashboard_comparisons(document.get("groups", {}), series)
             results.append(
                 check(
                     key,
@@ -778,9 +1429,34 @@ def inspect_artifacts(now):
             archived_contracts = (
                 historical_contracts - active_contracts if active_contracts else set()
             )
-            for series_row in series:
+            paper_receipt = None
+            if name == "macro":
+                for candidate in document.get("groups", {}).get("commercialPaperRates", []):
+                    if candidate.get(
+                        "sourceSeriesId"
+                    ) == "DCPN3M" and "upstream_refresh_failed" not in (
+                        candidate.get("qualityFlags") or []
+                    ):
+                        day = candidate.get("observationDate")
+                        if receipt := _paper_release(now, day):
+                            paper_receipt = (day, receipt)
+            start = len(results)
+            for series_row in series.values():
                 series_id = series_row.get("seriesId", "unknown")
                 status = series_row.get("status")
+                if "closed_cycle" in series_row.get("qualityFlags", []):
+                    results.append(
+                        check(
+                            key + "." + series_id,
+                            series_row.get("label", series_id),
+                            "研究文件库",
+                            "info",
+                            "周期已结束，保留原始观测终点",
+                            sourceDate=series_row.get("observationDate"),
+                            reason="closed_cycle",
+                        )
+                    )
+                    continue
                 if status in {"permission_required", "reference", "external_link"}:
                     results.append(
                         check(
@@ -818,45 +1494,39 @@ def inspect_artifacts(now):
                         )
                     )
                     continue
-                item = freshness(
-                    key + "." + series_id,
-                    series_row.get("label", series_id),
-                    "研究文件库",
-                    series_row.get("retrievedAt"),
-                    {
-                        "daily_business_day": 72,
-                        "daily_weekly_release": 336,
-                        "weekly": 240,
-                        "monthly": 1080,
-                        "quarterly": 2880,
-                    }.get(str(series_row.get("frequency", "")).lower(), 48),
-                    now,
-                    frequency=series_row.get("frequency"),
-                    sourceDate=series_row.get("observationDate"),
+                item = _series_check(
+                    key + "." + series_id, series_row, now, china_sessions, paper_receipt
                 )
-                if str(series_row.get("frequency", "")).lower() == "daily_business_day":
-                    previous_weekday = now.date() - timedelta(days=1)
-                    while previous_weekday.weekday() >= 5:
-                        previous_weekday -= timedelta(days=1)
-                    observed = str(series_row.get("observationDate") or "")[:10]
-                    if (
-                        observed
-                        and observed < previous_weekday.isoformat()
-                        and item["status"] == "healthy"
+                if series_row.get("observations"):
+                    item["evidence"]["chartId"] = dashboard_chart_id(name, series_id)
+                ev = item["evidence"]
+                ev.update(comparisons.get(series_id, {}))
+                if series_id in inconsistent:
+                    dates = inconsistent[series_id]
+                    ev["observationByGroup"] = dates
+                    shared = ev.get("comparisonThrough", {})
+                    if any(
+                        day != series_row.get("observationDate") and group not in shared
+                        for group, day in dates.items()
                     ):
-                        item.update(status="warning", message="来源观测日期落后于最近工作日")
-                if str(series_row.get("frequency", "")).lower() == "daily_weekly_release":
-                    observed = str(series_row.get("observationDate") or "")[:10]
-                    if (
-                        observed
-                        and observed < (now.date() - timedelta(days=14)).isoformat()
-                        and item["status"] == "healthy"
-                    ):
-                        item.update(status="warning", message="来源观测日期超过周度发布容限")
-                if (series_row.get("isStale") or status not in {"ready", "available"}) and item[
-                    "status"
-                ] != "error":
-                    item.update(status="warning", message="来源未就绪或声明数据陈旧")
+                        ev["dateConflict"] = True
+                        if item["status"] != "error":
+                            item.update(
+                                status="warning", message="同一指标在不同模块中的最新观测日期不一致"
+                            )
+                    elif item["status"] == "healthy":
+                        item["message"] = "单项按最新月份展示，对比图截至共同月份"
+                if ev.get("valueConflict") and item["status"] != "error":
+                    item.update(
+                        status="warning", message="同一指标在不同模块的同日数值或单位不一致"
+                    )
+                if (
+                    series_id == "xauusd_daily_close"
+                    and ev.get("reason") == "past_due"
+                    and "forming_bar_excluded" in series_row.get("qualityFlags", [])
+                ):
+                    item["message"] = "MT5 仅收录已确认收盘的日线，尚未取得目标日收盘记录"
+                    ev["closedOnly"] = True
                 if "upstream_empty_table" in series_row.get("qualityFlags", []):
                     item.update(
                         status="error",
@@ -864,6 +1534,15 @@ def inspect_artifacts(now):
                         reason="upstream_empty_table",
                     )
                 results.append(item)
+            _link_dashboard_checks(
+                results[start:],
+                name,
+                document.get("groups", {}),
+                series,
+                steps,
+                extensions,
+                references,
+            )
         except Exception as exc:
             results.append(
                 check(
@@ -875,6 +1554,11 @@ def inspect_artifacts(now):
                     errorType=type(exc).__name__,
                 )
             )
+    for peers in references.values():
+        if len(peers) > 1:
+            for _, item, _ in peers:
+                item["evidence"]["boards"] = [domain for domain, _, _ in peers]
+            compare_boards(peers)
     try:
         doc = read_local_json("public/v1/macro/expectations.json")
         item = freshness(
@@ -895,7 +1579,6 @@ def inspect_artifacts(now):
             )
         )
     try:
-        from app.data_audit_calendar import cached_sessions
         from app.research_etf_audit import broad_etf_checks
 
         local_day = now.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
@@ -918,7 +1601,6 @@ def inspect_artifacts(now):
             )
         )
     try:
-        from app.data_audit_calendar import cached_sessions
         from app.research_etf_audit import minute_etf_check
 
         local_day = now.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
@@ -940,6 +1622,19 @@ def inspect_artifacts(now):
                 errorType=type(exc).__name__,
             )
         )
+    for item in results:
+        if item["key"].startswith("etf.broad."):
+            item["evidence"].update(
+                boards=["a-share"],
+                collectionTask="宽基 ETF 日度采集",
+                collector="research_etf_tracking.run_periodic",
+            )
+        elif item["key"] == "etf.minutes":
+            item["evidence"].update(
+                boards=["a-share"],
+                collectionTask="ETF 盘中分钟采集",
+                collector="research_etf_observation.run_periodic",
+            )
     return results
 
 
@@ -1250,6 +1945,7 @@ def persist_report(checks, now):
                         **item,
                         "status": "warning",
                         "message": "本轮未取得复核证据，不能确认此前问题已恢复",
+                        "evidence": {**item["evidence"], "reviewPending": True},
                     }
                 )
     report = dict(
@@ -1298,6 +1994,16 @@ def persist_report(checks, now):
                         now.isoformat(),
                     ),
                 )
+            elif item["status"] == "info" and item["evidence"].get("reason") in {
+                "historical_archive",
+                "fixed_rate_series_ended",
+            }:
+                db.execute(
+                    "UPDATE operational_alerts SET status='closed',closed_at=?,"
+                    "closed_by='data_audit',resolution_reason='归档，不再按日更新' "
+                    "WHERE fingerprint=? AND status!='closed'",
+                    (now.isoformat(), fingerprint),
+                )
             elif item["status"] == "healthy":
                 db.execute(
                     "UPDATE operational_alerts SET status='closed',closed_at=?,"
@@ -1327,9 +2033,38 @@ def run_audit():
         ]
     checks.extend(inspect_runtime(now))
     checks.extend(inspect_artifacts(now))
+    from app.data_audit_history import track_macro_versions
+
+    failed_versions = track_macro_versions(checks, now)
+    if failed_versions:
+        checks.append(
+            check(
+                "history.macro_versions",
+                "宏观数据版本",
+                "历史核对",
+                "warning",
+                "部分指标原始序列或版本记录无法核对",
+                series=failed_versions,
+            )
+        )
+    elif any(c["key"].startswith("artifact.macro.") for c in checks):
+        tracked = sum("trackedSince" in c["evidence"] for c in checks)
+        if tracked:
+            checks.append(
+                check(
+                    "history.macro_versions",
+                    "宏观数据版本",
+                    "历史核对",
+                    "healthy",
+                    f"已记录 {tracked} 项核心指标的可见版本",
+                    tracked=tracked,
+                )
+            )
     from app.research_crypto_coverage import crypto_coverage_checks
+
     checks.extend(crypto_coverage_checks(now))
     from app.research_history_coverage import research_history_checks
+
     checks.extend(research_history_checks(now))
     from app.data_audit_history import inspect_changes, inspect_stock_returns, read_full_report
 
@@ -1371,13 +2106,33 @@ def run_audit():
         full_status = "error"
     if baseline and (age_seconds(baseline.get("finishedAt"), now) or 0) > 8 * 86400:
         full_status = "warning" if full_status != "error" else "error"
+    invalid = (full or {}).get("invalidRows") or {}
+    full_message = "尚未完成本轮全量副本核对"
+    if full and full.get("complete"):
+        full_message = f"副本核对完成，共 {full.get('checkedRows', 0):,} 条"
+        if invalid:
+            full_message += "，字段异常 " + "、".join(f"{k} {n} 条" for k, n in invalid.items())
+            samples = full.get("samples") or []
+            if (
+                samples
+                and len(samples) == sum(invalid.values())
+                and all(
+                    s.get("problem") == "nonpositive_usd_spot_close"
+                    and s.get("entity") == samples[0].get("entity")
+                    for s in samples
+                )
+            ):
+                days = [s["date"] for s in samples]
+                full_message += (
+                    f"。{samples[0]['entity']} 在 {min(days)} 至 {max(days)} 存在非正现货价"
+                )
     checks.append(
         check(
             "history.full",
             "历史全量副本核对",
             "历史核对",
             full_status,
-            "副本核对完成" if full and full.get("complete") else "尚未完成本轮全量副本核对",
+            full_message,
             report=full,
             observedAt=(baseline or {}).get("snapshotAt"),
             fetched=(full or {}).get("finishedAt"),
@@ -1424,9 +2179,11 @@ def read_report(*, summary_only=False):
             else [
                 dict(r)
                 for r in db.execute(
-                    "SELECT id,message,severity,status,first_seen_at,last_seen_at,occurrence_count "
+                    "SELECT id,subject_id,message,severity,status,first_seen_at,last_seen_at,"
+                    "occurrence_count,resolution_reason,closed_at "
                     "FROM operational_alerts WHERE category='data_audit' "
-                    "ORDER BY last_seen_at DESC LIMIT 100"
+                    "ORDER BY CASE WHEN status='closed' THEN closed_at "
+                    "ELSE last_seen_at END DESC,id"
                 )
             ]
         )
@@ -1434,13 +2191,50 @@ def read_report(*, summary_only=False):
         decode_report(row[0]) if row else dict(checkedAt=None, checks=[], summary={})
     )
     age = age_seconds(report["checkedAt"], datetime.now(UTC))
+    # Preserve each dataset's acknowledgement and recovery history. Collapse only
+    # the presentation of a shared cause, before applying the recent-alert limit.
+    issues = {
+        c["key"]: c["evidence"].get("issueKey", c["key"])
+        for c in report["checks"]
+        if c["status"] in {"error", "warning"}
+    }
+    report["issueCount"] = len(set(issues.values()))
     if summary_only:
         return {
             "checkedAt": report["checkedAt"],
             "summary": report["summary"],
+            "issueCount": report["issueCount"],
             "monitorStale": age is None or age > INTERVAL * 3,
         }
-    report.update(monitorStale=age is None or age > INTERVAL * 3, alerts=alerts)
+    for item in report["checks"]:
+        item["dataPriority"] = data_priority(item)
+        item["triage"] = triage(item, item["dataPriority"])
+    by_key = {c["key"]: c for c in report["checks"]}
+    grouped = {}
+    for alert in alerts:
+        subject = alert["subject_id"]
+        issue = issues.get(subject, subject) if alert["status"] != "closed" else subject
+        bucket = (issue, alert["status"], alert["severity"])
+        if bucket not in grouped:
+            grouped[bucket] = {**alert, "affected": 1}
+        else:
+            first = grouped[bucket]
+            first["affected"] += 1
+            first["occurrence_count"] = max(first["occurrence_count"], alert["occurrence_count"])
+            first["first_seen_at"] = min(first["first_seen_at"], alert["first_seen_at"])
+            if subject in by_key and issue != subject:
+                first["message"] = (
+                    by_key[subject]["evidence"]["issueName"] + " · " + by_key[subject]["message"]
+                )
+
+    # Sort shared audit timestamps by impact before limiting the display.
+    def priority(alert):
+        closed = alert["status"] == "closed"
+        stamp = alert["closed_at"] if closed else alert["last_seen_at"]
+        return stamp or "", alert["severity"] == "critical", alert["affected"]
+
+    latest = sorted(grouped.values(), key=priority, reverse=True)[:100]
+    report.update(monitorStale=age is None or age > INTERVAL * 3, alerts=latest)
     return report
 
 
@@ -1483,6 +2277,13 @@ async def lifespan(_):
                 from app.data_audit_history import launch_full_audit_if_due
 
                 await asyncio.to_thread(launch_full_audit_if_due, datetime.now(UTC))
+                if get_settings().strategy_research_enabled:
+                    from app.storage_inventory import launch_if_due
+
+                    try:
+                        await asyncio.to_thread(launch_if_due)
+                    except OSError:
+                        LOG.exception("Storage inventory unavailable")
                 monitor_health.finish("data_audit")
             except asyncio.CancelledError:
                 raise
@@ -1514,3 +2315,10 @@ def data_audit_report(summary_only: bool = False):
     return JSONResponse(
         content=read_report(summary_only=summary_only), headers={"Cache-Control": "no-store"}
     )
+
+
+@router.get("/storage", dependencies=[Depends(require_permission("system.read"))])
+def storage_inventory():
+    from app.storage_inventory import current_inventory
+
+    return JSONResponse(content=current_inventory(), headers={"Cache-Control": "no-store"})

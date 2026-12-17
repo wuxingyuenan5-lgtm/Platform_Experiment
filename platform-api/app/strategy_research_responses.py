@@ -188,6 +188,11 @@ class CrossSpreadDistribution(BaseModel):
     p50: str | None
     p75: str | None
     p90: str | None
+    mean: str | None = None
+    stdDev: str | None = None
+    minimum: str | None = None
+    maximum: str | None = None
+    latestPercentile: str | None = None
 
 
 class CrossSpreadClosePoint(BaseModel):
@@ -199,13 +204,6 @@ class CrossSpreadClosePoint(BaseModel):
     breakBefore: bool = False
 
 
-class CrossSpreadSessionDistribution(BaseModel):
-    sampleCount: int
-    p10: str | None
-    p50: str | None
-    p90: str | None
-
-
 class CrossSpreadHistory(BaseModel):
     windowStart: int
     windowEnd: int
@@ -213,8 +211,29 @@ class CrossSpreadHistory(BaseModel):
     archiveThrough: int | None
     points: list[CrossSpreadPoint]
     closePoints: list[CrossSpreadClosePoint] = Field(default_factory=list)
+    referenceMt5Close: str | None = None
     distribution: CrossSpreadDistribution
-    sessionDistribution: dict[str, CrossSpreadSessionDistribution] | None = None
+
+
+class CrossSpreadCarryReturn(BaseModel):
+    long: str | None
+    short: str | None
+    annualizedLong: str | None
+    annualizedShort: str | None
+    observed: int
+    expected: int
+    status: Literal["complete", "partial", "unavailable"]
+
+
+class CrossSpreadCarryWindow(BaseModel):
+    days: int
+    funding: CrossSpreadCarryReturn
+    inventory: CrossSpreadCarryReturn
+
+
+class CrossSpreadCarrySummary(BaseModel):
+    through: str
+    windows: list[CrossSpreadCarryWindow]
 
 
 class CrossSpreadScenarioResult(BaseModel):

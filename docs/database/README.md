@@ -214,6 +214,12 @@ Migration 49 adds a compact key journal to the business database and a covering 
 
 Existing management results are copied at initialization with their original timestamps. The business database retains the old projection table as bootstrap evidence. Current account data, credentials, executions and formal accounting retain their existing authority. The query database contains private account data and follows the same local access boundary. After restoring or replacing the business database, preserve the old derived file offline and let the managed API rebuild beside the restored source. The consumer detects a changed source generation or regressed cursor.
 
+## Balance lookup migration 50 and local storage maintenance
+
+Migration 50 rebuilds `idx_balance_current_currency` on the account, normalized currency and descending observation time. The query retains its explicit ID tie-break. Migration 50 never retires research rows. The local split was accepted separately on 2026-12-15 after checking the frozen 30,578-part prefix against the independent catalog by row ID, part ID and checksum. Only the frozen business copy of `research_strategy_projection` was emptied in an isolated candidate. Its schema, catalog and cursors remain as evidence. Never point a split installation's research reads at that empty projection.
+
+The management store keeps its searchable fields and keys unchanged. Large risk and spread JSON payloads in that private copy use lossless zlib blobs when smaller. Its read connections decode mixed original text and compressed blobs through temporary views. Business JSON stays authoritative. Use the matching reader or rebuild from the business source on a code downgrade. See [backup and recovery](../operations/RUNBOOK.md#backup-and-recovery) before replacing any database.
+
 ## A-share source archive migration 42
 
 Migration 42 adds `research_a_share_market_archive`, `research_a_share_price_history` and `research_a_share_archive_conflicts` under the existing ordered initializer. Market universe, source, definition version, industry level, raw payload, quality and observation date remain distinct; conflicting source records are retained as evidence rather than silently merged. `research_a_share_repository.py` owns persistence. This is additive research history, not a financial ledger; rollback preserves the tables and forward repair uses a new migration.

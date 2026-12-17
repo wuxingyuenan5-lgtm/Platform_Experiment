@@ -172,7 +172,7 @@ def daily_risk_closes(db, account_id, scope, currency, cutoff):
     # The time-index floor includes the maximum offset of a stored local date.
     query = """
         SELECT as_of, currency, equity, asset_scope, julianday(as_of) AS observed_day
-        FROM account_risk_snapshots INDEXED BY idx_account_risk_observed_time
+        FROM main.account_risk_snapshots INDEXED BY idx_account_risk_observed_time
         WHERE account_id=? AND asset_scope=? AND upper(currency)=upper(?)
           AND equity IS NOT NULL AND as_of >= date('now', '-400 days')
           AND julianday(as_of) >= julianday(date('now', '-401 days'))

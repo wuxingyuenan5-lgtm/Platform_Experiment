@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -289,7 +290,7 @@ def _authorize_ceo_client(client: TestClient) -> str:
     from app.user_service import create_initial_ceo, issue_browser_session
 
     user = create_initial_ceo(
-        username="funding-owner", password="isolated funding test password 123!"
+        username="funding-owner", password=secrets.token_urlsafe(24) + "Aa1!"
     )
     issued = issue_browser_session(
         user_id=user.id, ip_address="127.0.0.1", user_agent="pytest", now=datetime.now(UTC)

@@ -1,5 +1,6 @@
 """Exercise private workspace writes through the real session/CSRF/API boundary."""
 
+import secrets
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -20,7 +21,7 @@ def test_workspace_sessions_isolate_owners_and_reject_csrf_and_stale_writes(monk
     monkeypatch.setattr(settings, "browser_sessions_enabled", True)
     monkeypatch.setattr(settings, "research_refresh_enabled", False)
     initialize_database()
-    password = "Isolated workspace regression 2026!"
+    password = secrets.token_urlsafe(24) + "Aa1!"
     users = [
         u for u in seed_demo_users(password=password, prefix="workspace") if u.role == "member"
     ]
@@ -60,7 +61,7 @@ def test_workspace_sessions_isolate_owners_and_reject_csrf_and_stale_writes(monk
 
 def test_concurrent_workspace_compare_and_swap_has_one_winner():
     initialize_database()
-    users = seed_demo_users(password="Isolated workspace concurrency 2026!", prefix="workspacecas")
+    users = seed_demo_users(password=secrets.token_urlsafe(24) + "Aa1!", prefix="workspacecas")
     user_id = users[0].user_id
     barrier = Barrier(2)
 

@@ -234,6 +234,58 @@ def minute_coverage(rows):
             "expected": len(required), "covered": len(required) - len(missing), "missingTimes": missing}
 
 
+def _close_matches_quote(symbol, rows, quote):
+    quote_close = _number(quote["f2"])
+    minute_close = _number(rows[-1]["close"])
+    if symbol == INTRADAY_INDEX:
+        # The index is quoted to 2 decimals but minute bars carry 3.
+        minute_close = minute_close.quantize(
+            Decimal(1).scaleb(quote_close.as_tuple().exponent), rounding=ROUND_HALF_UP
+        )
+    return minute_close == quote_close
+
+
+def _keep_complete_session(symbol, old, minutes, checks, quote):
+    """Never replace a verified full close with a partial replay of the same session."""
+    incoming = checks[symbol]
+    if not incoming.get("missingTimes") or incoming.get("through") != "15:00":
+        return
+    previous = old.get("minuteCoverage", {}).get(symbol) or {}
+    if previous.get("date") != incoming.get("date") or previous.get("missingTimes"):
+        return
+    if previous.get("through") != "15:00" or not previous.get("sourceUrl"):
+        return
+    rows = parse_minutes(old["data"]["klines"][symbol])
+    checked = minute_coverage(rows)
+    if (
+        checked["date"] != incoming["date"]
+        or checked["through"] != "15:00"
+        or checked["missingTimes"]
+        or quote["observedAt"][:10] != checked["date"]
+    ):
+        return
+    if not _close_matches_quote(symbol, rows, quote):
+        raise ValueError("retained ETF close disagrees with quote: " + symbol)
+    minutes[symbol] = rows
+    checks[symbol] = {
+        **previous,
+        **checked,
+        "recovered": True,
+        "retainedAt": previous.get("retainedAt") or old.get("retrievedAt"),
+        "primaryMissingTimes": incoming["missingTimes"],
+    }
+
+
+def _verify_minute_total(symbol, rows, coverage, quote):
+    if coverage["recovered"] and coverage["through"] == "15:00":
+        total = sum((_number(r["amount"]) for r in rows), Decimal(0))
+        quoted = _number(quote["f6"])
+        if abs(total - quoted) > max(Decimal(10000), quoted * Decimal("0.001")):
+            raise ValueError("recovered minute total disagrees with quote: " + symbol)
+        coverage["sumAmountYuan"] = str(total)
+        coverage["quoteAmountYuan"] = str(quoted)
+
+
 def collect_minutes(client, symbol, observed):
     """Select one complete original feed per fund, never stitch or infer zero bars."""
     url, params = minute_request(symbol, 260)
@@ -428,14 +480,8 @@ def refresh(*, force=False):
                     if row["observedAt"][:10] != next(iter(days)):
                         raise ValueError("quote and minute source dates disagree")
                     symbol = next(s for s in LIVE_SYMBOLS if s[2:] == row["f12"])
-                    coverage = minute_checks[symbol]
-                    if coverage["recovered"] and coverage["through"] == "15:00":
-                        total = sum((_number(r["amount"]) for r in minutes[symbol]), Decimal(0))
-                        quoted = _number(row["f6"])
-                        if abs(total - quoted) > max(Decimal(10000), quoted * Decimal("0.001")):
-                            raise ValueError("recovered minute total disagrees with quote: " + symbol)
-                        coverage["sumAmountYuan"] = str(total)
-                        coverage["quoteAmountYuan"] = str(quoted)
+                    _keep_complete_session(symbol, old, minutes, minute_checks, row)
+                    _verify_minute_total(symbol, minutes[symbol], minute_checks[symbol], row)
                     for field in ("f2", "f3", "f6", "f18"):
                         _number(row[field])
                     if re.search(r"[<>&\"\x27]", row.get("f14", "")):
@@ -445,16 +491,9 @@ def refresh(*, force=False):
                     # still belong to the previous day. Never move its close line.
                     for row in rows:
                         symbol = next(symbol for symbol in LIVE_SYMBOLS if symbol[2:] == row["f12"])
-                        quote_close = _number(row["f2"])
-                        minute_close = _number(minutes[symbol][-1]["close"])
-                        if symbol == INTRADAY_INDEX:
-                            # Tencent publishes this index to 2 decimals, Sina to 3.
-                            # Compare at quote precision without altering either stored value.
-                            minute_close = minute_close.quantize(
-                                Decimal(1).scaleb(quote_close.as_tuple().exponent),
-                                rounding=ROUND_HALF_UP,
-                            )
-                        if _number(row["f6"]) == 0 or quote_close != minute_close:
+                        if _number(row["f6"]) == 0 or not _close_matches_quote(
+                            symbol, minutes[symbol], row
+                        ):
                             raise ValueError("quote and retained minute sessions disagree")
                 _archive("quotes", response, observed)
                 complete = all(not c["missingTimes"] for c in minute_checks.values())

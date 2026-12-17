@@ -1,4 +1,5 @@
 import asyncio
+import secrets
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -50,7 +51,7 @@ def authenticate_ceo(client):
     with connection() as db:
         row = db.execute("SELECT id FROM users WHERE role_code='ceo' LIMIT 1").fetchone()
     user_id = row["id"] if row else create_initial_ceo(
-        username="cross_test_owner", password="isolated test password 123!"
+        username="cross_test_owner", password=secrets.token_urlsafe(24) + "Aa1!"
     ).id
     issued = issue_browser_session(
         user_id=user_id, ip_address="127.0.0.1", user_agent="pytest", now=datetime.now(UTC)
