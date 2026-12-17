@@ -12,11 +12,26 @@ const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
 }).outputText;
 const mod = { exports: {} };
 new Function('require', 'module', 'exports', code)(require, mod, mod.exports);
-const { industryCode, themeIndustries } = mod.exports;
+const { industryCode, industryCrowdingSnapshot, themeIndustries } = mod.exports;
 
 test('industry codes accept SW level-one identity with an optional SI suffix', () => {
   assert.equal(industryCode('801080.si'), '801080');
   assert.equal(industryCode('801080.SH'), '');
+});
+
+test('industry crowding uses the latest published day on or before the market close', () => {
+  const previous = { date: '2026-12-02', amount: 98, turnover: 88 };
+  const newer = { date: '2026-12-04', amount: 97, turnover: 75 };
+  const missing = { date: '2026-12-02', amount: null, turnover: 35 };
+  const industries = [
+    { code: '801080.SI', history: [previous, newer] },
+    { code: '801030.SI', history: [{ date: '2026-12-01', amount: 90, turnover: 35 }, missing] },
+  ];
+  const snapshot = industryCrowdingSnapshot(industries, '2026-12-03');
+  assert.equal(snapshot.date, '2026-12-02');
+  assert.deepEqual(snapshot.byIndustry.get('801080'), previous);
+  assert.deepEqual(snapshot.byIndustry.get('801030'), missing);
+  assert.deepEqual(industryCrowdingSnapshot(industries, '2026-12-04').byIndustry.get('801080'), newer);
 });
 
 test('theme industry cards retain the industry observation and missingness without theme-level estimates', () => {

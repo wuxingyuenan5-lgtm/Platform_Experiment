@@ -114,7 +114,14 @@ function component(relative) {
     if (name === '@/store/modules/user')
       return { useUserStore: () => ({ authentication: { user: { role: 'ceo' } } }) };
     if (name.startsWith('@/api/')) return {};
-    if (['./FundingBasisPanel.vue', './FundingExitSettings.vue'].includes(name))
+    if (name === '../composables/fundingExecutionRecovery') {
+      return loadModule()('src/views/strategy/funding-carry/composables/fundingExecutionRecovery.ts');
+    }
+    if (
+      ['./FundingBasisPanel.vue', './FundingExitSettings.vue', './ExecutionStepTimeline.vue'].includes(
+        name,
+      )
+    )
       return { default: { render: () => null } };
     return require(name);
   };
@@ -139,6 +146,7 @@ test('Funding abnormal card appears only for active Funding errors and shows dis
     marketError: false,
     contextError: false,
     selectedPerpetualSymbol: '',
+    selectedSpotSymbol: '',
     symbolOptions: [],
     positionGroups: [],
     pendingDraft: null,

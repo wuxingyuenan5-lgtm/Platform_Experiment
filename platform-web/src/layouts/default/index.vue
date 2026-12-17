@@ -1,5 +1,6 @@
 <template>
-  <Layout :class="prefixCls" v-bind="lockEvents">
+  <Layout :class="prefixCls" v-bind="lockEvents" @pointermove.passive="highlightPlot">
+    <TidalBackdrop />
     <LayoutFeatures />
     <LayoutHeader fixed v-if="getShowFullHeaderRef" />
     <Layout :class="[layoutClass, `${prefixCls}-out`]">
@@ -19,6 +20,7 @@
   import { createAsyncComponent } from '@/utils/factory/createAsyncComponent';
 
   import LayoutHeader from './header/index.vue';
+  import TidalBackdrop from '@/components/Brand/TidalBackdrop.vue';
   import LayoutContent from './content/index.vue';
   import LayoutSideBar from './sider/index.vue';
   import LayoutMultipleHeader from './header/MultipleHeader.vue';
@@ -31,6 +33,13 @@
   import { useAppInject } from '@/hooks/web/useAppInject';
 
   import { useMultipleTabSetting } from '@/hooks/setting/useMultipleTabSetting';
+
+  function highlightPlot(event: PointerEvent) {
+    if (!(event.target instanceof Element)) return;
+    const plot = event.target.closest<HTMLElement>('.financing-chart .plot');
+    if (!plot) return;
+    plot.style.setProperty('--hover-x', event.clientX - plot.getBoundingClientRect().left + 'px');
+  }
 
   const LayoutFeatures = createAsyncComponent(() => import('@/layouts/default/feature/index.vue'));
   // const LayoutFooter = createAsyncComponent(() => import('@/layouts/default/footer/index.vue'));

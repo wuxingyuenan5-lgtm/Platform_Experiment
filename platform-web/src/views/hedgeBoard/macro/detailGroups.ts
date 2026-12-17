@@ -43,7 +43,7 @@ export const macroDetailGroups: Record<string, readonly MacroDetailGroup[]> = {
   'macro-risk-appetite': [
     {
       key: 'volatility',
-      label: '波动率、信用与金融状况',
+      label: '美国',
       includes: (widget) => !china(widget),
     },
     { key: 'cn', label: '中国', includes: china },
@@ -85,8 +85,4 @@ export function weeklyDetailGroup(section: string, id: string): string {
     default:
       return '';
   }
-}
-
-export function hasWeeklyDetail(section: string, group: string): boolean {
-  return section === 'macro-liquidity' && group === 'cn';
 }

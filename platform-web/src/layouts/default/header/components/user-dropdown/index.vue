@@ -1,6 +1,12 @@
 ﻿<template>
-  <button type="button" :class="[prefixCls, `${prefixCls}--${theme}`]" class="flex" @click="go('/risk/profile')">
-    <img :class="`${prefixCls}__header`" :src="profileAvatar" />
+  <button
+    type="button"
+    :class="[prefixCls, `${prefixCls}--${theme}`]"
+    class="flex"
+    @click="go('/risk/profile')"
+  >
+    <BrandMark v-if="profileAvatar === defaultUserLogo" compact class="profile-mark" />
+    <img v-else :class="`${prefixCls}__header`" :src="profileAvatar" alt="" />
     <span :class="`${prefixCls}__info hidden md:block`">
       <span :class="`${prefixCls}__name`" class="truncate pr-1">
         {{ profileName }}
@@ -11,6 +17,7 @@
 
 <script lang="ts" setup>
   import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+  import BrandMark from '@/components/Brand/BrandMark.vue';
   import { useDesign } from '@/hooks/web/useDesign';
   import { propTypes } from '@/utils/propTypes';
   import { useUserStore } from '@/store/modules/user';
@@ -32,7 +39,9 @@
   const { prefixCls } = useDesign('header-user-dropdown');
   const userStore = useUserStore();
   const go = useGo();
-  const localProfile = ref<LocalProfile>(JSON.parse(window.localStorage.getItem(PROFILE_KEY) || '{}'));
+  const localProfile = ref<LocalProfile>(
+    JSON.parse(window.localStorage.getItem(PROFILE_KEY) || '{}'),
+  );
 
   const getUserInfo = computed(() => {
     const info: any = userStore.getUserInfo || {};
@@ -73,12 +82,12 @@
     height: 40px;
     padding: 0 4px 0 2px;
     overflow: hidden;
-    cursor: pointer;
     border: none;
     border-radius: 999px;
+    outline: none;
     background: transparent;
     box-shadow: none;
-    outline: none;
+    cursor: pointer;
 
     img {
       width: 28px;
@@ -99,6 +108,5 @@
       font-weight: 700;
       line-height: 1;
     }
-
   }
 </style>

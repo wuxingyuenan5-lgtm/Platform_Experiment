@@ -114,7 +114,7 @@
   );
   const tab = computed(() => {
     const section = String(route.query.section || '');
-    if (section === 'valuation' || legacyMarket.value) return 'indices';
+    if (section === 'valuation' || section === 'rebalance' || legacyMarket.value) return 'indices';
     if (section === 'crowding') return 'themes';
     return tabs.some((item) => item.key === section) ? section : 'industries';
   });
@@ -235,8 +235,11 @@
     void router.replace({ query: { ...route.query, themeIndustry: undefined } });
   }
   watch(
-    () => props.refreshKey,
-    (_, previous) => void load(previous !== undefined),
+    () => [props.refreshKey, route.query.view !== 'themes'] as const,
+    ([, inactive], previous) => {
+      if (!inactive) void load(previous !== undefined && props.refreshKey !== previous[0]);
+      else controller?.abort();
+    },
     { immediate: true },
   );
   watch(tab, async () => {
@@ -246,7 +249,7 @@
   });
   useDashboardRefresh(() => load(true), {
     immediate: false,
-    enabled: () => !loading.value,
+    enabled: () => route.query.view === 'themes' && !loading.value,
   });
   onBeforeUnmount(() => {
     controller?.abort();

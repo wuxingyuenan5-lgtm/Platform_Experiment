@@ -1,5 +1,6 @@
 """Browser lifetime must not own persisted Cross exits; all execution is stubbed."""
 
+import secrets
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from threading import Event
@@ -40,7 +41,9 @@ def test_background_exit_survives_browser_end_and_application_restart(
             take_profit_spread=Decimal("-1.3"),
             stop_loss_spread=Decimal("-3"),
         )
-        owner = create_initial_ceo(username="exit-owner", password="isolated owner password 123!")
+        owner = create_initial_ceo(
+            username="exit-owner", password=secrets.token_urlsafe(24) + "Aa1!"
+        )
         now = datetime.now(UTC)
         issued = issue_browser_session(
             user_id=owner.id, ip_address=None, user_agent="pytest", now=now

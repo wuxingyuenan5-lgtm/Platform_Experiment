@@ -314,12 +314,16 @@ Audit 写入失败不能使请求 fail-open；原本应拒绝的请求仍然拒�
 - 账号、凭证、Provider、Broker 与 Venue 的真实连接和权限；
 - 生产监控、告警、回滚和灾备演练。
 
-当前 API-Key 配置适合单机小型私募的受控部署边界，不等同完整企业身份提供商。认证、代码完成、候选验证和 CI 均不能自动打开 Platform 或 Runtime Live Write。
+当前 API-Key 配置适用于小型团队的单机受控部署，不等同完整企业身份提供商。认证、代码完成、候选验证和 CI 均不能自动打开 Platform 或 Runtime Live Write。
 
 ## 19. Product authority and scope
 
 The browser role set is CEO, technical lead, employee and member. Capability and resource scope are resolved centrally; UI visibility is never authorization. Any future research, trader, strategy-owner, risk, reconciliation or system-administration specialization must be introduced as reviewed Capability and Data Scope policy, not as an unreviewed page-local role.
 
+
+## Storage inventory
+
+The read-only `GET /api/v1/risk/data-audit/storage` endpoint requires both `risk.read` and `system.read`. The response contains aggregate sizes, drive names and backup statuses without local paths. Requests cannot trigger scans, restore backups or remove files.
 
 ## Strategy research request permissions
 

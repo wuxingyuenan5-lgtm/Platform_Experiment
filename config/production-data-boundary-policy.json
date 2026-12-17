@@ -8,7 +8,8 @@
   ],
   "extensions": [".py", ".ts", ".tsx", ".vue", ".js", ".cjs"],
   "excluded_paths": [
-    "execution-runtime/app/fake_gateway.py"
+    "execution-runtime/app/fake_gateway.py",
+    "platform-api/app/research_templates/echarts.min.js"
   ],
   "forbidden_patterns": [
     {

@@ -5,9 +5,8 @@ import csv
 import hashlib
 import sys
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
-from functools import cache
 from pathlib import Path
 
 import httpx
@@ -17,32 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backfill_funding_research import backup_research_db, write
 
 from app.config import get_settings
+from app.strategy_cross_spread_history import M5, broker_candle
+from app.strategy_cross_spread_sessions import utc_open
 from app.strategy_research_database import read_only_connection
 
 STEP = 300
-M5 = "XAUUSD+:M5"
-
-
-@cache
-def offset_transitions(year):
-    def sunday(month, occurrence):
-        day = datetime(year, month, 1, 2, tzinfo=UTC)
-        return int(
-            (day + timedelta(days=(6 - day.weekday()) % 7 + (occurrence - 1) * 7)).timestamp()
-        )
-
-    return sunday(3, 2), sunday(11, 1)
-
-
-def utc_open(native):
-    """Apply Bybit's published 02:00 UTC Sunday switches, excluding ambiguous labels."""
-    start, end = offset_transitions(datetime.fromtimestamp(native, UTC).year)
-    possible = [
-        candidate
-        for offset in (7200, 10800)
-        if (start <= (candidate := native - offset) < end) == (offset == 10800)
-    ]
-    return possible[0] if len(possible) == 1 else None
 
 
 def read_bars(client):
@@ -203,20 +181,7 @@ def main():
         return
     backup_research_db(args.backup)
     rows = [
-        (
-            "mt5_research_candle",
-            M5,
-            (utc + STEP) * 1000,
-            {
-                "close": str(close),
-                "nativeOpenTime": stamp,
-                "utcOpenTime": utc,
-                "source": "mt5-fixed-account-m5",
-                "server": server,
-                "symbol": "XAUUSD+",
-                "timeConversion": "bybit-server-sunday-dst.v1",
-            },
-        )
+        broker_candle(server, stamp, utc, close)
         for utc, (stamp, close) in mapped.items()
     ]
     inserted = sum(write(rows[index : index + 12_000]) for index in range(0, len(rows), 12_000))

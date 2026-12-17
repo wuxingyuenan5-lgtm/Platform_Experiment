@@ -4,14 +4,21 @@ import json
 import logging
 import subprocess
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from functools import lru_cache
 from zoneinfo import ZoneInfo
+
+import httpx
 
 from app.data_audit_calendar import cached_sessions
 from app.research_equity_metrics import number
 from app.research_equity_sources import archive, publish_artifact, read_artifact
 from app.research_equity_valuation import query_choice_history
-from app.research_industry_strength import shenwan_industry_catalogue
+from app.research_industry_strength import (
+    SHENWAN_REPORT_URL,
+    shenwan_daily_report,
+    shenwan_industry_catalogue,
+)
 from app.research_local_data import local_json_revision
 
 ARTIFACT = "cn-industry-valuation"
@@ -26,6 +33,7 @@ METRICS = (
     ("dividend", "股息率 TTM", "%"),
     ("peLyr", "PE LYR", "倍"),
 )
+OFFICIAL_METRICS = ("pe", "pb")
 
 
 def complete_valuation(row):
@@ -86,6 +94,50 @@ def publish_history(catalogue, old, records, start, end, stamp, raw):
     return document
 
 
+def publish_official_valuation(old, catalogue, end, stamp):
+    # Compare the two definitions on the last shared session before combining histories.
+    anchor = old.get("date")
+    if not anchor or anchor >= end:
+        return
+    # The report is small per day. Avoid replaying intervening history after a long outage.
+    baseline = shenwan_daily_report(anchor, anchor)
+    current = shenwan_daily_report(end, end)
+    snapshots = {}
+    for day, rows in ((anchor, baseline), (end, current)):
+        snapshot = {}
+        for row in rows:
+            symbol = f"{row['swindexcode']}.SWI"
+            if symbol not in catalogue or symbol in snapshot or row["bargaindate"][:10] != day:
+                raise ValueError("Unexpected Shenwan valuation report identity")
+            values = {field: number(row[field]) for field in OFFICIAL_METRICS}
+            if any(value is None for value in values.values()):
+                raise ValueError(f"Missing Shenwan headline valuation for {symbol}")
+            snapshot[symbol] = {field: str(value) for field, value in values.items()}
+        if set(snapshot) != set(catalogue):
+            raise ValueError("Incomplete Shenwan valuation report")
+        snapshots[day] = snapshot
+    for symbol in catalogue:
+        prior = old["histories"][symbol][-1]
+        for field in OFFICIAL_METRICS:
+            if prior["date"] != anchor or abs(
+                number(prior[field]) - number(snapshots[anchor][symbol][field])
+            ) > Decimal("0.015"):
+                raise ValueError(f"Shenwan {field} disagrees with archived valuation for {symbol}")
+    digest = archive("shenwan_headline_valuation", json.dumps([baseline, current]).encode(), stamp)
+    publish_artifact(
+        ARTIFACT,
+        {
+            **old,
+            "officialLatest": {
+                "date": end,
+                "fetchedAt": stamp,
+                "values": snapshots[end],
+                "rawSha256": digest,
+            },
+        },
+    )
+
+
 def collect_shenwan_valuation():
     """Called under the existing equity observation producer lock."""
     catalogue = shenwan_industry_catalogue()
@@ -114,7 +166,7 @@ def collect_shenwan_valuation():
     if attempted:
         previous_attempt = datetime.fromisoformat(attempted).astimezone(SHANGHAI)
         quota_exhausted = "10001029" in (old.get("error") or "")
-        if now - previous_attempt < timedelta(hours=1) or (
+        if now - previous_attempt < timedelta(hours=6) or (
             quota_exhausted and previous_attempt.date() == now.date()
         ):
             return
@@ -138,47 +190,66 @@ def collect_shenwan_valuation():
         )
     except (OSError, KeyError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         _LOG.warning("Shenwan valuation refresh failed: %s", exc)
-        publish_artifact(
-            ARTIFACT,
-            {
-                **old,
-                "status": "stale" if old.get("histories") else "error",
-                "attemptedAt": stamp,
-                "error": str(exc),
-            },
-        )
+        retained = {
+            **old,
+            "status": "stale" if histories else "error",
+            "attemptedAt": stamp,
+            "error": str(exc),
+        }
+        publish_artifact(ARTIFACT, retained)
+        if old.get("officialLatest", {}).get("date") != end.isoformat():
+            try:
+                publish_official_valuation(retained, catalogue, end.isoformat(), stamp)
+            except (OSError, KeyError, ValueError, httpx.HTTPError) as source_error:
+                _LOG.warning("Shenwan official valuation snapshot failed: %s", source_error)
 
 
 @lru_cache(maxsize=2)
 def _projection(revision):
     doc = read_artifact(ARTIFACT)
     status = doc.get("status", "no_data")
+    official = doc.get("officialLatest", {})
+    official_day = official.get("date", "")
+    strength = read_artifact("cn-industry-strength") if official_day else {}
     charts = []
     for symbol, rows in doc.get("histories", {}).items():
+        official_values = official.get("values", {}).get(symbol, {})
+        prices = [{"date": row["date"], "value": row["close"]} for row in rows]
+        close = strength.get("closes", {}).get(symbol, {}).get(official_day)
+        if close:
+            prices.append({"date": official_day, "value": close})
+        metrics = []
+        for key, label, unit in METRICS:
+            history = [{"date": row["date"], "value": row.get(key)} for row in rows]
+            official_value = official_values.get(key)
+            if official_value is not None:
+                history.append({"date": official_day, "value": official_value})
+            metrics.append(
+                {
+                    "id": key,
+                    "label": label,
+                    "unit": unit,
+                    "rankFrequency": "month",
+                    "history": history,
+                    "source": "申万宏源研究 / Choice 历史"
+                    if official_value is not None
+                    else SOURCE,
+                    "sourceUrl": SHENWAN_REPORT_URL if official_value is not None else SOURCE_URL,
+                    "status": "ready" if official_value is not None else status,
+                }
+            )
         charts.append(
             {
                 "id": symbol.removesuffix(".SWI"),
                 "name": doc["catalogue"][symbol],
-                "prices": [{"date": row["date"], "value": row["close"]} for row in rows],
-                "metrics": [
-                    {
-                        "id": key,
-                        "label": label,
-                        "unit": unit,
-                        "source": SOURCE,
-                        "sourceUrl": SOURCE_URL,
-                        "status": status,
-                        "rankFrequency": "month",
-                        "history": [{"date": row["date"], "value": row.get(key)} for row in rows],
-                    }
-                    for key, label, unit in METRICS
-                ],
+                "prices": prices,
+                "metrics": metrics,
             }
         )
     return {
         "market": "cn",
         "status": status,
-        "date": doc.get("date"),
+        "date": official_day or doc.get("date"),
         "generatedAt": doc.get("fetchedAt"),
         "valuationCharts": charts,
     }

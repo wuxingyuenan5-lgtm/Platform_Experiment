@@ -61,12 +61,21 @@
             viewBox="0 0 480 190"
             role="img"
             :aria-label="`${code}复权收盘价，${points.length}个交易日`"
+            v-on="navigation"
           >
             <line x1="32" y1="150" x2="464" y2="150" class="chart-axis" />
             <line x1="32" y1="24" x2="464" y2="24" class="chart-axis" />
-            <polyline data-chart-kind="line" :points="polyline" class="price-line" />
-            <text x="32" y="18">{{ number(domain[1]) }}</text>
-            <text x="32" y="167">{{ number(domain[0]) }}</text>
+            <defs>
+              <clipPath :id="clipId"><rect x="32" y="24" width="432" height="126" /></clipPath>
+            </defs>
+            <polyline
+              data-chart-kind="line"
+              :points="polyline"
+              class="price-line"
+              :clip-path="`url(#${clipId})`"
+            />
+            <text x="28" y="28" text-anchor="end">{{ number(domain[1]) }}</text>
+            <text x="28" y="154" text-anchor="end">{{ number(domain[0]) }}</text>
             <text x="32" y="187">{{ points[0].observedAt }}</text>
             <text x="464" y="187" text-anchor="end">{{ points.at(-1)?.observedAt }}</text>
           </svg>
@@ -96,7 +105,8 @@
 
 <script setup lang="ts">
   import { useChartReveal } from '@/hooks/web/chartMotion';
-  import { watch as watchMotion, computed, ref, watch } from 'vue';
+  import { watch as watchMotion, computed, ref, useId, watch } from 'vue';
+  import { useSvgChartNavigation } from '@/utils/lib/svgChartNavigation';
   import { Button, Drawer } from 'ant-design-vue';
   import FinancingChart from './FinancingChart.vue';
   import { getPoolStockDetail, type StockDetail } from '@/api/platform/aShareStockPool';
@@ -167,14 +177,26 @@
       { label: '成交额（亿）', value: number(s?.amount_yi) },
     ];
   });
-  const points = computed(() =>
-    (detail.value?.history || [])
-      .filter((p) => Number.isFinite(Number(p.close)))
-      .slice(-range.value),
+  const clipId = useId();
+  const allPoints = computed(() =>
+    (detail.value?.history || []).filter((p) => Number.isFinite(Number(p.close))),
   );
-  const domain = computed(() => {
+  const customWindow = ref<[number, number] | null>(null);
+  const manualScale = ref<[number, number] | null>(null);
+  const timeRange = computed<[number, number]>(
+    () =>
+      customWindow.value ?? [
+        Math.max(0, allPoints.value.length - range.value),
+        Math.max(0, allPoints.value.length - 1),
+      ],
+  );
+  const points = computed(() => allPoints.value.slice(timeRange.value[0], timeRange.value[1] + 1));
+  const domain = computed<[number, number]>(() => {
+    if (manualScale.value) return manualScale.value;
     const values = points.value.map((p) => Number(p.close));
-    return [Math.min(...values), Math.max(...values)];
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    return [min, max === min ? min + 1 : max];
   });
   const polyline = computed(() =>
     points.value
@@ -190,6 +212,28 @@
   );
   const motionPlot = ref<HTMLElement | SVGElement>();
   const reveal = useChartReveal(motionPlot);
+  const navigation = useSvgChartNavigation({
+    plot: () => ({ left: 32, right: 464, top: 24, bottom: 150 }),
+    horizontalAxis: () => 164,
+    x: () => timeRange.value,
+    setX: ([start, end]) => {
+      customWindow.value = [Math.round(start), Math.round(end)];
+    },
+    xLimit: () => [0, Math.max(0, allPoints.value.length - 1)],
+    resetX: () => {
+      customWindow.value = null;
+    },
+    left: {
+      get: () => domain.value,
+      set: (scale) => {
+        manualScale.value = scale;
+      },
+    },
+    onChange: () => reveal.cancel(),
+  });
+  watch([allPoints, range], () => {
+    customWindow.value = manualScale.value = null;
+  });
   watchMotion([detail, range], () => void reveal(), { flush: 'post', deep: true });
 </script>
 

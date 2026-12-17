@@ -12,7 +12,6 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, time, timedelta
-from typing import cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -20,7 +19,7 @@ from fastapi import FastAPI
 
 from app.config import get_settings
 from app.research_a_share_repository import finish_refresh, start_refresh
-from app.research_cumulative_volatility import refresh_cumulative_volatility
+from app.research_cumulative_volatility import commit_cumulative_refresh, prepare_cumulative_refresh
 from app.research_equity_observatory import run_periodic as run_equity_periodic
 from app.research_etf_observation import run_periodic as run_etf_observation_periodic
 from app.research_etf_tracking import run_periodic as run_etf_periodic
@@ -29,6 +28,9 @@ from app.research_macro_expectations_refresh import refresh_macro_expectations
 from app.research_market_detail_refresh import refresh_market_details
 from app.research_overseas_repository import (
     _read_shared_daily_prices,
+    add_iv_tenors_from_native_archive,
+    read_dataset_health,
+    read_iv_snapshot_dates,
     read_latest_fetched_at,
     read_latest_series,
     write_iv_snapshot,
@@ -51,6 +53,7 @@ _SOURCE_ETF = {
     "eth": "Farside UK ETH Spot ETF Flows; shared Bybit spot UTC daily close conversion",
 }
 _SOURCE_IV = "Deribit BTC Options ATM IV"
+_IV_TENORS = {"1M", "3M", "6M", "1Y"}
 
 
 def _overseas_refresh_due(now: datetime | None = None) -> bool:
@@ -228,13 +231,20 @@ async def _collect_deribit_iv(force: bool) -> tuple[str, str]:
     today = _today()
     already_done = _already_refreshed_today(dataset_term) and _already_refreshed_today(dataset_snap)
     if not force and already_done:
-        return "up_to_date", ""
+        current = await asyncio.to_thread(read_latest_series, dataset_snap)
+        if _IV_TENORS <= current.keys() or _already_refreshed_within(dataset_term, timedelta(hours=2)):
+            return "up_to_date", ""
+        health = await asyncio.to_thread(read_dataset_health, dataset_snap)
+        failed_at = (health["lastError"] or {}).get("startedAt")
+        if failed_at and datetime.now(UTC) - datetime.fromisoformat(failed_at) < timedelta(hours=2):
+            return "up_to_date", ""
     run_id = "overseas-crypto_iv-" + uuid4().hex
     async with RESEARCH_DB_WRITE_LOCK:
         await asyncio.to_thread(start_refresh, run_id, None)
     try:
         # Both projections share one native option-book snapshot.
         snap = await asyncio.to_thread(fetch_btc_iv_snapshot)
+        today = snap["observedAt"]
         term_data = {'index': snap['index'], 'term': snap['term']}
         series = {"__meta__": {"index": term_data["index"]}}
         for point in term_data["term"]:
@@ -249,9 +259,18 @@ async def _collect_deribit_iv(force: bool) -> tuple[str, str]:
             )
         # Store the four major tenors from that same capture.
         async with RESEARCH_DB_WRITE_LOCK:
-            await asyncio.to_thread(write_iv_snapshot, run_id, today, snap, source=_SOURCE_IV)
+            await asyncio.to_thread(
+                write_iv_snapshot, run_id, today, snap, source=_SOURCE_IV,
+                missing_only=True,
+            )
+        try:
+            recovered = await _recover_recent_iv(run_id, today)
+        except Exception:
+            logging.getLogger(__name__).exception("Deribit IV archive recovery failed")
+            recovered = 0
+        async with RESEARCH_DB_WRITE_LOCK:
             await asyncio.to_thread(finish_refresh, run_id, "ready")
-        return "ready", ""
+        return "ready", f"Recovered {recovered} archived tenor observations" if recovered else ""
     except BaseException as exc:
         async with RESEARCH_DB_WRITE_LOCK:
             await asyncio.to_thread(
@@ -264,8 +283,38 @@ async def _collect_deribit_iv(force: bool) -> tuple[str, str]:
         raise
 
 
+async def _recover_recent_iv(run_id: str, today: str) -> int:
+    from app.research_deribit_iv_archive import iter_iv_archive
+
+    rows = await asyncio.to_thread(read_iv_snapshot_dates)
+    existing: dict[str, set[str]] = {}
+    for row in rows:
+        existing.setdefault(row["observed_at"], set()).add(row["entity_code"])
+    reference = datetime.fromisoformat(today).date()
+    recovered = 0
+    for days_ago in range(0, 8):
+        day = reference - timedelta(days=days_ago)
+        missing = _IV_TENORS - existing.get(day.isoformat(), set())
+        if not missing:
+            continue
+        candidates = await asyncio.to_thread(lambda: list(iter_iv_archive(day)))
+        for snapshot, captured, book_name, index_name in candidates:
+            if not any(item["tenor"] in missing for item in snapshot["tenors"]):
+                continue
+            async with RESEARCH_DB_WRITE_LOCK:
+                added = await asyncio.to_thread(
+                    add_iv_tenors_from_native_archive, snapshot,
+                    fetched_at=captured, book_name=book_name, index_name=index_name, run_id=run_id,
+                )
+            missing.difference_update(added)
+            recovered += len(added)
+            if not missing:
+                break
+    return recovered
+
+
 async def refresh_overseas(*, force: bool = False) -> str:
-    """抓取海外数据源并落库；返回 ready/up_to_date/busy/error。"""
+    """独立刷新海外主源，汇总已更新、部分失败或全部失败的结果。"""
     if not force and not _overseas_refresh_due():
         # FedWatch is a live futures curve and must keep its hourly cadence
         # through the US session (which falls before 06:00 China time). The
@@ -276,7 +325,7 @@ async def refresh_overseas(*, force: bool = False) -> str:
             try:
                 status, _ = await _collect_fedwatch(False)
                 return status
-            except BaseException:
+            except Exception:
                 return "error"
     if _REFRESH_LOCK.locked():
         return "busy"
@@ -287,23 +336,36 @@ async def refresh_overseas(*, force: bool = False) -> str:
             _collect_etf_flow(force, "btc"),
             _collect_etf_flow(force, "eth"),
             _collect_deribit_iv(force),
-            _refresh_cumulative_with_lock(force),
+            _refresh_cumulative_with_lock(),
             return_exceptions=True,
         )
         # Volatility is an enrichment source; its failure must not hide the
         # established overseas datasets.
-        primary = [results[0], results[1], results[2], results[3]]
-        if any(isinstance(r, BaseException) for r in primary):
+        for result in results:
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+        statuses = {
+            "error" if isinstance(result, BaseException) else result[0] for result in results[:4]
+        }
+        if statuses == {"error"}:
             return "error"
-        primary_statuses = [cast(tuple[str, str], result) for result in primary]
-        if all(result[0] == "up_to_date" for result in primary_statuses):
+        if "error" in statuses or "partial" in statuses:
+            return "partial"
+        if statuses == {"up_to_date"}:
             return "up_to_date"
         return "ready"
 
 
-async def _refresh_cumulative_with_lock(force: bool) -> str:
+async def _refresh_cumulative_with_lock() -> str:
+    prepared = await asyncio.to_thread(prepare_cumulative_refresh)
     async with RESEARCH_DB_WRITE_LOCK:
-        return await asyncio.to_thread(refresh_cumulative_volatility, force=force)
+        commit_task = asyncio.create_task(asyncio.to_thread(commit_cumulative_refresh, prepared))
+        try:
+            return await asyncio.shield(commit_task)
+        except asyncio.CancelledError:
+            # SQLite is already writing in a thread and cannot be cancelled.
+            await asyncio.gather(commit_task, return_exceptions=True)
+            raise
 
 
 @asynccontextmanager
@@ -336,6 +398,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     reference_task = asyncio.create_task(run_reference_periodic())
     from app.research_weekly_indicators import run_periodic as run_weekly_periodic
     weekly_task = asyncio.create_task(run_weekly_periodic())
+    from app.research_public_topics import run_periodic as run_topic_periodic
+    topic_task = asyncio.create_task(run_topic_periodic())
     try:
         yield
     finally:
@@ -351,6 +415,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         cn_capital_task.cancel()
         reference_task.cancel()
         weekly_task.cancel()
+        topic_task.cancel()
         await asyncio.gather(
             task,
             market_task,
@@ -364,6 +429,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             cn_capital_task,
             reference_task,
             weekly_task,
+            topic_task,
             return_exceptions=True,
         )
 
@@ -402,9 +468,10 @@ async def _run_periodic(interval_seconds: float) -> None:
         # Intraday candles are a separate five-minute production cadence. The
         # daily overseas sources still remain gated/idempotent inside
         # refresh_overseas(), so this does not refetch them on every tick.
-        if not _overseas_refresh_due():
+        if not _overseas_refresh_due() and not _REFRESH_LOCK.locked():
             try:
-                await _refresh_cumulative_with_lock(False)
+                async with _REFRESH_LOCK:
+                    await _refresh_cumulative_with_lock()
             except Exception:
                 # The cumulative series is an enrichment source; its failure
                 # must not stop the worker from checking the daily datasets.

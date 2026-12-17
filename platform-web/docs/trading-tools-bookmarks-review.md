@@ -290,6 +290,7 @@
 
 ### 基本面类
 
+- [熊市抄底清单](https://data.panewslab.com/jkstatus?utm_source=chatgpt.com#etf)
 - [Benjamin Cowen 网站](https://www.benjamincowen.com/#services)
   - 域名：`www.benjamincowen.com`
 - [Bitcoin Laws 政策追踪](https://www.bitcoinlaws.io/)

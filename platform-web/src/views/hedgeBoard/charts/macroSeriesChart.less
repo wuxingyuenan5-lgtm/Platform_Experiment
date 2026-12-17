@@ -144,10 +144,10 @@
 
   .source-chart-controls button {
     padding: 5px 10px;
-    border: 1px solid #dbe4ea;
+    border: 1px solid var(--edge, #dbe4ea);
     border-radius: 7px;
-    background: #fff;
-    color: inherit;
+    background: var(--paper, #fff);
+    color: var(--body, #344655);
     font-size: 12px;
     line-height: 18px;
     white-space: nowrap;
@@ -155,7 +155,22 @@
   }
 
   .source-chart-controls button[aria-pressed='true'] {
-    background: #edf4ff;
-    color: #165dff;
+    background: var(--mist, #edf4ff);
+    color: var(--current, #165dff);
+  }
+
+  .treasury-history-toggle {
+    display: inline-block;
+    width: 22px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: center;
+    cursor: pointer;
+  }
+
+  .treasury-history-row {
+    color: #52667d;
   }
 }

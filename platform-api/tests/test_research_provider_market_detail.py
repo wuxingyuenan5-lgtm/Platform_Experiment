@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -16,6 +18,7 @@ pytestmark = pytest.mark.unit
 def test_table_projection_preserves_quotes_sources_and_full_snapshot():
     snapshot = market_detail.MarketDetailResponse.model_validate(_payload())
     snapshot.rows[0].spark_90d = [Decimal("1.2300"), Decimal("1.2400")]
+    snapshot.rows[0].spark_360d = [Decimal("1.1400"), Decimal("1.2400")]
     snapshot.rows[0].history = [{"date": "2026-08-31", "value": "1.2400"}]
     full = snapshot.model_dump(mode="json")
     table = snapshot.for_table()
@@ -26,8 +29,21 @@ def test_table_projection_preserves_quotes_sources_and_full_snapshot():
     assert table.rows[0] is not snapshot.rows[0]
 
 
+def test_spark_360d_requires_calendar_coverage_and_keeps_only_observed_dates():
+    start = date(2025, 1, 1)
+    points = [
+        ((start + timedelta(days=offset)).isoformat(), Decimal(offset))
+        for offset in range(0, 401, 2)
+    ]
+    assert market_detail._market_row("test", points).spark_360d == [
+        Decimal(offset) for offset in range(42, 401, 2)
+    ]
+    assert market_detail._market_row("test", points[-150:]).spark_360d == []
+
+
 def test_market_detail_route_keeps_full_history_by_default_and_projects_table(monkeypatch):
     from fastapi import Response
+
     from app import research_routes
 
     snapshot = market_detail.MarketDetailResponse.model_validate(_payload())
@@ -82,6 +98,68 @@ def test_yahoo_open_bar_preserves_quote_time_but_excludes_it_from_comparison(mon
     assert "unfinished_daily_bar" in btc.quality_flags
 
 
+@pytest.mark.parametrize("minute_offset, native_prior", [(0, None), (0, 12), (-60, 12), (60, 12)])
+def test_crypto_daily_gap_only_uses_exact_completed_utc_minute(
+    monkeypatch, minute_offset, native_prior
+):
+    from datetime import UTC, datetime
+
+    midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    end = int(midnight.timestamp())
+    missing_day = (midnight.date() - timedelta(days=1)).isoformat()
+    prior_day = (midnight.date() - timedelta(days=2)).isoformat()
+    date_before_prior = (midnight.date() - timedelta(days=3)).isoformat()
+    source = market_detail.YAHOO_UTC_MINUTE_CLOSE
+    previous = market_detail._market_row("crypto-btc-row", [(prior_day, Decimal("11"))])
+    previous.symbol = "BTC-USD"
+    previous.history = [{"date": prior_day, "value": "11", "closeSource": source}]
+    previous = market_detail.MarketDetailResponse(
+        market_id="crypto", status="ready", rows=[previous]
+    )
+    meta = {"symbol": "BTC-USD", "instrumentType": "CRYPTOCURRENCY", "exchangeTimezoneName": "UTC"}
+    calls = []
+
+    class Client(_Client):
+        async def get(self, _url, *, params, **_kwargs):
+            calls.append(params)
+            if params["interval"] == "1d":
+                result = {
+                    "meta": {**meta, "dataGranularity": "1d"},
+                    "timestamp": [end - 3 * 86400, end - 2 * 86400, end - 86400, end],
+                    "indicators": {"quote": [{"close": [10, native_prior, None, 99]}]},
+                }
+            else:
+                result = {
+                    "meta": {**meta, "dataGranularity": "1m"},
+                    "timestamp": [end - 60 + minute_offset],
+                    "indicators": {"quote": [{"close": [14], "volume": [900]}]},
+                }
+            return _Response({"chart": {"result": [result]}})
+
+    monkeypatch.setitem(market_detail.MARKET_SYMBOLS, "crypto", {"crypto-btc-row": "BTC-USD"})
+    monkeypatch.setattr(market_detail.httpx, "AsyncClient", lambda **kwargs: Client({}, **kwargs))
+    monkeypatch.setattr(market_detail, "_crypto_cap_rows", lambda: [])
+    snapshot = asyncio.run(
+        MarketDetailProvider(timeout_seconds=1, user_agent="test")._get_live_market_detail(
+            "crypto", previous=previous
+        )
+    )
+    btc = snapshot.rows[0]
+    assert calls[1]["period1"] == end - 60 and calls[1]["period2"] == end
+    assert btc.close == 99 and btc.price_kind == "intraday"
+    assert btc.closed_volume is None
+    assert btc.history[0] == {"date": date_before_prior, "value": "10"}
+    assert btc.history[1] == (
+        {"date": prior_day, "value": "12"} if native_prior else previous.rows[0].history[0]
+    )
+    if minute_offset == 0:
+        assert btc.status == "ready"
+        assert btc.history[-1] == {"date": missing_day, "value": "14", "closeSource": source}
+    else:
+        assert btc.status == "partial"
+        assert btc.history[-1]["date"] == prior_day
+
+
 class _Response:
     def __init__(self, payload: Any) -> None:
         self._payload = payload
@@ -105,6 +183,67 @@ class _Client:
 
     async def get(self, _url: str, **_kwargs: Any) -> _Response:
         return _Response(self._payload)
+
+
+@pytest.mark.parametrize(
+    "hour, daily_close, latest_quote, expected_close, expected_volume, expected_status",
+    [
+        (22, 112, 107, 112, 400, "ready"),
+        (22, 112, None, 112, 400, "ready"),
+        (22, None, 107, 100, 300, "partial"),
+        (16, 112, 107, 100, 300, "ready"),
+    ],
+)
+def test_yahoo_futures_history_separates_native_daily_close_from_quotes(
+    monkeypatch, hour, daily_close, latest_quote, expected_close, expected_volume, expected_status
+):
+    timezone = ZoneInfo("America/New_York")
+    day = datetime(2026, 12, 10, tzinfo=timezone)
+    previous = day - timedelta(days=1)
+    quote_at = day.replace(hour=hour, minute=20)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return day.replace(hour=hour, minute=30).astimezone(tz)
+
+    timestamps = [int(previous.timestamp()), int(day.timestamp())]
+    closes = [100, daily_close]
+    volumes = [300, 400]
+    if latest_quote is not None:
+        timestamps.append(int(quote_at.timestamp()))
+        closes.append(latest_quote)
+        volumes.append(17)
+    payload = {"chart": {"result": [{
+        "timestamp": timestamps,
+        "meta": {
+            "exchangeTimezoneName": timezone.key,
+            "instrumentType": "FUTURE",
+            "dataGranularity": "1d",
+            "regularMarketTime": int(quote_at.timestamp()),
+            "currentTradingPeriod": {
+                "regular": {"end": int(day.replace(hour=23, minute=59).timestamp())}
+            },
+        },
+        "indicators": {"quote": [{"close": closes, "volume": volumes}]},
+    }]}}
+    monkeypatch.setattr(market_detail, "datetime", Clock)
+    monkeypatch.setitem(market_detail.MARKET_SYMBOLS, "gold", {"gold-xau-row": "GC=F"})
+    monkeypatch.setattr(
+        market_detail.httpx, "AsyncClient", lambda **kwargs: _Client(payload, **kwargs)
+    )
+    provider = MarketDetailProvider(timeout_seconds=1, user_agent="test")
+    result = asyncio.run(provider._get_live_market_detail("gold"))
+    row = result.rows[0]
+    assert row.close == Decimal(latest_quote if latest_quote is not None else daily_close)
+    assert row.price_kind == ("intraday" if latest_quote is not None else "close")
+    assert row.status == expected_status
+    assert row.history[-1] == {
+        "date": (day if expected_close == 112 else previous).date().isoformat(),
+        "value": str(expected_close),
+    }
+    assert row.closed_volume == expected_volume
+    assert row.closed_volume_date == row.history[-1]["date"]
 
 
 def _payload() -> dict[str, Any]:

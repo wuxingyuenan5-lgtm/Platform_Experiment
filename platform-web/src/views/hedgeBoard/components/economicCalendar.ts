@@ -24,7 +24,7 @@ export function calendarWindows(mode: 'week' | 'month', anchor: string) {
 }
 
 const fomcDecisionPattern =
-  /联邦基金(?:目标)?利率(?:目标)?(?:上限|下限|区间)|(?:FOMC|美联储)(?:\s*\d{1,2}月)?\s*(?:利率决议|利率决定)|FOMC\s*(?:声明|(?:interest )?rate decision|statement\b)|(?:Fed|Federal Reserve)\s+(?:interest )?rate decision/i;
+  /联邦基金(?:目标)?利率(?:目标)?(?:上限|下限|区间)|(?:FOMC|美联储)(?:\s*\d{1,2}月)?\s*利率(?:决议|决定|决策)|FOMC\s*(?:声明|(?:interest )?rate decision|statement\b)|(?:Fed|Federal Reserve)\s+(?:interest )?rate decision/i;
 
 // Headline releases, not components, regional PMI, or routine inventory updates.
 const releases = [

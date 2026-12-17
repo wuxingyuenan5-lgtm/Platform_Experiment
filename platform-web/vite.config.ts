@@ -1,12 +1,32 @@
 ﻿import { defineApplicationConfig } from '@vben/vite-config';
 
+import type { ProxyOptions } from 'vite';
+import { viewColors } from './src/design/viewColors';
+
 const localPlatformBackend = process.env.VITE_PLATFORM_BACKEND_TARGET || 'http://127.0.0.1:8000';
 const localAuthService = 'http://127.0.0.1:8080';
 const localDataService = 'http://127.0.0.1:8082';
 const useFilePolling = process.env.VITE_USE_FILE_POLLING === 'true';
 
+const externalMarketProxy: ProxyOptions = {
+  changeOrigin: true,
+  configure(proxy) {
+    proxy.on('start', (req) => {
+      delete req.headers.cookie;
+      delete req.headers.authorization;
+      delete req.headers['proxy-authorization'];
+      delete req.headers['x-api-key'];
+      delete req.headers['x-csrf-token'];
+    });
+    proxy.on('proxyRes', (res) => {
+      delete res.headers['set-cookie'];
+    });
+  },
+};
+
 export default defineApplicationConfig({
   overrides: {
+    css: { postcss: { plugins: [viewColors] } },
     build: {
       manifest: true,
       rollupOptions: {
@@ -73,20 +93,15 @@ export default defineApplicationConfig({
           changeOrigin: true,
           rewrite: (path) => path.replace(/^\/api\/data/, ''),
         },
-        '/external-market/usd': {
-          target: 'https://open.er-api.com',
-          changeOrigin: true,
-          rewrite: () => '/v6/latest/USD',
-        },
         '/external-market/okx': {
+          ...externalMarketProxy,
           target: 'https://www.okx.com',
-          changeOrigin: true,
           rewrite: (path) =>
             path.replace(new RegExp(`^/external-market/okx`), '/v3/c2c/tradingOrders/books'),
         },
         '/external-market/barker': {
+          ...externalMarketProxy,
           target: 'https://app.barker.money',
-          changeOrigin: true,
           headers: {
             accept: 'application/json, text/plain, */*',
             origin: 'https://app.barker.money',

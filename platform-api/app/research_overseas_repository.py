@@ -23,12 +23,11 @@ def _read_shared_daily_prices(asset: str, dates: list[str]) -> dict[str, float]:
     """Join exact closed UTC days from the strategy-owned Bybit spot archive.
 
     Reuse minute candles at midnight where present; shared daily history covers
-    earlier dates and ETH. Never substitute a contract or a partial-day close.
+    earlier dates and ETH. The strategy backfill may have the same Bybit spot
+    daily bar even when the live capture archive was offline.
     """
     if not dates or asset not in {"btc", "eth"}:
         return {}
-    from datetime import timedelta
-
     result = {}
     entity = asset.upper() + "USDT:spot:trade"
     now_ms = int(datetime.now(UTC).timestamp() * 1000)
@@ -48,18 +47,29 @@ def _read_shared_daily_prices(asset: str, dates: list[str]) -> dict[str, float]:
             rows = db.execute(
                 "SELECT kind,at_ms,payload_json FROM research_strategy_projection "
                 "WHERE kind IN ('historical_candle','daily_candle') AND entity=? "
+                f"AND at_ms IN ({placeholders}) UNION ALL "
+                "SELECT kind,at_ms,payload_json FROM research_strategy_projection "
+                "WHERE kind='funding_research_candle' AND entity=? "
                 f"AND at_ms IN ({placeholders})",
-                (entity, *batch),
+                (entity, *batch, f"{entity}:D", *batch),
             ).fetchall()
             by_key = {(row["at_ms"], row["kind"]): row["payload_json"] for row in rows}
             for stamp in batch:
                 day = stamps[stamp]
-                for kind in ("historical_candle", "daily_candle"):
+                for kind in ("historical_candle", "daily_candle", "funding_research_candle"):
                     raw = by_key.get((stamp, kind))
                     if raw is None:
                         continue
                     payload = json.loads(raw)
-                    close = Decimal(str(payload["close"]))
+                    if kind == "funding_research_candle" and (
+                        payload.get("source") != "https://api.bybit.com/v5/market/kline"
+                        or payload.get("closeTimeMs") != stamp
+                    ):
+                        continue
+                    try:
+                        close = Decimal(str(payload.get("close")))
+                    except InvalidOperation:
+                        continue
                     if close.is_finite() and close > 0 and not payload.get("quality"):
                         result[day] = float(close)
                         break
@@ -116,6 +126,7 @@ def write_iv_snapshot(
     snapshot: dict[str, Any],
     *,
     source: str,
+    missing_only: bool = False,
 ) -> None:
     """把 1M/3M/6M/1Y 当日快照写入历史表（每个时段一行）。
 
@@ -140,10 +151,24 @@ def write_iv_snapshot(
     ]
     with connection() as db:
         db.execute("BEGIN IMMEDIATE")
-        db.execute(
-            "DELETE FROM research_a_share_history WHERE dataset=? AND observed_at=?",
-            (dataset, observed_at),
-        )
+        if missing_only:
+            existing = {
+                row[0] for row in db.execute(
+                    "SELECT entity_code FROM research_a_share_history WHERE dataset=? AND observed_at=?",
+                    (dataset, observed_at),
+                )
+            }
+            write_history_points(
+                run_id, dataset, [point for point in points if point[1] not in existing],
+                source=source, db=db,
+            )
+            if "__meta__" in existing:
+                return
+        else:
+            db.execute(
+                "DELETE FROM research_a_share_history WHERE dataset=? AND observed_at=?",
+                (dataset, observed_at),
+            )
         # meta 行（指数价 + DVOL）
         db.execute(
             "INSERT INTO research_a_share_history "
@@ -168,7 +193,7 @@ def write_iv_snapshot(
                 run_id,
             ),
         )
-        if points:
+        if points and not missing_only:
             write_history_points(run_id, dataset, points, source=source, db=db)
 
 
@@ -281,39 +306,75 @@ def recover_iv_snapshots_from_terms(days: list[str]) -> list[str]:
     return recovered
 
 
+def add_iv_tenors_from_native_archive(
+    snapshot: dict[str, Any], *, fetched_at: str, book_name: str, index_name: str,
+    run_id: str | None = None,
+) -> list[str]:
+    """Fill absent tenors on a recorded day from the same day's archived Deribit book."""
+    day = snapshot["observedAt"]
+    added = []
+    with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        existing = db.execute(
+            "SELECT refresh_run_id FROM research_a_share_history "
+            "WHERE dataset='crypto_iv_snapshot' AND observed_at=? AND entity_code='__meta__'",
+            (day,),
+        ).fetchone()
+        if not existing and run_id is None:
+            return added
+        archived_run = existing[0] if existing else run_id
+        if not existing:
+            db.execute(
+                "INSERT INTO research_a_share_history "
+                "(dataset,observed_at,entity_code,payload_json,source,fetched_at,refresh_run_id) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (
+                    "crypto_iv_snapshot", day, "__meta__",
+                    json.dumps({"index": snapshot["index"], "observedAt": day,
+                                "recoveredFrom": "deribit_native_book", "book": book_name,
+                                "indexFile": index_name}),
+                    "Deribit BTC Options ATM IV (archived book)", fetched_at, archived_run,
+                ),
+            )
+        for point in snapshot["tenors"]:
+            tenor = point["tenor"]
+            payload = {key: value for key, value in point.items() if key != "tenor"}
+            payload.update(recoveredFrom="deribit_native_book", book=book_name, index=index_name)
+            result = db.execute(
+                "INSERT INTO research_a_share_history "
+                "(dataset,observed_at,entity_code,payload_json,source,fetched_at,refresh_run_id) "
+                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(dataset,observed_at,entity_code) DO NOTHING",
+                (
+                    "crypto_iv_snapshot", day, tenor, json.dumps(payload),
+                    "Deribit BTC Options ATM IV (archived book)", fetched_at, archived_run,
+                ),
+            )
+            if result.rowcount:
+                added.append(tenor)
+    return added
+
+
 def read_iv_snapshot_history(tenor: str, days: int = 365) -> list[dict[str, Any]]:
-    """读单一时段的累积历史快照（升序）。"""
+    """Use the same calendar window for all tenors, including trailing gaps."""
     dataset = "crypto_iv_snapshot"
     with connection() as db:
+        bounds = db.execute(
+            "SELECT MIN(observed_at), MAX(observed_at) FROM research_a_share_history "
+            "WHERE dataset=? AND entity_code!='__meta__'",
+            (dataset,),
+        ).fetchone()
+        if not bounds[0]:
+            return []
+        last = date.fromisoformat(bounds[1])
+        first = max(date.fromisoformat(bounds[0]), last - timedelta(days=days - 1))
         rows = db.execute(
             "SELECT observed_at, payload_json FROM research_a_share_history "
-            "WHERE dataset=? AND entity_code=? ORDER BY observed_at DESC LIMIT ?",
-            (dataset, tenor, days),
+            "WHERE dataset=? AND entity_code=? AND observed_at BETWEEN ? AND ?",
+            (dataset, tenor, first.isoformat(), last.isoformat()),
         ).fetchall()
-    result: list[dict[str, Any]] = []
-    for r in reversed(rows):
-        item: dict[str, Any] = {"observedAt": r["observed_at"]}
-        if r["payload_json"]:
-            item["iv"] = json.loads(r["payload_json"]).get("iv")
-        result.append(item)
-    if not result:
-        return result
-    by_day = {item["observedAt"]: item for item in result}
-    first = max(
-        date.fromisoformat(result[0]["observedAt"]),
-        date.fromisoformat(result[-1]["observedAt"]) - timedelta(days=days - 1),
-    )
-    last = date.fromisoformat(result[-1]["observedAt"])
-    return [
-        by_day.get(
-            (first + timedelta(days=i)).isoformat(),
-            {
-                "observedAt": (first + timedelta(days=i)).isoformat(),
-                "iv": None,
-            },
-        )
-        for i in range((last - first).days + 1)
-    ]
+    by_day = {row["observed_at"]: json.loads(row["payload_json"]) for row in rows}
+    dates = ((first + timedelta(days=i)).isoformat() for i in range((last - first).days + 1))
+    return [{"observedAt": day, "iv": by_day.get(day, {}).get("iv")} for day in dates]
 
 
 # 新增模块依赖（避免循环 import）

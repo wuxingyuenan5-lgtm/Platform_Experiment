@@ -1635,6 +1635,17 @@ export const tradingToolCategories: TradingToolCategory[] = [
         "description": "来自 Markdown 分组“基本面类”。",
         "tools": [
           {
+            "id": "crypto-data-panewslab-com-1",
+            "name": "熊市抄底清单",
+            "url": "https://data.panewslab.com/jkstatus?utm_source=chatgpt.com#etf",
+            "description": "来源：基本面类",
+            "domain": "data.panewslab.com",
+            "tags": [
+              "加密",
+              "基本面类"
+            ]
+          },
+          {
             "id": "crypto-www-benjamincowen-com-1",
             "name": "Benjamin Cowen 网站",
             "url": "https://www.benjamincowen.com/#services",

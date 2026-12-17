@@ -51,7 +51,6 @@
               }}</option></select
             ></label
           >
-          <span>周度观察 · 原始值 → {{ percentileLabel }} → 均值与标准差</span>
         </div>
         <p v-if="loading" role="status">正在读取研究历史…</p>
         <p v-if="error" role="alert">{{ error }} <button @click="loadHistory">重试</button></p>
@@ -217,11 +216,24 @@
                 <span v-if="changes.baseDate && changes.date"
                   >{{ changes.baseDate }} → {{ changes.date }}</span
                 >
+                <span
+                  v-if="
+                    publicData.industryHistoryStatus === 'partial' ||
+                    publicData.industryHistoryStatus === 'error'
+                  "
+                >
+                  · 部分行业保留最近观测
+                </span>
               </template>
             </ResearchScatter>
           </div>
         </div>
-        <slot name="industry-history" :chart="industryChart" :raw-rows="industryRawHistory">
+        <slot
+          name="industry-history"
+          :chart="industryChart"
+          :raw-rows="industryRawHistory"
+          :raw-provisional="industryRawProvisional"
+        >
           <FinancingChart v-bind="industryChart" />
         </slot>
       </template>
@@ -471,14 +483,26 @@
           ),
         ).filter((r) => !r.partial && r.date <= lastObserved),
       );
+      const rawHistory = histories[0].map((r, i) => ({
+        date: r.date,
+        amount: r.value,
+        turnover: histories[1][i]?.value ?? null,
+        close: r.close,
+      }));
+      const latest = history.at(-1);
+      const rawProvisional =
+        latest && latest.date > (rawHistory.at(-1)?.date ?? '') ? latest.date : undefined;
+      if (latest && rawProvisional)
+        rawHistory.push({
+          date: latest.date,
+          amount: latest.amount ?? null,
+          turnover: latest.turnover ?? null,
+          close: latest.close ?? null,
+        });
       return {
         ...item,
-        rawHistory: histories[0].map((r, i) => ({
-          date: r.date,
-          amount: r.value,
-          turnover: histories[1][i]?.value ?? null,
-          close: r.close,
-        })),
+        rawHistory,
+        rawProvisional,
         history: histories[0].map((r, i) => ({
           date: r.date,
           amount: r.rank,
@@ -520,13 +544,19 @@
   const selectedIndustry = computed(() =>
     changes.value.rows.find((r) => r.code === historyIndustry.value),
   );
-  const industryHistory = computed(
-    () => weeklyRankItems.value.find((r) => r.code === historyIndustry.value)?.history || [],
+  const industryHistory = computed(() => {
+    const history =
+      weeklyRankItems.value.find((r) => r.code === historyIndustry.value)?.history || [];
+    // A rank exists only after the complete rolling window. Keep the warm-up
+    // in the independently displayed raw history and retain gaps after inception.
+    const start = history.findIndex((row) => row.amount != null || row.turnover != null);
+    return start < 0 ? [] : history.slice(start);
+  });
+  const industryRaw = computed(() =>
+    weeklyRankItems.value.find((item) => item.code === historyIndustry.value),
   );
-  const industryRawHistory = computed(
-    () =>
-      weeklyRankItems.value.find((item) => item.code === historyIndustry.value)?.rawHistory || [],
-  );
+  const industryRawHistory = computed(() => industryRaw.value?.rawHistory || []);
+  const industryRawProvisional = computed(() => industryRaw.value?.rawProvisional);
   const industryLines: FinanceLine[] = [
     {
       key: 'amount',
@@ -551,6 +581,10 @@
     lines: industryLines,
     bounds: [0, 100] as [number, number],
     initialRange: 0,
+    note:
+      !industryHistory.value.length && industryRawHistory.value.length
+        ? `尚无完整 ${CROWDING_WINDOW_WEEKS} 周分位样本`
+        : undefined,
     allowTable: true,
   }));
   const signed = (v: unknown) => (numeric(v) === null ? '—' : (Number(v) > 0 ? '+' : '') + fmt(v));

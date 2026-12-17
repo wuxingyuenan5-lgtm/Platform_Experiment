@@ -49,9 +49,7 @@
         ref="element"
         class="plot"
         role="img"
-        :aria-label="`${activeTitle}，可拖动下方${
-          categoryAxis ? '滚轴' : '时间范围'
-        }并悬浮查看数值`"
+        :aria-label="activeTitle"
         @click="pickObservation"
       ></div>
       <slot
@@ -95,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+  import { pmiAxis, pmiReference } from '../../charts/sourceSeriesOptions';
   import { computed, inject, nextTick, ref, watch, type Ref } from 'vue';
   import type { EChartsOption } from 'echarts';
   import { useECharts } from '@/hooks/web/useECharts';
@@ -121,6 +120,7 @@
     lineType?: 'solid' | 'dashed' | 'dotted';
     width?: number;
     markLatest?: boolean;
+    step?: boolean;
   }
   export interface FinanceRow {
     date: string;
@@ -148,6 +148,7 @@
     independentDates?: boolean;
     bounds?: [number, number];
     markOverflow?: boolean;
+    pmi?: boolean;
     initialRange?: number;
     rangeDays?: number;
     rangeYears?: number;
@@ -359,6 +360,7 @@
           scale: !lines.some((l) => lineAxis(l) === i && l.bar),
           min: !i ? props.bounds?.[0] : hiddenAxis(i) ? 'dataMin' : undefined,
           max: !i ? props.bounds?.[1] : hiddenAxis(i) ? 'dataMax' : undefined,
+          ...(props.pmi && !i ? pmiAxis : {}),
           splitLine: { show: !i, lineStyle: { color: '#e8eef5' } },
           axisLabel: { color: '#71869e' },
         })),
@@ -371,7 +373,9 @@
           },
           { type: 'slider', filterMode: 'filter', height: 20, bottom: 8 },
         ],
-        series: lines.map((l) => ({
+        series: lines.map((l, index) => ({
+          ...(props.pmi && !index ? { markLine: pmiReference } : {}),
+          step: l.step ? 'end' : false,
           name: l.name,
           type: l.bar ? 'bar' : 'line',
           barMaxWidth: props.categoryAxis ? 24 : undefined,

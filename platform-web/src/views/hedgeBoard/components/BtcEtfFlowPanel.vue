@@ -44,6 +44,7 @@
           :viewBox="`0 0 ${chart.width} ${chart.height}`"
           @mousemove="onChartMove"
           @mouseleave="hoverIndex = null"
+          v-on="navigation"
           role="img"
           :aria-label="`${assetLabel} ETF 日资金流与价格图`"
         >
@@ -74,27 +75,40 @@
             </text>
           </g>
           <line
+            v-if="chart.zeroY >= chart.pad.top && chart.zeroY <= chart.height - chart.pad.bottom"
             :x1="chart.pad.left"
             :x2="chart.width - chart.pad.right"
             :y1="chart.zeroY"
             :y2="chart.zeroY"
             class="etf-flow-panel__zero"
           />
-          <g data-chart-kind="bar" :style="{ transformOrigin: `0px ${chart.zeroY}px` }">
-            <rect
-              v-for="bar in chart.bars"
-              :key="bar.date"
-              :x="bar.x"
-              :y="bar.y"
-              :width="bar.width"
-              :height="bar.height"
-              :class="['etf-flow-panel__bar', { 'is-outflow': bar.value < 0 }]"
-              rx="1.5"
-            >
-              <title>{{ bar.date }}：{{ formatFlow(bar.value) }} {{ flowUnit }}</title>
-            </rect>
+          <defs>
+            <clipPath :id="clipId">
+              <rect
+                :x="chart.pad.left"
+                :y="chart.pad.top"
+                :width="chart.width - chart.pad.right - chart.pad.left"
+                :height="chart.height - chart.pad.top - chart.pad.bottom"
+              />
+            </clipPath>
+          </defs>
+          <g :clip-path="`url(#${clipId})`">
+            <g data-chart-kind="bar" :style="{ transformOrigin: `0px ${chart.zeroY}px` }">
+              <rect
+                v-for="bar in chart.bars"
+                :key="bar.date"
+                :x="bar.x"
+                :y="bar.y"
+                :width="bar.width"
+                :height="bar.height"
+                :class="['etf-flow-panel__bar', { 'is-outflow': bar.value < 0 }]"
+                rx="1.5"
+              >
+                <title>{{ bar.date }}：{{ formatFlow(bar.value) }} {{ flowUnit }}</title>
+              </rect>
+            </g>
           </g>
-          <g data-chart-kind="line">
+          <g data-chart-kind="line" :clip-path="`url(#${clipId})`">
             <path
               v-if="showPrice && chart.priceLine"
               :d="chart.priceLine"
@@ -124,7 +138,12 @@
             </text>
           </g>
           <text
-            v-if="showPrice && chart.lastPrice != null"
+            v-if="
+              showPrice &&
+              chart.lastPrice != null &&
+              chart.priceLabelY >= chart.pad.top &&
+              chart.priceLabelY <= chart.height - chart.pad.bottom
+            "
             :x="chart.pad.left + 8"
             :y="chart.priceLabelY"
             text-anchor="start"
@@ -258,7 +277,8 @@
 
 <script setup lang="ts">
   import { useChartReveal } from '@/hooks/web/chartMotion';
-  import { computed, onMounted, ref, watch } from 'vue';
+  import { computed, onMounted, ref, useId, watch } from 'vue';
+  import { useSvgChartNavigation } from '@/utils/lib/svgChartNavigation';
 
   import {
     getCryptoEtfFlow,
@@ -298,6 +318,7 @@
   const startIndex = ref(0);
   const endIndex = ref(0);
   const preset = ref<number | null>(90);
+  let resetPreset: number | null = 90;
   const maxIndex = computed(() => Math.max(0, days.value.length - 1));
   const rangeStartPercent = computed(() =>
     maxIndex.value ? (startIndex.value / maxIndex.value) * 100 : 0,
@@ -346,6 +367,9 @@
 
   const motionPlot = ref<SVGElement>();
   const reveal = useChartReveal(motionPlot);
+  const clipId = useId();
+  const manualFlow = ref<[number, number] | null>(null);
+  const manualPrice = ref<[number, number] | null>(null);
   watch(
     [data, preset, showPrice, mode],
     (current, previous) => {
@@ -378,9 +402,11 @@
       value: Number(day.totalFlow ?? day.flows.Total ?? 0) || 0,
       price: day.price == null ? null : Number(day.price),
     }));
-    const maxAbs = Math.max(1, ...flowRows.map((row) => Math.abs(row.value)));
+    const flowMaxAbs = Math.max(1, ...flowRows.map((row) => Math.abs(row.value)));
+    const flowLimit = (flowMaxAbs * innerHeight) / (2 * Math.max(24, innerHeight * 0.34));
+    const [flowMin, flowMax] = manualFlow.value ?? [-flowLimit, flowLimit];
     const y = (value: number) =>
-      pad.top + innerHeight / 2 - (value / maxAbs) * (innerHeight / 2 - 8);
+      pad.top + innerHeight - ((value - flowMin) / (flowMax - flowMin)) * innerHeight;
     const priced = flowRows.filter(
       (row): row is typeof row & { price: number } =>
         row.price != null && Number.isFinite(row.price),
@@ -393,8 +419,10 @@
     const rawPriceMin = priced.length ? Math.min(...priced.map((row) => row.price)) : 0;
     const rawPriceMax = priced.length ? Math.max(...priced.map((row) => row.price)) : 1;
     const pricePadding = Math.max((rawPriceMax - rawPriceMin) * 0.08, rawPriceMax * 0.01, 0.01);
-    const priceMin = Math.max(0, rawPriceMin - pricePadding);
-    const priceMax = rawPriceMax + pricePadding;
+    const [priceMin, priceMax] = manualPrice.value ?? [
+      Math.max(0, rawPriceMin - pricePadding),
+      rawPriceMax + pricePadding,
+    ];
     const priceSpan = Math.max(priceMax - priceMin, 0.01);
     const priceY = (value: number) =>
       pad.top + innerHeight - ((value - priceMin) / priceSpan) * innerHeight;
@@ -404,11 +432,9 @@
     const barWidth = Math.max(1.5, Math.min(8, (innerWidth / Math.max(flowRows.length, 1)) * 0.7));
     // Scale daily bars against their own range so small net flows remain
     // visible beside the independent price axis.
-    const flowMaxAbs = Math.max(1, ...flowRows.map((row) => Math.abs(row.value)));
-    const flowBarHeight = Math.max(24, innerHeight * 0.34);
     const bars = flowRows.map((row, index) => {
       const zeroY = y(0);
-      const yValue = zeroY - (row.value / flowMaxAbs) * flowBarHeight;
+      const yValue = y(row.value);
       return {
         date: row.date,
         value: row.value,
@@ -472,10 +498,50 @@
       pricedCount: priced.length,
       lastPrice,
       priceLabelY: lastPrice == null ? pad.top : priceY(lastPrice) - 8,
+      priceRange: [priceMin, priceMax] as [number, number],
+      flowRange: [flowMin, flowMax] as [number, number],
     };
   });
 
+  const navigation = useSvgChartNavigation({
+    plot: () => ({
+      left: chart.value.pad.left,
+      right: chart.value.width - chart.value.pad.right,
+      top: chart.value.pad.top,
+      bottom: chart.value.height - chart.value.pad.bottom,
+    }),
+    x: () => [startIndex.value, endIndex.value],
+    setX: ([start, end]) => {
+      const first = Math.round(start);
+      const last = Math.round(end);
+      if (first === startIndex.value && last === endIndex.value) return;
+      startIndex.value = first;
+      endIndex.value = last;
+      preset.value = null;
+    },
+    xLimit: () => [0, maxIndex.value],
+    resetX: () => setPreset(resetPreset),
+    left: {
+      enabled: () => showPrice.value && chart.value.hasPriceAxis,
+      get: () => chart.value.priceRange,
+      set: (range) => {
+        manualPrice.value = range;
+      },
+    },
+    right: {
+      get: () => chart.value.flowRange,
+      set: (range) => {
+        manualFlow.value = range;
+      },
+    },
+    onChange: () => {
+      reveal.cancel();
+      hoverIndex.value = null;
+    },
+  });
+
   function setPreset(size: number | null) {
+    resetPreset = size;
     preset.value = size;
     endIndex.value = maxIndex.value;
     startIndex.value = size == null ? 0 : presetStart(size);

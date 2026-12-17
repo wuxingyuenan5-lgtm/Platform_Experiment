@@ -55,6 +55,7 @@
         quote.code,
         {
           spark: (quote.spark90d?.length ? quote.spark90d : quote.spark).map(Number),
+          spark360d: (quote.spark360d ?? []).map(Number).filter(Number.isFinite),
           price: quote.close == null ? '—' : String(quote.close),
           d1: pct(quote.return1dPct),
           ytd: pct(quote.returnYtdPct),

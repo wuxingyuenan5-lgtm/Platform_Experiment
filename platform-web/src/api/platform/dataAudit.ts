@@ -7,12 +7,15 @@ export interface DataCheck {
   status: 'healthy' | 'warning' | 'error' | 'info';
   message: string;
   checkedAt: string;
+  dataPriority?: 'P0' | 'P1' | 'P2';
+  triage?: 'impact' | 'action' | 'watch' | 'archive' | null;
   evidence: Record<string, unknown>;
 }
 export interface DataAuditReport {
   checkedAt: string | null;
   monitorStale: boolean;
   summary: Record<string, number>;
+  issueCount?: number;
   checks: DataCheck[];
   alerts: {
     id: string;
@@ -22,14 +25,22 @@ export interface DataAuditReport {
     first_seen_at: string;
     last_seen_at: string;
     occurrence_count: number;
+    affected?: number;
+    resolution_reason?: string;
   }[];
 }
 const client = createStrategyClient();
+export type MaintenanceAction = 'refresh' | 'backfill' | 'minutes';
+export async function maintainEtf(action: MaintenanceAction): Promise<{ message: string }> {
+  return (
+    await client.post('/research/etf-maintenance', null, { params: { action }, timeout: 120000 })
+  ).data;
+}
 export async function getDataAudit(): Promise<DataAuditReport> {
   return (await client.get('/risk/data-audit')).data;
 }
 export async function getDataAuditSummary(): Promise<
-  Pick<DataAuditReport, 'checkedAt' | 'monitorStale' | 'summary'>
+  Pick<DataAuditReport, 'checkedAt' | 'monitorStale' | 'summary' | 'issueCount'>
 > {
   return (await client.get('/risk/data-audit', { params: { summary_only: true } })).data;
 }

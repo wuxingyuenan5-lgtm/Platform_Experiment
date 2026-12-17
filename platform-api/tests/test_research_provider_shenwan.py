@@ -38,3 +38,14 @@ def test_unknown_taxonomy_cannot_be_published_as_an_empty_success():
         normalize_memberships([], [], {}, {}, version="fixture", as_of=date(2026, 9, 7))
     with pytest.raises(ResearchProviderError, match="identity_missing"):
         index_identities("<html>Source unavailable</html>")
+
+
+def test_index_identities_accept_lazy_level_two_items_without_accepting_an_empty_list():
+    shell = ('<div id="level1Items"><span class="lg-industries-item-chinese-title">801010.SI</span>'
+             '<span class="lg-industries-item-number">农林牧渔(104)</span></div>'
+             '<div id="level2Items" data-items-url="/stockdata/sw-industry-overview/items?level=2"></div>')
+    fragment = ('<li><div class="lg-industries-item-chinese-title">801016.SI</div>'
+                '<div class="lg-industries-item-number">种植业(20)<span>[农林牧渔]</span></div></li>')
+    with pytest.raises(ResearchProviderError, match="identity_misaligned"):
+        index_identities(shell)
+    assert index_identities(shell, fragment) == ({"农林牧渔": "801010"}, {"种植业": "801016"})

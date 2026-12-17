@@ -24,6 +24,10 @@ export interface CalendarEvent {
   status: 'watching' | 'confirmed' | 'cancelled';
 }
 export interface SeriesInfo {
+  seriesId?: string;
+  isStale?: boolean;
+  qualityFlags?: string[];
+  retrievedAt?: string | null;
   id: string;
   name: string;
   unit: string;
@@ -34,6 +38,14 @@ export interface SeriesInfo {
   sourceUrl: string;
 }
 export interface SeriesData extends SeriesInfo {
+  coverage?: {
+    firstDate: string | null;
+    explicitNullDates: string[];
+    missingDates: string[];
+    invalidDates: string[];
+    duplicateDates: number;
+    longGapCandidates: Array<{ after: string; before: string; days: number }>;
+  };
   observations: Array<{ date: string; value: number | string | null }>;
 }
 export const loadWorkspace = <T>(kind: 'cards' | 'events') =>
@@ -47,8 +59,12 @@ export const saveWorkspace = <T>(kind: 'cards' | 'events', items: T[], expectedV
     url: `/me/workspace/${kind}`,
     data: { [kind]: items, expectedVersion },
   });
-export const loadSeriesCatalog = () =>
-  researchRequest<SeriesInfo[]>({ method: 'GET', url: '/research/chart-catalog' });
+export const loadSeriesCatalog = (domain?: string) =>
+  researchRequest<SeriesInfo[]>({
+    method: 'GET',
+    url: '/research/chart-catalog',
+    params: { domain },
+  });
 export const loadChartSeries = (id: string, signal?: AbortSignal) =>
   researchRequest<SeriesData>({
     method: 'GET',

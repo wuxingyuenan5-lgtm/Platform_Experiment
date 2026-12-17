@@ -2,22 +2,13 @@
   <section class="sp-research object-workspace" aria-label="标普500长期统计">
     <header class="object-heading"
       ><div
-        ><h2>{{
-          fixedSection
-            ? '标普500 · ' + tabs.find((tab) => tab.id === view)?.name
-            : '标普500 · 长期统计'
-        }}</h2
+        ><h2>{{ view === 'drivers' ? '标普500 · 回报归因' : '标普500 · 年内回撤与收益' }}</h2
         ><p>价格回报，不含现金分红再投资</p></div
       ><button @click="load">刷新</button></header
     >
     <p v-if="loading" role="status">正在读取长期统计…</p
     ><p v-if="error" role="alert">{{ error }} <button @click="load">重试</button></p>
     <p v-if="stale" class="notice">部分来源本轮更新失败，保留上次有效历史。</p>
-    <nav v-if="!fixedSection" class="object-tabs" aria-label="标普500统计分类"
-      ><button v-for="t in tabs" :key="t.id" :aria-pressed="view === t.id" @click="view = t.id">{{
-        t.name
-      }}</button></nav
-    >
     <div class="controls object-controls"
       ><label
         >开始年份
@@ -131,66 +122,12 @@
         >*为进行中年度，不参与完整年度均值与正收益比例；回撤取每日收盘相对此前高点的最深跌幅，不是年内最低价相对年初。</p
       >
     </template>
-    <template v-else-if="view === 'monthly' && months.length">
-      <h3>月度收益热力表</h3
-      ><div class="table-scroll"
-        ><table class="monthly"
-          ><thead
-            ><tr
-              ><th>年份</th><th v-for="m in 12" :key="m">{{ m }}月</th><th>年度</th></tr
-            ><tr
-              ><th>上涨概率</th
-              ><td v-for="m in 12" :key="m" :title="monthSample(m) + '个有效月份'"
-                >{{ fmt(winRate(m), 0) }}%</td
-              ><td>—</td></tr
-            ></thead
-          ><tbody
-            ><tr v-for="r in [...months].reverse()" :key="r.year"
-              ><th>{{ r.year }}</th
-              ><td v-for="m in 12" :key="m"
-                ><span
-                  :style="heat(r.months[String(m)])"
-                  :title="r.year + '年' + m + '月价格收益'"
-                  >{{
-                    r.months[String(m)] == null
-                      ? '—'
-                      : fmt(Number(r.months[String(m)]) * 100, 1) + '%'
-                  }}</span
-                ></td
-              ><td
-                ><span :style="heat(r.annual)">{{
-                  r.annual == null ? '—' : fmt(Number(r.annual) * 100, 1) + '%'
-                }}</span></td
-              ></tr
-            ></tbody
-          ></table
-        ></div
-      >
-      <div class="summary"
-        ><article
-          ><span>区间</span><b>{{ months[0].year }}—{{ months.at(-1)?.year }}</b></article
-        ><article
-          ><span>月收益中位数</span><b>{{ fmt(monthStats.median) }}%</b></article
-        ><article
-          ><span>最佳月</span><b>{{ monthStats.best?.date || '—' }}</b
-          ><small>{{ fmt(monthStats.best?.value) }}%</small></article
-        ><article
-          ><span>最差月</span><b>{{ monthStats.worst?.date || '—' }}</b
-          ><small>{{ fmt(monthStats.worst?.value) }}%</small></article
-        ></div
-      >
-      <p class="definition"
-        >上涨概率只统计所选区间中有数值的月份；零收益保留在分母。尚未发生的月份留空，年度收益为来源年度序列，不把月收益简单相加。</p
-      >
-    </template>
     <p v-else-if="!loading">所选区间暂无有效数据。</p>
     <article v-if="methodOpen" class="education" aria-label="标普统计方法"
       ><p v-if="view === 'drivers'"
         >PE 与 EPS 的变动交互项各分一半。月度 PE、季度滚动 EPS
         与年末价格的观察口径差异单列为残差。</p
-      ><p v-else-if="view === 'drawdown'"
-        >年内回撤衡量年中从高点到低点的跌幅。年度收益比较相邻年末，进行中年度单列。</p
-      ><p v-else>月度上涨频率为正收益年份数除以该月有效年份数，持平月份计入分母。</p
+      ><p v-else>年内回撤衡量年中从高点到低点的跌幅。年度收益比较相邻年末，进行中年度单列。</p
       ><p v-if="start < 1957">1957 年前采用标普综合指数历史序列。</p></article
     >
     <footer
@@ -209,35 +146,15 @@
   import { useReferenceBoard } from '../composables/useReferenceBoard';
   import ReferencePlot, { type ReferenceLine } from './ReferencePlot.vue';
 
-  const props = defineProps<{
-    /** Fixed single-view mount for embedding in earnings/valuation pages. */
-    section?: 'drivers' | 'drawdowns' | 'monthly';
-  }>();
-  const fixedSection = computed(() => props.section);
-
+  const props = defineProps<{ section: 'drivers' | 'drawdowns' }>();
   const { data, error, loading, load } = useReferenceBoard('stocks');
-  const view = ref(props.section === 'drawdowns' ? 'drawdown' : props.section || 'drivers'),
-    start = ref(1928),
+  const view = computed(() => (props.section === 'drivers' ? 'drivers' : 'drawdown'));
+  const start = ref(1928),
     end = ref(new Date().getFullYear()),
     methodOpen = ref(false);
-  const tabs = [
-    { id: 'drivers', name: '回报归因' },
-    { id: 'drawdown', name: '年内回撤与收益' },
-    { id: 'monthly', name: '月度收益' },
-  ];
-  watch(
-    () => props.section,
-    (section) => {
-      if (section) view.value = section === 'drawdowns' ? 'drawdown' : section;
-    },
-  );
   const allYears = computed(() => {
     const list =
-      view.value === 'drivers'
-        ? data.value?.driverRows
-        : view.value === 'monthly'
-        ? data.value?.sp_monthly?.years
-        : data.value?.sp_drawdowns?.annual;
+      view.value === 'drivers' ? data.value?.driverRows : data.value?.sp_drawdowns?.annual;
     return (list || []).map((r: any) => r.year).sort((a: number, b: number) => a - b);
   });
   function reset() {
@@ -262,8 +179,7 @@
         .filter((r) => r.drawdown != null)
         .sort((a, b) => Number(a.drawdown) - Number(b.drawdown))[0],
   );
-  const months = computed(() => (data.value?.sp_monthly?.years || []).filter(included));
-  const stale = computed(() => data.value?.sources?.some((s: any) => s.status !== 'ready'));
+  const stale = computed(() => sourceStatus.value && sourceStatus.value.status !== 'ready');
   const categories = [
     { id: 'pe', name: '估值驱动', keys: ['pe'] },
     { id: 'eps', name: 'EPS驱动', keys: ['eps'] },
@@ -306,48 +222,7 @@
     const vs = rows.filter((r) => r[key] != null);
     return vs.length ? vs.reduce((s, r) => s + Number(r[key]), 0) / vs.length : null;
   };
-  const monthlyValues = (m: number) =>
-    months.value
-      .map((r: any) => r.months[String(m)])
-      .filter((v: any) => v != null)
-      .map(Number);
-  const monthSample = (m: number) => monthlyValues(m).length;
-  const winRate = (m: number) => {
-    const v = monthlyValues(m);
-    return v.length ? (v.filter((x: number) => x > 0).length / v.length) * 100 : null;
-  };
-  const monthStats = computed(() => {
-    const vs = months.value
-        .flatMap((r: any) =>
-          Object.entries(r.months)
-            .filter(([, v]) => v != null)
-            .map(([m, v]) => ({ date: r.year + '-' + m.padStart(2, '0'), value: Number(v) * 100 })),
-        )
-        .sort((a: any, b: any) => a.value - b.value),
-      n = vs.length;
-    return {
-      median: n ? (vs[Math.floor((n - 1) / 2)].value + vs[Math.floor(n / 2)].value) / 2 : null,
-      best: vs.at(-1),
-      worst: vs[0],
-    };
-  });
-  const heat = (v: any) =>
-    v == null
-      ? {}
-      : {
-          background:
-            Number(v) >= 0
-              ? `rgba(0,117,117,${Math.min(0.9, 0.14 + Math.abs(Number(v)) * 4)})`
-              : `rgba(178,55,63,${Math.min(0.9, 0.14 + Math.abs(Number(v)) * 4)})`,
-          color: Math.abs(Number(v)) > 0.045 ? 'white' : '#17324d',
-        };
-  const sourceKey = computed(() =>
-    view.value === 'drivers'
-      ? 'sp_drivers'
-      : view.value === 'monthly'
-      ? 'sp_monthly'
-      : 'sp_drawdowns',
-  );
+  const sourceKey = computed(() => (view.value === 'drivers' ? 'sp_drivers' : 'sp_drawdowns'));
   const sourceStatus = computed(() =>
     data.value?.sources?.find((source: any) => source.id === sourceKey.value),
   );
@@ -511,20 +386,6 @@
     padding: 3px 6px;
     border: 1px solid #b9ccdc;
     border-radius: 3px;
-  }
-
-  .monthly {
-    min-width: 950px;
-  }
-
-  .monthly td span {
-    display: block;
-    padding: 5px 8px;
-    border-radius: 3px;
-  }
-
-  .monthly td {
-    padding: 4px;
   }
 
   .positive {

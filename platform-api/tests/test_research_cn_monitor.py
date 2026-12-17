@@ -1,5 +1,8 @@
 from decimal import Decimal
+from datetime import UTC, datetime, timedelta
+import asyncio
 
+import httpx
 import pytest
 
 from app.research_cn_monitor import industry_growth, merge_history, parse, series
@@ -43,6 +46,56 @@ def test_congestion_index_closes_match_only_same_trading_day(monkeypatch):
 def test_public_industry_window_alignment():
     with pytest.raises(ValueError, match="dates_mismatch"):
         parse("industry", {"dates": ["2026-10-30"], "swCodeNames": [{"indexCode": "a", "indexName": "A"}], "congestions": {"a": []}})
+
+
+def test_industry_refresh_checks_after_close_and_throttles_delayed_publication(monkeypatch, tmp_path):
+    from app import data_audit_calendar, research_cn_monitor as monitor
+    from app.research_equity_sources import publish_artifact
+
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    now = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(monitor, "datetime", Clock)
+    monkeypatch.setattr(data_audit_calendar, "cached_sessions", lambda _: ["2026-12-03"])
+    codes = [{"indexCode": f"{801010 + n * 10}.SI", "indexName": str(n)} for n in range(31)]
+    source_day = "2026-12-02"
+    requests = []
+
+    def transport(request):
+        if request.url.path.startswith("/stockdata/"):
+            return httpx.Response(200, text='<meta name="_csrf" content="test">')
+        requests.append(source_day)
+        return httpx.Response(200, json={
+            "dates": [source_day], "swCodeNames": codes,
+            "congestions": {row["indexCode"]: [{"amountCongestionQuantile": 98,
+                                              "turnoverRateFQuantile": 88}] for row in codes},
+        })
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(monitor.httpx, "AsyncClient", lambda **_: client(
+        transport=httpx.MockTransport(transport),
+    ))
+    publish_artifact("cn-monitor", {"sources": {"industry": {
+        "status": "ready", "attemptedAt": "2026-12-03T02:30:00+00:00",
+    }}})
+
+    def collect_industry():
+        return asyncio.run(monitor.collect(keys={"industry"}))["sources"]["industry"]
+
+    assert monitor.industry_observation_date(collect_industry()["data"]) == "2026-12-02"
+    collect_industry()
+    assert requests == ["2026-12-02"]
+    now += timedelta(hours=1)
+    source_day = "2026-12-03"
+    assert monitor.industry_observation_date(collect_industry()["data"]) == "2026-12-03"
+    now += timedelta(hours=1)
+    collect_industry()
+    assert requests == ["2026-12-02", "2026-12-03"]
 
 
 def test_congestion_joins_history_and_platform_without_filling_missing_sessions(monkeypatch, tmp_path):

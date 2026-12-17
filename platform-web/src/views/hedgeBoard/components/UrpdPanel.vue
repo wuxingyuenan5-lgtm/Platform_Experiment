@@ -2,7 +2,8 @@
   import { useChartReveal } from '@/hooks/web/chartMotion';
   import { useDashboardRefresh } from '../useDashboardRefresh';
 
-  import { computed, shallowRef, ref, watch as watchMotion } from 'vue';
+  import { computed, shallowRef, ref, useId, watch as watchMotion } from 'vue';
+  import { useSvgChartNavigation } from '@/utils/lib/svgChartNavigation';
   import { useElementSize } from '@vueuse/core';
   import { getCryptoDashboardV1, type MacroDashboardSeries } from '@/api/hedgeResearch';
 
@@ -27,12 +28,25 @@
   const maxPrice = computed(() => Math.max(1, ...rows.value.map((r) => r.upper)));
   const maxSupply = computed(() => Math.max(1, ...rows.value.map((r) => r.value ?? 0)));
   const active = computed(() => (selected.value === null ? null : rows.value[selected.value]));
-  const x = (price: number) => 72 + (price / maxPrice.value) * (rightEdge.value - 72);
-  const y = (supply: number) => 210 - (supply / maxSupply.value) * 170;
+  const clipId = useId();
+  const manualPrice = ref<[number, number] | null>(null);
+  const manualSupply = ref<[number, number] | null>(null);
+  const priceRange = computed<[number, number]>(() => manualPrice.value ?? [0, maxPrice.value]);
+  const supplyRange = computed<[number, number]>(() => manualSupply.value ?? [0, maxSupply.value]);
+  const at = ([min, max]: [number, number], fraction: number) => min + (max - min) * fraction;
+  const x = (price: number) => {
+    const [min, max] = priceRange.value;
+    return 72 + ((price - min) / (max - min)) * (rightEdge.value - 72);
+  };
+  const y = (supply: number) => {
+    const [min, max] = supplyRange.value;
+    return 210 - ((supply - min) / (max - min)) * 170;
+  };
   const number = (value: number) => value.toLocaleString('en-US', { maximumFractionDigits: 8 });
   useDashboardRefresh(async () => {
     try {
       series.value = (await getCryptoDashboardV1(['urpd'])).groups.urpd ?? [];
+      if (manualPrice.value && manualPrice.value[1] > maxPrice.value) manualPrice.value = null;
       if (
         !series.value.length ||
         rows.value.some(
@@ -56,6 +70,22 @@
   });
   const motionPlot = ref<SVGElement>();
   const reveal = useChartReveal(motionPlot);
+  const navigation = useSvgChartNavigation({
+    plot: () => ({ left: 72, right: rightEdge.value, top: 40, bottom: 210 }),
+    x: () => priceRange.value,
+    setX: (range) => {
+      manualPrice.value = range;
+    },
+    xLimit: () => [0, maxPrice.value],
+    minSpan: () => Math.max(1, maxPrice.value / 250),
+    left: {
+      get: () => supplyRange.value,
+      set: (range) => {
+        manualSupply.value = range;
+      },
+    },
+    onChange: () => reveal.cancel(),
+  });
   watchMotion([series, showTable], () => void reveal(), { flush: 'post', deep: true });
 </script>
 
@@ -93,50 +123,56 @@
         :viewBox="`0 0 ${chartWidth} 260`"
         role="group"
         aria-label="UTXO 最后移动价格分布"
+        v-on="navigation"
       >
         <text x="72" y="20">BTC 数量</text>
         <g v-for="fraction in [0, 0.25, 0.5, 0.75, 1]" :key="fraction">
           <line
             x1="72"
             :x2="rightEdge"
-            :y1="y(maxSupply * fraction)"
-            :y2="y(maxSupply * fraction)"
+            :y1="y(at(supplyRange, fraction))"
+            :y2="y(at(supplyRange, fraction))"
             stroke="#e2e8f0"
           />
-          <text x="62" :y="y(maxSupply * fraction) + 4" text-anchor="end">
-            {{ Math.round(maxSupply * fraction).toLocaleString('en-US') }}
+          <text x="62" :y="y(at(supplyRange, fraction)) + 4" text-anchor="end">
+            {{ Math.round(at(supplyRange, fraction)).toLocaleString('en-US') }}
           </text>
-          <text :x="x(maxPrice * fraction)" y="234" text-anchor="middle">
-            {{ Math.round(maxPrice * fraction).toLocaleString('en-US') }}
+          <text :x="x(at(priceRange, fraction))" y="234" text-anchor="middle">
+            {{ Math.round(at(priceRange, fraction)).toLocaleString('en-US') }}
           </text>
         </g>
-        <template v-for="(row, index) in rows" :key="row.seriesId">
-          <rect
-            data-chart-kind="bar"
-            style="transform-origin: 0 210px"
-            v-if="row.value !== null"
-            :x="x(row.lower)"
-            :y="y(row.value)"
-            :width="Math.max(0.2, x(row.upper) - x(row.lower) - 0.5)"
-            :height="210 - y(row.value)"
-            :fill="selected === index ? '#165dff' : '#5895c9'"
-            tabindex="0"
-            :aria-label="`${row.label}: ${number(row.value)} BTC`"
-            @mouseenter="selected = index"
-            @focus="selected = index"
-            @mouseleave="selected = null"
-            @blur="selected = null"
-          >
-            <title>{{ row.label }} · {{ number(row.value) }} BTC</title>
-          </rect>
-        </template>
+        <defs>
+          <clipPath :id="clipId">
+            <rect x="72" y="40" :width="rightEdge - 72" height="170" />
+          </clipPath>
+        </defs>
+        <g :clip-path="`url(#${clipId})`">
+          <template v-for="(row, index) in rows" :key="row.seriesId">
+            <rect
+              data-chart-kind="bar"
+              style="transform-origin: 0 210px"
+              v-if="row.value !== null && row.upper > priceRange[0] && row.lower < priceRange[1]"
+              :x="x(row.lower)"
+              :y="y(row.value)"
+              :width="Math.max(0.2, x(row.upper) - x(row.lower) - 0.5)"
+              :height="Math.max(0, y(0) - y(row.value))"
+              :fill="selected === index ? '#165dff' : '#5895c9'"
+              tabindex="0"
+              :aria-label="`${row.label}: ${number(row.value)} BTC`"
+              @mouseenter="selected = index"
+              @focus="selected = index"
+              @mouseleave="selected = null"
+              @blur="selected = null"
+            >
+              <title>{{ row.label }} · {{ number(row.value) }} BTC</title>
+            </rect>
+          </template>
+        </g>
         <text :x="rightEdge" y="254" text-anchor="end">最后移动时价格（USD）</text>
       </svg>
       <div class="urpd-footer"
-        ><span class="urpd-detail" aria-live="polite">{{
-          active
-            ? `${active.label} · ${active.value === null ? '—' : number(active.value)} BTC`
-            : '按价格区间查看 BTC 数量'
+        ><span v-if="active" class="urpd-detail" aria-live="polite">{{
+          `${active.label} · ${active.value === null ? '—' : number(active.value)} BTC`
         }}</span>
         <small
           ><a :href="rows[0].sourceUrl || undefined" target="_blank" rel="noopener noreferrer"

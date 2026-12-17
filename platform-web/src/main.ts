@@ -4,6 +4,7 @@ import 'ant-design-vue/dist/reset.css';
 // Register icon sprite
 import 'virtual:svg-icons-register';
 import '@/design/index.less';
+import '@/design/appearance.css';
 
 import * as VueRuntime from 'vue';
 

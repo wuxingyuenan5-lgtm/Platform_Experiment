@@ -12,7 +12,7 @@ import json
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, TypedDict
 from uuid import uuid4
 
 from app import runtime_transport
@@ -33,6 +33,12 @@ _SESSION_LABELS = {
 }
 _STALE_AFTER = timedelta(minutes=45)
 _DERIVED_WINDOW_TOLERANCE = timedelta(days=2)
+
+
+class CumulativeRefreshPrepared(TypedDict):
+    points: list[tuple[str, str, dict[str, Any]]]
+    rebuilt: set[str]
+    failures: list[str]
 
 
 def _shared_bybit_bars(
@@ -532,13 +538,9 @@ def read_cumulative_volatility(
     }
 
 
-def refresh_cumulative_volatility(*, days: int = _MAX_RANGE_DAYS, force: bool = False) -> str:
-    """Collect and publish both assets; one source failure does not erase the other."""
-    del force  # Kept for the shared refresh worker's interface.
+def prepare_cumulative_refresh(*, days: int = _MAX_RANGE_DAYS) -> CumulativeRefreshPrepared:
     end = datetime.now(UTC)
     full_start = end - timedelta(days=max(1, min(days, _MAX_RANGE_DAYS)) + 1)
-    run_id = f"volatility-{uuid4().hex}"
-    start_refresh(run_id, None)
     points: list[tuple[str, str, dict[str, Any]]] = []
     failures: list[str] = []
     successful_backfills: set[str] = set()
@@ -604,8 +606,16 @@ def refresh_cumulative_volatility(*, days: int = _MAX_RANGE_DAYS, force: bool = 
             )
         except (TypeError, ValueError, InvalidOperation) as exc:
             failures.append(f"{asset}:{type(exc).__name__}")
+    return {"points": points, "rebuilt": successful_backfills, "failures": failures}
+
+
+def commit_cumulative_refresh(prepared: CumulativeRefreshPrepared) -> str:
+    run_id = f"volatility-{uuid4().hex}"
+    start_refresh(run_id, None)
+    points = prepared["points"]
+    failures = prepared["failures"]
     if points:
-        _publish_samples(run_id, points, successful_backfills)
+        _publish_samples(run_id, points, prepared["rebuilt"])
     if failures and not points:
         message = f"Shared Bybit strategy candles unavailable for: {', '.join(failures)}"
         finish_refresh(run_id, "error", error_code="ResearchProviderError", message=message)
@@ -620,3 +630,7 @@ def refresh_cumulative_volatility(*, days: int = _MAX_RANGE_DAYS, force: bool = 
         return "partial"
     finish_refresh(run_id, "ready")
     return "ready"
+
+
+def refresh_cumulative_volatility(*, days: int = _MAX_RANGE_DAYS, force: bool = False) -> str:
+    return commit_cumulative_refresh(prepare_cumulative_refresh(days=days))

@@ -251,6 +251,21 @@ async def projections(pool):
             await asyncio.sleep(5)
 
 
+async def broker_closes(pool):
+    from app.strategy_cross_spread_history import fetch_closed_bars, insert_closed_bars
+
+    while True:
+        try:
+            bars = await asyncio.to_thread(fetch_closed_bars, time.time_ns() // 1_000_000)
+            for offset in range(0, len(bars), 500):
+                await run_serving_job(pool, insert_closed_bars, bars[offset : offset + 500])
+        except (asyncio.CancelledError, BrokenProcessPool):
+            raise
+        except Exception:
+            logging.getLogger(__name__).exception("MT5 M5 research catch-up paused")
+        await asyncio.sleep(60)
+
+
 async def serving():
     # CPU-heavy JSON/Parquet work must not contend with the API's Python lock.
     # This is one API-owned worker, sharing the existing durable cursor and lease.
@@ -268,6 +283,7 @@ async def serving():
         tasks = [asyncio.create_task(consume(pool))]
         if get_settings().strategy_research_projection_enabled:
             tasks.append(asyncio.create_task(projections(pool)))
+            tasks.append(asyncio.create_task(broker_closes(pool)))
         try:
             await asyncio.gather(*tasks)
         except BrokenProcessPool:

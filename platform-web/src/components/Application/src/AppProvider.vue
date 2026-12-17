@@ -56,6 +56,7 @@
               menuSetting: {
                 type: MenuTypeEnum.SIDEBAR,
                 mode: MenuModeEnum.INLINE,
+                collapsed: true,
                 split: false,
               },
             });

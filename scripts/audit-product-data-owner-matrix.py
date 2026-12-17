@@ -127,10 +127,34 @@ def _require_path(value: str, *, field: str, module: str) -> None:
         raise AuditError(f"{module}: {field} path does not exist: {value}")
 
 
+def _check_registered_platform_endpoints(
+    entries: list[dict[str, Any]], paths: dict[str, Any]
+) -> int:
+    from starlette.routing import compile_path
+
+    templates = [(compile_path(route)[0], operations)
+                 for route, operations in paths.items() if "{" in route]
+    checked = 0
+    for entry in entries:
+        for declared in entry["api_endpoints"]:
+            method, _, path = declared.rpartition(" ")
+            if not path.startswith("/api/v1/"):
+                continue
+            # A matrix row can name one concrete member of a parameterized route.
+            operations = paths.get(path)
+            if operations is None:
+                operations = next((ops for pattern, ops in templates if pattern.fullmatch(path)), {})
+            if not operations or (method and method.lower() not in operations):
+                raise AuditError(f"{entry['module']}: unregistered Platform API endpoint: {declared}")
+            checked += 1
+    return checked
+
+
 def audit(
     matrix_path: Path,
     *,
     require_closed: bool,
+    registered_paths: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     matrix = load_matrix(matrix_path)
     manifest = _load_json(FORMAL_MANIFEST)
@@ -285,7 +309,7 @@ def audit(
                 f"{name}: matrix route {mapped_names[name]} does not match {expected_route}"
             )
 
-    return {
+    result: dict[str, Any] = {
         "schema_version": 1,
         "status": "ok",
         "formal_routes": len(formal_routes),
@@ -294,18 +318,33 @@ def audit(
         "unique_views": len(unique_views),
         "closure": dict(sorted(statuses.items())),
     }
+    if registered_paths is not None:
+        result["checked_platform_endpoints"] = _check_registered_platform_endpoints(entries, registered_paths)
+    return result
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--matrix", type=Path, default=DEFAULT_MATRIX)
     parser.add_argument("--require-closed", action="store_true")
+    parser.add_argument(
+        "--require-openapi",
+        action="store_true",
+        help="load the installed Platform API and validate all registered /api/v1 paths",
+    )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
+        registered_paths = None
+        if args.require_openapi:
+            sys.path.insert(0, str(ROOT / "platform-api"))
+            from app.application import app
+
+            registered_paths = app.openapi()["paths"]
         result = audit(
             args.matrix,
             require_closed=args.require_closed,
+            registered_paths=registered_paths,
         )
     except AuditError as exc:
         print(f"product-data-owner audit failed: {exc}", file=sys.stderr)

@@ -418,7 +418,7 @@ def _parse_farside_btc(html: str) -> tuple[list[str], list[list[str]]]:
     表头 ticker 行的「Total」列 label 为空，据数据行列数自动补齐。
     """
     tickers: list[str] = []
-    head_row = re.search(r"<tr[^>]*>((?:(?!</tr>).)*IBIT(?:(?!</tr>).)*)</tr>", html, re.S)
+    head_row = re.search(r"<tr[^>]*>((?:(?!</tr>).)*\b(?:IBIT|ETHA)\b(?:(?!</tr>).)*)</tr>", html, re.S)
     if head_row:
         for cell in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", head_row.group(1), re.S):
             text = _clean_cell(cell)
@@ -615,7 +615,7 @@ def _tenor_label(days: int) -> str:
     return "1Y"
 
 
-# 主要时段桶（数据.rtatrade.xyz 风格），dte 范围按 Deribit 月度到期日实测覆盖：
+# 主要期限分组，DTE 范围按 Deribit 月度到期日实测覆盖：
 # - 1M: 次月到期 ~21-49 天
 # - 3M: 季月到期 ~50-129 天
 # - 6M: 半年期 ~130-219 天
@@ -735,8 +735,23 @@ def fetch_btc_iv_snapshot() -> dict[str, Any]:
         "get_book_summary_by_currency", {"currency": "BTC", "kind": "option"}
     )["result"]
 
-    # 按到期日聚合 ATM 附近的 mark_iv
-    atm: dict[date, dict[str, Any]] = {}
+    observed_day = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    snapshot = build_btc_iv_snapshot(index, book, observed_day)
+    # DVOL is optional and independent of the four tenor observations.
+    try:
+        snapshot["dvol"] = fetch_deribit_dvol(7)["latest"]
+    except Exception:
+        snapshot["dvol"] = None
+    return snapshot
+
+
+def build_btc_iv_snapshot(
+    index: float, book: list[dict[str, Any]], observed_day: date
+) -> dict[str, Any]:
+    """Derive the existing ATM expiry bands from one timestamped native book."""
+    if not math.isfinite(index) or index <= 0:
+        raise ResearchProviderError("deribit_iv_invalid_index")
+    atm: dict[date, dict[int, list[float]]] = {}
     for inst in book:
         name = inst.get("instrument_name", "")
         m = _INSTRUMENT_RE.match(name)
@@ -752,33 +767,23 @@ def fetch_btc_iv_snapshot() -> dict[str, Any]:
         if mon not in _DERIBIT_MONTH:
             continue
         expiry = date(2000 + yy, _DERIBIT_MONTH[mon], day)
-        strike = int(strike)
         iv = float(inst["mark_iv"])
-        dist = abs(strike - index)
-        slot = atm.setdefault(expiry, {"dist": 1e18, "calls": [], "puts": [], "strike": strike})
-        slot["dist"] = min(slot["dist"], dist)
-        slot["strike"] = strike
-        if otype == "C":
-            slot["calls"].append((dist, iv))
-        else:
-            slot["puts"].append((dist, iv))
+        if math.isfinite(iv) and iv > 0:
+            atm.setdefault(expiry, {}).setdefault(int(strike), []).append(iv)
 
     # 按到期日 + dte 计算 ATM IV
     per_expiry: list[dict[str, Any]] = []
-    for expiry, slot in atm.items():
-        dte = (expiry - date.today()).days
+    for expiry, strikes in atm.items():
+        dte = (expiry - observed_day).days
         if dte < 0:
             continue
-        calls = [iv for d, iv in slot["calls"] if abs(d - slot["dist"]) < 1e-6]
-        puts = [iv for d, iv in slot["puts"] if abs(d - slot["dist"]) < 1e-6]
-        ivs = calls + puts
-        if not ivs:
-            continue
+        strike = min(strikes, key=lambda price: (abs(price - index), price))
+        ivs = strikes[strike]
         per_expiry.append({
             "expiry": expiry.isoformat(),
             "daysToExpiry": dte,
             "iv": round(sum(ivs) / len(ivs), 2),
-            "strike": slot["strike"],
+            "strike": strike,
         })
 
     legacy_term = []
@@ -813,16 +818,12 @@ def fetch_btc_iv_snapshot() -> dict[str, Any]:
             "strike": p["strike"],
         })
 
-    # DVOL 最新值
-    try:
-        dvol_latest = fetch_deribit_dvol(7)["latest"]
-    except Exception:
-        dvol_latest = None
-
+    if not tenors:
+        raise ResearchProviderError("deribit_iv_empty")
     return {
         "index": index,
-        "dvol": dvol_latest,
-        "observedAt": date.today().isoformat(),
+        "dvol": None,
+        "observedAt": observed_day.isoformat(),
         "tenors": tenors,
         "term": legacy_term,
     }

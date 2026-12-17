@@ -1,10 +1,12 @@
-"""Read a seven-day economic calendar from Baidu's public, paginated feed."""
+"""Read a bounded economic calendar from WallstreetCN's public data feed."""
 
 from __future__ import annotations
 
+import logging
+import re
 import ssl
 from collections import OrderedDict
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from math import isfinite
 from threading import Lock
 from time import monotonic
@@ -13,25 +15,23 @@ from typing import Any
 import httpx
 import truststore
 
-_URL = "https://finance.pae.baidu.com/sapi/v1/financecalendar"
+_URL = "https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas"
+_SOURCE = "华尔街见闻财经日历"
+_BEIJING = timezone(timedelta(hours=8))
+_LOGGER = logging.getLogger(__name__)
 _TLS = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 _CACHE: OrderedDict[tuple[date, date], tuple[float, dict]] = OrderedDict()
 _CACHE_LOCK = Lock()
 _WINDOW_LOCKS = [Lock() for _ in range(8)]
-_MAX_PAGES = 5
-_SOURCE_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, OSError)
+_SOURCE_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, OverflowError)
 
 
-def _request(start: date, end: date, page: int) -> list[dict]:
+def _request(start: date, end: date) -> list[dict]:
     response = httpx.get(
         _URL,
         params={
-            "start_date": start.isoformat(),
-            "end_date": end.isoformat(),
-            "pn": page,
-            "rn": 100,
-            "cate": "economic_data",
-            "finClientType": "pc",
+            "start": int(datetime.combine(start, time.min, _BEIJING).timestamp()),
+            "end": int(datetime.combine(end, time(23, 59, 59), _BEIJING).timestamp()),
         },
         verify=_TLS,
         trust_env=True,
@@ -40,12 +40,12 @@ def _request(start: date, end: date, page: int) -> list[dict]:
     )
     response.raise_for_status()
     body = response.json()
-    if not isinstance(body, dict) or str(body.get("ResultCode")) != "0":
+    if not isinstance(body, dict) or str(body.get("code")) != "20000":
         raise ValueError("invalid source response")
-    groups = body["Result"]["calendarInfo"]
-    if not isinstance(groups, list):
-        raise ValueError("invalid calendar groups")
-    return groups
+    items = body["data"]["items"]
+    if not isinstance(items, list):
+        raise ValueError("invalid event list")
+    return items
 
 
 def _field(value: Any) -> str | int | float | None:
@@ -56,86 +56,69 @@ def _field(value: Any) -> str | int | float | None:
     return None
 
 
-def _page(group: dict, day: str) -> tuple[list[dict], int | None, bool]:
-    total = int(group["total"]) if group.get("total") not in (None, "") else None
-    items = group["list"]
-    if items is None and total == 0:
-        items = []
-    if not isinstance(items, list):
-        raise ValueError("invalid event list")
-    rows = []
-    for item in items:
-        if not isinstance(item, dict) or (item.get("date") or day) != day or not item.get("title"):
-            raise ValueError("invalid event")
-        rows.append(
-            {
-                "date": day,
-                "time": _field(item.get("time")),
-                "event": item["title"],
-                "country": _field(item.get("country")),
-                "region": _field(item.get("region")),
-                "period": _field(item.get("timePeriod")),
-                "importance": _field(item.get("star")),
-                "actual": _field(item.get("pubVal")),
-                "forecast": _field(item.get("indicateVal")),
-                "previous": _field(item.get("formerVal")),
-            }
-        )
-    return rows, total, str(group.get("hasMore")) == "1"
+def _normalize(item: dict, timestamp: datetime) -> dict:
+    title = _field(item.get("title"))
+    if not isinstance(title, str):
+        raise ValueError("invalid event title")
+    unit = _field(item.get("unit"))
+
+    def measurement(key: str) -> str | int | float | None:
+        value = _field(item.get(key))
+        if isinstance(unit, str) and value is not None and re.fullmatch(r"[+-]?[\d,]+(?:\.\d+)?", str(value)):
+            return f"{value}{unit}"
+        return value
+
+    return {
+        "date": timestamp.date().isoformat(),
+        "time": timestamp.strftime("%H:%M"),
+        "event": title,
+        "country": _field(item.get("country")),
+        "region": _field(item.get("country")),
+        "period": _field(item.get("period")),
+        "importance": _field(item.get("importance")),
+        "actual": measurement("actual"),
+        "forecast": measurement("forecast"),
+        "previous": measurement("previous"),
+    }
 
 
 def _fetch(start: date, end: date) -> dict:
     expected = [(start + timedelta(days=n)).isoformat() for n in range((end - start).days + 1)]
-    deadline = monotonic() + 15
-    try:
-        initial = {g["date"]: g for g in _request(start, end, 0) if isinstance(g, dict)}
-    except _SOURCE_ERRORS:
-        initial = {}
     rows: list[dict] = []
-    errors: list[dict] = []
-    complete_days = 0
-    for day in expected:
-        day_rows: list[dict] = []
+    missing: set[str] = set()
+    try:
+        items = _request(start, end)
+    except _SOURCE_ERRORS as exc:
+        status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        _LOGGER.warning("Macro calendar source failed (%s, status=%s)", type(exc).__name__, status_code)
+        items = []
+        missing.update(expected)
+    for item in items:
+        day = None
         try:
-            new_rows, total, more = _page(initial[day], day)
-            day_rows.extend(new_rows)
-            page = 1
-            while more or (total is not None and len(day_rows) < total):
-                if page >= _MAX_PAGES or monotonic() >= deadline:
-                    raise ValueError("incomplete pagination")
-                target = date.fromisoformat(day)
-                groups = _request(target, target, page)
-                group = next(
-                    (g for g in groups if isinstance(g, dict) and g.get("date") == day), None
-                )
-                if not group:
-                    raise ValueError("missing continuation")
-                new_rows, revised_total, more = _page(group, day)
-                if not new_rows:
-                    raise ValueError("empty continuation")
-                if revised_total is not None:
-                    total = revised_total
-                day_rows.extend(new_rows)
-                page += 1
-            if total is not None and len(day_rows) != total:
-                raise ValueError("inconsistent source total")
-            complete_days += 1
+            if not isinstance(item, dict) or "calendar_type" not in item:
+                raise ValueError("invalid calendar item")
+            if item["calendar_type"] != "FD" or item.get("deleted_at"):
+                continue
+            timestamp = datetime.fromtimestamp(int(item["public_date"]), _BEIJING)
+            day = timestamp.date().isoformat()
+            if day in expected:
+                rows.append(_normalize(item, timestamp))
         except _SOURCE_ERRORS:
-            errors.append({"date": day, "message": "该日事件未完整取得"})
-        rows.extend(day_rows)
-    rows.sort(key=lambda row: (row["date"], str(row["time"] or "")))
-    if errors:
-        status = "partial" if complete_days or rows else "error"
+            missing.update([day] if day else expected)
+    rows.sort(key=lambda row: (row["date"], row["time"]))
+    if missing:
+        status = "partial" if rows or len(missing) < len(expected) else "error"
     else:
         status = "ready" if rows else "no_data"
     return {
         "status": status,
-        "source": "百度财经日历",
+        "source": _SOURCE,
         "startDate": start.isoformat(),
         "endDate": end.isoformat(),
         "fetchedAt": datetime.now(UTC).isoformat(),
         "rows": rows,
-        "errors": errors,
+        "errors": [{"date": day, "message": "该日事件未完整取得"} for day in sorted(missing)],
     }
 
 

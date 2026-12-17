@@ -220,6 +220,8 @@ function decodeStringLiteral(raw, label) {
 
 function optionalString(properties, key, label) {
   const raw = properties.get(key);
+  // Query-preserving redirects compute their target when Vue Router navigates.
+  if (key === 'redirect' && /^\([^)]*\)\s*=>/.test(raw || '')) return null;
   return raw === undefined ? null : decodeStringLiteral(raw, `${label}.${key}`);
 }
 

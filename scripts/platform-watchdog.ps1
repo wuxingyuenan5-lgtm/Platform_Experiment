@@ -154,6 +154,7 @@ function Invoke-PlatformWatchdog {
           Write-WatchdogStatus 'recovering' $reason $recoveryTimes.Count
           try {
             foreach ($service in $recoveryTargets) {
+              if ($service.Key -eq 'web') { Assert-Dependencies $service }
               $record = @($state.services | Where-Object { $_.key -eq $service.Key })[0]
               $listener = Get-PortListener $service.Port
               if ($listener -and [int]$listener.OwningProcess -ne [int]$record.pid) { throw 'Ownership changed during recovery' }

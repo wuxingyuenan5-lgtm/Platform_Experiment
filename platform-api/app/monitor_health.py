@@ -15,7 +15,7 @@ def begin(name: str) -> None:
         row.update(startedAt=datetime.now(UTC).isoformat(), started=monotonic(), running=True)
 
 
-def finish(name: str, error: str | None = None) -> None:
+def finish(name: str, error: str | None = None, *, details: dict | None = None) -> None:
     with _lock:
         row = _states.setdefault(name, {})
         row.update(
@@ -24,6 +24,8 @@ def finish(name: str, error: str | None = None) -> None:
             running=False,
             error=error,
         )
+        if details is not None:
+            row.update(details)
         if error is None:
             row["lastSuccessAt"] = row["completedAt"]
 

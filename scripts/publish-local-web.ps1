@@ -23,12 +23,26 @@ Assert-File $Template 'Local Caddyfile template'
 Assert-File (Join-Path $WebRoot 'package.json') 'Platform Web package manifest'
 New-Item -ItemType Directory -Path $ReleaseRoot -Force | Out-Null
 
+$Python = Join-Path $RepoRoot 'platform-api\.venv\Scripts\python.exe'
+Assert-File $Python 'Platform Python'
+$gitCommit = & git --no-optional-locks -C $RepoRoot rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Unable to identify the source revision.' }
+$gitStatus = & git --no-optional-locks -C $RepoRoot status --porcelain=v1 --untracked-files=normal
+if ($LASTEXITCODE -ne 0) { throw 'Unable to determine worktree state.' }
+& $Python -B -X utf8 (Join-Path $PSScriptRoot 'scan-secrets.py')
+if ($LASTEXITCODE -ne 0) { throw 'Secret scan failed. Local publication stopped.' }
 Push-Location $WebRoot
 try {
+  & node scripts/test-external-market-proxy.mjs
+  if ($LASTEXITCODE -ne 0) { throw 'Market proxy isolation check failed. Local publication stopped.' }
   & corepack pnpm run build
   if ($LASTEXITCODE -ne 0) { throw "Platform Web build failed with exit code $LASTEXITCODE" }
 } finally { Pop-Location }
 
+$builtCommit = & git --no-optional-locks -C $RepoRoot rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0 -or $builtCommit -ne $gitCommit) { throw 'Source revision changed during build.' }
+$builtStatus = & git --no-optional-locks -C $RepoRoot status --porcelain=v1 --untracked-files=normal
+if ($LASTEXITCODE -ne 0) { throw 'Unable to determine post-build worktree state.' }
 Assert-File (Join-Path $BuildDist 'index.html') 'Built Platform Web index'
 Assert-File (Join-Path $BuildDist 'manifest.json') 'Built Platform Web manifest'
 if (-not (Test-Path -LiteralPath (Join-Path $BuildDist 'assets') -PathType Container)) {
@@ -65,10 +79,15 @@ Set-Content -LiteralPath $caddyConfig -Value $caddyText -Encoding UTF8
 & $Caddy validate --config $caddyConfig --adapter caddyfile
 if ($LASTEXITCODE -ne 0) { throw 'Caddy rejected the candidate local release configuration.' }
 
+. (Join-Path $PSScriptRoot 'archive-web-configs.ps1')
+Move-HistoricalWebConfigs -ReleaseRoot $ReleaseRoot
+
 $markerPayload = [ordered]@{
   release = $ReleaseDir
   caddyConfig = $caddyConfig
   publishedAt = [DateTime]::UtcNow.ToString('o')
+  gitCommit = $gitCommit
+  gitDirty = [bool]($gitStatus -or $builtStatus)
   contract = 'local-web-release.v1'
 }
 $markerTemp = "$Marker.$([guid]::NewGuid().ToString('N')).tmp"

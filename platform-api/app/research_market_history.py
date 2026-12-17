@@ -15,7 +15,11 @@ import httpx
 
 from app.database import connection
 from app.research_a_share_repository import finish_refresh, start_refresh, write_history_points
-from app.research_provider_market_detail import MARKET_SYMBOLS, MarketDetailProvider
+from app.research_provider_market_detail import (
+    MARKET_SYMBOLS,
+    MarketDetailProvider,
+    completed_market_history,
+)
 
 DATASET = "market_price"
 
@@ -95,6 +99,14 @@ def archive_snapshot(market: str, snapshot, run_id: str) -> None:
         write_history_points(run_id, DATASET, points, source="native market-detail source")
 
 
+def _archive_metadata(value):
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, set):
+        return sorted(value)
+    raise TypeError(f"Unsupported price metadata: {type(value).__name__}")
+
+
 async def backfill_market_prices(root: Path) -> dict:
     provider = MarketDetailProvider(timeout_seconds=30, user_agent="VariableGlobalResearch/1.0")
     symbols = sorted(
@@ -116,11 +128,7 @@ async def backfill_market_prices(root: Path) -> dict:
                         client, symbol, symbol, full_history=True
                     )
                     today = datetime.now(ZoneInfo(timezone)).date().isoformat()
-                    closed = [
-                        (day, value)
-                        for day, value in rows
-                        if day < today or (day == today and meta["price_kind"] == "close")
-                    ]
+                    closed = completed_market_history(rows, today, meta)
                     if not closed:
                         raise ValueError("empty daily prices")
                     path = (
@@ -146,6 +154,7 @@ async def backfill_market_prices(root: Path) -> dict:
                                 "rows": [[d, str(v)] for d, v in closed],
                             },
                             ensure_ascii=False,
+                            default=_archive_metadata,
                         ),
                         encoding="utf8",
                     )

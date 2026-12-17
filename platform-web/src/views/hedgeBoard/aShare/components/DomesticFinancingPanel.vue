@@ -230,7 +230,7 @@
       unit: '亿元',
       defaultSelected: false,
     },
-    { key: financingBalance, name: '融资余额', color: '#171717', unit: '亿元' },
+    { key: financingBalance, name: '融资余额', color: '#d97706', unit: '亿元', width: 2.2 },
     {
       key: 'cn_margin_short_balance',
       name: '融券余额',
@@ -257,7 +257,7 @@
     {
       key: 'hs300',
       name: '沪深300',
-      color: '#d97706',
+      color: '#171717',
       unit: '点',
       axis: 3,
       hideAxis: true,

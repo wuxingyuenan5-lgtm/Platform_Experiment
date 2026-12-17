@@ -12,12 +12,12 @@ from app import strategy_management_projection as projection
 
 
 def test_startup_prepares_unbound_strategy_snapshot_before_first_request():
-    from app.database import connection, initialize_database
+    from app.database import initialize_database
 
     initialize_database()
     instance = "strategy_short_term_w_instance_default"
     projection.prepare_keys()
-    with connection() as db:
+    with projection.store(read_only=True) as db:
         keys = db.execute(
             "SELECT kind FROM strategy_management_projection "
             "WHERE strategy_instance_id=? AND account_id=''", (instance,),
@@ -90,7 +90,7 @@ def test_startup_lock_failure_recovers_without_restarting_api(monkeypatch):
             calls.append("refresh")
             if calls.count("refresh") == 2:
                 loop.call_soon_threadsafe(ready.set)
-            return True, False
+            return True, False, {"historyPhase": "ready"}
 
         monkeypatch.setattr(projection, "prepare_keys", prepare)
         monkeypatch.setattr(projection, "refresh_and_check", refresh)
@@ -122,10 +122,14 @@ def test_projection_spawn_uses_isolated_database_and_publishes():
         initargs=(get_settings().database_path,),
     ) as pool:
         assert pool.submit(os.getpid).result(timeout=20) != os.getpid()
-        assert pool.submit(projection.refresh_and_check).result(timeout=20) == (True, False)
-    with connection() as db:
+        assert pool.submit(projection.refresh_and_check).result(timeout=20) == (
+            True, False, {"historyPhase": "ready", "historyPending": 0}
+        )
+    with projection.store(read_only=True) as db:
         rows = db.execute("SELECT payload_json,error_code FROM strategy_management_projection WHERE payload_json IS NOT NULL").fetchall()
     assert len(rows) == 1 and rows[0]["error_code"] is None
+    with connection() as db:
+        assert db.execute("SELECT count(*) FROM strategy_management_projection").fetchone()[0] == 0
 
 
 def test_exited_projection_worker_is_replaced_before_retry(monkeypatch):
@@ -152,7 +156,7 @@ def test_exited_projection_worker_is_replaced_before_retry(monkeypatch):
         loop = asyncio.get_running_loop()
         def refresh():
             loop.call_soon_threadsafe(ready.set)
-            return False, False
+            return False, False, {"historyPhase": "ready"}
         monkeypatch.setattr(projection, "ProcessPoolExecutor", create_pool)
         monkeypatch.setattr(projection, "prepare_keys", lambda: None)
         monkeypatch.setattr(projection, "refresh_and_check", refresh)

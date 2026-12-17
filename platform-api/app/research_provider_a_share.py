@@ -964,14 +964,16 @@ class AShareResearchProvider:
                 self._limit_pool("getTopicDTPool", date_text, "fund:asc"),
                 self._limit_pool("getYesterdayZTPool", date_text, "zs:desc"),
             )
-            source_dates = {source_date for source_date, rows in pool_results if rows}
+            # A failed pool cannot establish a zero count, even if the other pools succeeded.
+            source_dates = {source_date for source_date, _ in pool_results}
             if len(source_dates) != 1 or None in source_dates:
                 continue
             zt, zb, dt, previous = (rows for _, rows in pool_results)
             if zt or zb or dt:
-                selected_date = next(iter(source_dates))
-                if selected_date is None or selected_date > candidate:
+                reported_date = next(iter(source_dates))
+                if reported_date is None or reported_date > candidate:
                     continue
+                selected_date = reported_date
                 pools = {"zt": zt, "zb": zb, "dt": dt, "previous": previous}
                 break
         if selected_date is None:
@@ -1050,8 +1052,14 @@ class AShareResearchProvider:
                     },
                 )
                 response.raise_for_status()
-                data = response.json().get("data") or {}
+                body = response.json()
+                data = body.get("data") if isinstance(body, dict) else None
+                if not isinstance(data, dict) or body.get("rc", 0) != 0:
+                    return None, []
+                pool = data.get("pool")
+                if not isinstance(pool, list) or not all(isinstance(r, dict) for r in pool):
+                    return None, []
                 source_date = datetime.strptime(str(data.get("qdate")), "%Y%m%d").date()
-                return source_date, data.get("pool") or []
+                return source_date, pool
         except (httpx.HTTPError, ValueError):
             return None, []

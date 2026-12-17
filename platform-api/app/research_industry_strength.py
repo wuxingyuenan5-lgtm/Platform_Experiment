@@ -3,11 +3,13 @@
 import json
 import logging
 import re
-import subprocess
-import sys
+import ssl
 from datetime import datetime, timedelta
-from pathlib import Path
+from decimal import Decimal
 from zoneinfo import ZoneInfo
+
+import httpx
+import truststore
 
 from app.data_audit_calendar import cached_sessions
 from app.research_equity_metrics import number
@@ -16,47 +18,37 @@ ARTIFACT = "cn-industry-strength"
 _LOG = logging.getLogger(__name__)
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _RETURN_WINDOWS = {"return1": 1, "return5": 5, "return20": 20}
-_CSD_CLOSE = r"""
-import json, sys
-import pandas as pd
-from EmQuantAPI import c
-
-try:
-    login = c.start()
-    if login.ErrorCode:
-        raise RuntimeError(str(login.ErrorCode))
-    codes, start, end = sys.argv[1:4]
-    result = c.csd(codes, 'CLOSE', start, end,
-        'Period=1,AdjustFlag=1,Order=1,Market=CNSESH,FillData=0,RowIndex=2,RECVtimeout=60,Ispandas=1')
-    if not isinstance(result, pd.DataFrame):
-        raise RuntimeError(str(result.ErrorCode))
-    records = [[row['CODES'], str(day)[:10].replace('/', '-'), str(row['CLOSE'])]
-               for day, row in result.iterrows() if pd.notna(row['CLOSE'])]
-    print(json.dumps({'records': records}))
-except Exception as exc:
-    print(json.dumps({'error': str(exc)}))
-finally:
-    c.stop()
-"""
+SHENWAN_REPORT_URL = (
+    "https://www.swsresearch.com/institute-sw/api/index_analysis/index_analysis_report/"
+)
 
 
-def _daily_closes(codes, start, end):
-    process = subprocess.run(
-        [str(Path(sys.base_prefix) / "python.exe"), "-c", _CSD_CLOSE, ",".join(codes), start, end],
-        cwd=Path.home() / ".choice/EMQuantAPI_Python/python3",
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=75,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    for line in reversed(process.stdout.splitlines()):
-        if line.startswith('{"records":'):
-            return json.loads(line)["records"]
-        if line.startswith('{"error":'):
-            raise ValueError(f"Choice CSD: {json.loads(line)['error']}")
-    raise ValueError("Choice CSD response unavailable")
+def shenwan_daily_report(start, end):
+    params = {
+        "page": 1,
+        "page_size": 100,
+        "index_type": "一级行业",
+        "type": "DAY",
+        "swindexcode": "all",
+        "start_date": start,
+        "end_date": end,
+    }
+    records = []
+    with httpx.Client(
+        verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
+        timeout=15,
+        headers={"User-Agent": "Mozilla/5.0"},
+    ) as client:
+        for page in range(1, 11):
+            response = client.get(SHENWAN_REPORT_URL, params={**params, "page": page})
+            response.raise_for_status()
+            body = response.json()["data"]
+            records.extend(body["results"])
+            if not body.get("next"):
+                if not records or len(records) != body["count"]:
+                    raise ValueError("Incomplete Shenwan daily report")
+                return records
+    raise ValueError("Incomplete Shenwan daily report pagination")
 
 
 def _price_return(end, start):
@@ -107,7 +99,10 @@ def shenwan_industry_catalogue():
 
     return {
         item["code"].replace(".SI", ".SWI"): item["name"]
-        for item in read_artifact("cn-monitor").get("sources", {}).get("industry", {}).get("data", [])
+        for item in read_artifact("cn-monitor")
+        .get("sources", {})
+        .get("industry", {})
+        .get("data", [])
         if re.fullmatch(r"801\d{3}\.SI", str(item.get("code", "")))
     }
 
@@ -117,7 +112,9 @@ def collect_industry_strength():
 
     now = datetime.now(_SHANGHAI)
     cutoff = now.date() - timedelta(days=(now.hour, now.minute) < (16, 15))
-    sessions = [day for day in cached_sessions(now.date().isoformat()) if day <= cutoff.isoformat()][-21:]
+    sessions = [
+        day for day in cached_sessions(now.date().isoformat()) if day <= cutoff.isoformat()
+    ][-21:]
     if len(sessions) != 21:
         return
 
@@ -130,7 +127,11 @@ def collect_industry_strength():
     ):
         return
     attempted = old.get("attemptedAt")
-    if attempted and now - datetime.fromisoformat(attempted) < timedelta(minutes=30):
+    if (
+        attempted
+        and old.get("sourceUrl") == SHENWAN_REPORT_URL
+        and now - datetime.fromisoformat(attempted) < timedelta(hours=6)
+    ):
         return
 
     catalogue = shenwan_industry_catalogue()
@@ -138,7 +139,11 @@ def collect_industry_strength():
         return
     expected = set(sessions)
     closes = {
-        code: {day: value for day, value in old.get("closes", {}).get(code, {}).items() if day in expected}
+        code: {
+            day: value
+            for day, value in old.get("closes", {}).get(code, {}).items()
+            if day in expected
+        }
         for code in catalogue
     }
     missing = set().union(*(expected - history.keys() for history in closes.values()))
@@ -147,25 +152,68 @@ def collect_industry_strength():
     if missing:
         start = min(missing)
         try:
-            records = _daily_closes(catalogue, start, sessions[-1])
+            records = shenwan_daily_report(start, sessions[-1])
             accepted = set()
-            for code, day, value in records:
-                if code not in catalogue or day not in expected or day < start or (code, day) in accepted:
-                    raise ValueError("unexpected Choice industry close identity")
+            for record in records:
+                code = f"{record['swindexcode']}.SWI"
+                day, value = record["bargaindate"][:10], record["closeindex"]
+                if (
+                    code not in catalogue
+                    or day not in expected
+                    or day < start
+                    or (code, day) in accepted
+                ):
+                    raise ValueError("unexpected Shenwan industry close identity")
                 accepted.add((code, day))
                 if (close := number(value)) is not None and close > 0:
+                    if day in closes[code] and abs(number(closes[code][day]) - close) > Decimal(
+                        "0.01"
+                    ):
+                        raise ValueError(
+                            f"Shenwan close disagrees with the archived close for {code} {day}"
+                        )
                     closes[code][day] = str(close)
-            raw_hash = archive("choice_industry_strength", json.dumps(records).encode(), stamp)
-        except (ValueError, OSError, subprocess.TimeoutExpired):
+            raw_hash = archive("shenwan_industry_strength", json.dumps(records).encode(), stamp)
+        except (ValueError, KeyError, OSError, httpx.HTTPError) as exc:
             _LOG.warning("Shenwan industry close refresh failed", exc_info=True)
-            publish_artifact(ARTIFACT, {**old, "attemptedAt": stamp})
+            publish_artifact(
+                ARTIFACT,
+                {
+                    **old,
+                    "attemptedAt": stamp,
+                    "sourceUrl": SHENWAN_REPORT_URL,
+                    "status": "stale",
+                    "error": str(exc),
+                },
+            )
             return
 
     rows = matrix_rows(catalogue, closes, sessions)
-    if not rows:
-        publish_artifact(ARTIFACT, {**old, "attemptedAt": stamp})
+    if len(rows) != len(catalogue) or any(
+        row[field] is None for row in rows for field in _RETURN_WINDOWS
+    ):
+        publish_artifact(
+            ARTIFACT,
+            {
+                **old,
+                "attemptedAt": stamp,
+                "sourceUrl": SHENWAN_REPORT_URL,
+                "status": "stale",
+                "error": "Incomplete Shenwan closing prices",
+            },
+        )
         return
-    publish_artifact(ARTIFACT, {
-        "date": sessions[-1], "expected": len(catalogue), "rows": rows,
-        "closes": closes, "attemptedAt": stamp, "rawSha256": raw_hash,
-    })
+    publish_artifact(
+        ARTIFACT,
+        {
+            "date": sessions[-1],
+            "expected": len(catalogue),
+            "rows": rows,
+            "closes": closes,
+            "attemptedAt": stamp,
+            "rawSha256": raw_hash,
+            "fetchedAt": stamp,
+            "status": "ready",
+            "sourceUrl": SHENWAN_REPORT_URL,
+        },
+    )

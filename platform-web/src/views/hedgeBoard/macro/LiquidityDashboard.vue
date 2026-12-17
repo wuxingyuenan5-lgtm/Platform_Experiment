@@ -100,10 +100,23 @@
             v-if="history.length"
             class="overview-history"
             title="DLI 流动性评分历史"
-            :rows="history"
+            :rows="visibleHistory"
             :lines="historyLines"
             unit="分"
-          />
+          >
+            <template #controls>
+              <div class="history-ranges" role="group" aria-label="DLI 历史范围">
+                <button
+                  v-for="years in historyRanges"
+                  :key="years"
+                  type="button"
+                  :aria-pressed="historyYears === years"
+                  @click="historyYears = years"
+                  >{{ years ? `近${years}年` : '全部' }}</button
+                >
+              </div>
+            </template>
+          </ReferencePlot>
           <p v-else class="muted">暂无评分历史</p>
         </template>
         <article v-else id="dli-method" class="education" aria-label="流动性计算方法">
@@ -180,6 +193,7 @@
   import { watch as watchMotion, computed, ref } from 'vue';
   import { useReferenceBoard } from '../composables/useReferenceBoard';
   import ReferencePlot from '../components/ReferencePlot.vue';
+  import { valuationWindow } from '../components/indexValuationStats';
 
   const { data, error, loading, load } = useReferenceBoard('liquidity');
   const views = [
@@ -191,7 +205,16 @@
   const historyLines = [{ key: 'tightnessScore', name: '流动性紧张度', color: '#a77916' }];
   const regime = computed(() => data.value?.dli_regime),
     lens = computed(() => data.value?.dli_lens);
-  const history = computed(() => data.value?.dli_history?.dli || []);
+  const historyRanges = [1, 3, 10, 0] as const;
+  const historyYears = ref<(typeof historyRanges)[number]>(3);
+  const history = computed<{ date: string; tightnessScore: number | null }[]>(
+    () => data.value?.dli_history?.dli || [],
+  );
+  const visibleHistory = computed(() => {
+    const rows = history.value;
+    const latest = rows.reduce((day, row) => (row.date > day ? row.date : day), '');
+    return latest ? valuationWindow(rows, historyYears.value, latest) : [];
+  });
   const stale = computed(() => data.value?.sources?.some((s: any) => s.status !== 'ready'));
   const names: Record<string, string> = {
     neutral: '中性',
@@ -529,6 +552,12 @@
     gap: 6px;
     padding-bottom: 8px;
     border-bottom: 1px solid #e6edf4;
+  }
+
+  .history-ranges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .change {

@@ -7,6 +7,7 @@
       'source-series-plot--treasury': mode === 'treasury-comparison',
       'source-series-plot--binance': mode === 'binance',
       'source-series-plot--independent': independentAxes,
+      'source-series-plot--compact-time': compactTimeAxis,
     }"
     role="img"
     :aria-label="description"
@@ -39,6 +40,7 @@
     colors: string[];
     unitLabel?: string;
     independentAxes?: boolean;
+    compactTimeAxis?: boolean;
     pickDate?: boolean;
     barSeriesIds?: string[];
     rightAxisSeriesIds?: string[];
@@ -59,7 +61,9 @@
     `source-window:${props.stateKey || props.series.map((series) => series.seriesId).join(',')}`,
     null,
   );
+  let observationClick: number | undefined;
   onBeforeUnmount(() => {
+    window.clearTimeout(observationClick);
     const option = chart.getInstance()?.getOption() as
       | { dataZoom?: Array<{ startValue?: number | string; endValue?: number | string }> }
       | undefined;
@@ -71,6 +75,8 @@
   const emit = defineEmits<{ pick: [date: string] }>();
   function selectObservation(event: MouseEvent) {
     if (!props.pickDate || !chartRef.value) return;
+    window.clearTimeout(observationClick);
+    if (event.detail > 1) return;
     const instance = chart.getInstance();
     const bounds = chartRef.value.getBoundingClientRect();
     const pixel = [event.clientX - bounds.left, event.clientY - bounds.top];
@@ -86,15 +92,16 @@
           selected = row.date;
         }
       }
-    if (selected) emit('pick', selected);
+    // A double-click resets the viewport before any observation is selected.
+    if (selected) observationClick = window.setTimeout(() => emit('pick', selected), 300);
   }
   let renderedIdentity = '';
+  const isPmi = computed(() => /pmi/i.test(props.stateKey || ''));
   const description = computed(
     () =>
+      (isPmi.value ? '荣枯线 50。' : '') +
       props.series.map((s) => `${s.label}，${unitText(s.unit)}`).join('；') +
-      (props.mode === 'curve'
-        ? '。横轴为合约月份，详细数据可切换至表格。'
-        : '。可拖动下方范围选择器查看区间，详细数据可切换至表格。'),
+      (props.mode === 'curve' ? '。横轴为合约月份。' : ''),
   );
   watch(
     () => [
@@ -141,8 +148,12 @@
               props.unitLabel,
               props.barSeriesIds,
               props.rightAxisSeriesIds,
+              isPmi.value,
             )
       ) as EChartsOption;
+      if (props.compactTimeAxis && options.grid && !Array.isArray(options.grid)) {
+        options.grid = { ...options.grid, bottom: 52 };
+      }
       if (currentZoom && Array.isArray(options.dataZoom)) {
         options.dataZoom = options.dataZoom.map((zoom) => ({
           ...zoom,
@@ -178,9 +189,17 @@
 
   .source-series-plot--drivers,
   .source-series-plot--treasury,
-  .source-series-plot--binance,
-  .source-series-plot--independent {
+  .source-series-plot--binance {
     min-height: 580px;
     max-height: 700px;
+  }
+
+  .source-series-plot--independent {
+    min-height: 500px;
+    max-height: 500px;
+  }
+
+  .source-series-plot--compact-time {
+    max-height: 380px;
   }
 </style>

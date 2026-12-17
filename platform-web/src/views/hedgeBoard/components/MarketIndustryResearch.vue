@@ -1,17 +1,17 @@
 <template>
-  <section class="industry-workspace" :aria-label="`${marketName}行业研究`">
+  <section class="industry-workspace" aria-label="商品行业研究">
     <p v-if="quoteLoading" role="status">正在读取行情…</p>
     <p v-else-if="!readout.dates.length" role="status">板块收盘历史暂不可用</p>
     <template v-else>
       <StrengthRankings
         :rows="rankRows"
         :date="readout.date"
-        :label="`${marketName}板块强弱排行`"
+        label="商品板块强弱排行"
         full-ranking
         @select="selectGroup"
       />
       <ResearchScatter
-        :title="`${marketName}板块 · 强弱矩阵`"
+        title="商品板块 · 强弱矩阵"
         :points="scatterPoints"
         :x-bounds="scatterStats.xBounds"
         :y-bounds="scatterStats.yBounds"
@@ -31,12 +31,7 @@
           <template v-if="snapshot?.status === 'stale'"> · 最近保留的收盘记录</template>
         </template>
         <template #data>
-          <div
-            class="industry-scroll"
-            tabindex="0"
-            role="region"
-            :aria-label="`${marketName}板块强弱数据`"
-          >
+          <div class="industry-scroll" tabindex="0" role="region" aria-label="商品板块强弱数据">
             <table>
               <thead
                 ><tr>
@@ -52,7 +47,6 @@
                       }}<span v-if="sortBy === period" aria-hidden="true"> ↓</span></button
                     >
                   </th>
-                  <th v-if="isCrypto" scope="col">20日超额 / BTC</th>
                   <th scope="col">20日上涨 / 有效</th>
                   <th scope="col">纳入 / 样本</th>
                 </tr></thead
@@ -77,9 +71,6 @@
                     :class="tone(performance(group.values, period))"
                     >{{ signed(performance(group.values, period), '%') }}</td
                   >
-                  <td v-if="isCrypto" :class="tone(excess(group.values))">{{
-                    signed(excess(group.values), ' pp')
-                  }}</td>
                   <td>{{ group.breadth ? `${group.up} / ${group.breadth}` : '—' }}</td>
                   <td>{{ group.covered }} / {{ group.members.length }}</td>
                 </tr></tbody
@@ -90,7 +81,7 @@
       </ResearchScatter>
     </template>
 
-    <section class="industry-card industry-profile" :aria-label="`${marketName}分类研究`">
+    <section class="industry-card industry-profile" aria-label="商品分类研究">
       <CompactSegmentTabs
         class="industry-group-tabs"
         :items="groupTabs"
@@ -110,7 +101,6 @@
               <th v-for="period in industryPeriods" :key="period" scope="col">{{
                 periodLabel(period)
               }}</th>
-              <th v-if="isCrypto" scope="col">20日超额 / BTC</th>
               <th scope="col">20日上涨 / 有效</th><th scope="col">纳入 / 样本</th>
             </tr></thead
           >
@@ -134,20 +124,13 @@
                 :class="tone(performance(basket.values, period))"
                 >{{ signed(performance(basket.values, period), '%') }}</td
               >
-              <td v-if="isCrypto" :class="tone(excess(basket.values))">{{
-                signed(excess(basket.values), ' pp')
-              }}</td>
               <td>{{ basket.breadth ? `${basket.up} / ${basket.breadth}` : '—' }}</td>
               <td>{{ basket.covered }} / {{ basket.members.length }}</td>
             </tr></tbody
           >
         </table>
       </div>
-      <p class="industry-note"
-        >{{
-          isCrypto ? '代表币按主要用途分组。' : '价格使用连续期货收盘。'
-        }}板块和细分按共同收盘日等权计算。</p
-      >
+      <p class="industry-note">价格使用连续期货收盘。板块和细分按共同收盘日等权计算。</p>
     </section>
 
     <div v-if="!quoteLoading" ref="chartRow" class="industry-charts">
@@ -289,9 +272,8 @@
         </table>
       </div>
       <p class="industry-note"
-        >量比为最近收盘成交量除以前20个有效交易日的平均成交量。{{
-          isCrypto ? '稳定币用于观察市场流动性。' : 'CFTC 净持仓为管理基金多头减空头合约数。'
-        }}</p
+        >量比为最近收盘成交量除以前20个有效交易日的平均成交量。CFTC
+        净持仓为管理基金多头减空头合约数。</p
       >
     </section>
   </section>
@@ -303,11 +285,7 @@
   import CompactSegmentTabs from '@/views/strategy/shared/CompactSegmentTabs.vue';
   import {
     getCommodityDashboardV1,
-    getCryptoDashboardV1,
-    getCryptoEtfFlow,
     getMarketDetail,
-    type CryptoEtfAsset,
-    type CryptoEtfFlowData,
     type MacroDashboardSeries,
     type MarketDetailResponse,
   } from '@/api/hedgeResearch';
@@ -316,7 +294,6 @@
   import { strengthScatterStats } from '../aShare/components/researchFrameworkAnalysis';
   import StrengthRankings from './StrengthRankings.vue';
   import { RESEARCH_HISTORY_RANGE_KEY } from './indexValuationStats';
-  import { type IndustryMarket } from './marketIndustryCatalog';
   import {
     industryPeriods,
     industryReadout,
@@ -325,16 +302,11 @@
     type IndustryPeriod,
   } from './marketIndustry';
 
-  const props = defineProps<{ market: IndustryMarket }>();
   provide(RESEARCH_HISTORY_RANGE_KEY, true);
-  const isCrypto = props.market === 'crypto';
-  const marketName = isCrypto ? '加密' : '商品';
   const snapshot = shallowRef<MarketDetailResponse>();
   const quoteLoading = ref(true);
   const evidenceLoading = ref(false);
   const sourceSeries = shallowRef<MacroDashboardSeries>();
-  const etf = shallowRef<CryptoEtfFlowData>();
-  const etfRequests = new Map<CryptoEtfAsset, Promise<{ data: CryptoEtfFlowData }>>();
   const chartRow = ref<HTMLElement>();
   const chartsReady = ref(false);
   const { stop: stopObservingCharts } = useIntersectionObserver(
@@ -347,7 +319,7 @@
     { rootMargin: '140px 0px' },
   );
   const sortBy = ref<IndustryPeriod>(20);
-  const selected = ref(isCrypto ? 'networks' : 'precious');
+  const selected = ref('precious');
   const selectedSegment = ref('');
   const priceScope = ref('groups');
   const metricId = ref('');
@@ -357,8 +329,7 @@
     id: string;
     label: string;
     unit: string;
-    group?: string;
-    asset?: CryptoEtfAsset;
+    group: string;
     divisor?: number;
     precision?: number;
     frequency?: 'weekly';
@@ -411,51 +382,6 @@
       positions('sugar', 'cftcSugarNet', '原糖'),
     ],
   };
-  const cryptoLiquidity: EvidenceSpec[] = [
-    {
-      id: 'stablecoin_market_cap',
-      group: 'stablecoins',
-      label: '稳定币流通总市值',
-      unit: '亿美元',
-      divisor: 1e8,
-    },
-    {
-      id: 'stablecoin_cap_1',
-      group: 'stablecoinComposition',
-      label: 'USDT 流通市值',
-      unit: '亿美元',
-      divisor: 1e8,
-    },
-    {
-      id: 'stablecoin_cap_2',
-      group: 'stablecoinComposition',
-      label: 'USDC 流通市值',
-      unit: '亿美元',
-      divisor: 1e8,
-    },
-  ];
-  function cryptoMetrics(asset: CryptoEtfAsset): EvidenceSpec[] {
-    const name = asset.toUpperCase();
-    return [
-      { id: `${asset}-etf`, asset, label: `${name} 现货 ETF 日净流量`, unit: name, type: 'bar' },
-      {
-        id: `binance_${asset}_open_interest`,
-        group: 'binanceOpenInterest',
-        label: `Binance ${name} 未平仓量`,
-        unit: '亿美元',
-        divisor: 1e8,
-      },
-      {
-        id: `binance_${asset}_funding`,
-        group: 'binanceFunding',
-        label: `Binance ${name} 资金费率`,
-        unit: '%',
-        precision: 4,
-      },
-    ];
-  }
-  const btcMetrics = cryptoMetrics('btc');
-  const ethMetrics = cryptoMetrics('eth');
   const commoditySegmentMetrics: Record<string, string[]> = {
     gold: ['wgc_etf_weekly_global', 'cftc_gold_managed_money_net'],
     silver: ['cftc_silver_managed_money_net'],
@@ -469,17 +395,6 @@
   };
   const options = computed(() => {
     const segment = selectedSegment.value;
-    if (isCrypto) {
-      const assets =
-        selected.value !== 'networks' || segment === 'alternative-l1'
-          ? []
-          : segment === 'bitcoin'
-          ? btcMetrics
-          : segment === 'ethereum'
-          ? ethMetrics
-          : [...btcMetrics, ...ethMetrics];
-      return [...assets, ...cryptoLiquidity];
-    }
     const metrics = goldMetrics[selected.value];
     return segment
       ? metrics.filter((metric) => commoditySegmentMetrics[segment]?.includes(metric.id))
@@ -489,7 +404,7 @@
     () => options.value.find((option) => option.id === metricId.value) ?? options.value[0],
   );
 
-  const readout = computed(() => industryReadout(props.market, snapshot.value?.rows ?? []));
+  const readout = computed(() => industryReadout(snapshot.value?.rows ?? []));
   const activeGroup = computed(
     () => readout.value.sections.find((group) => group.id === selected.value)!,
   );
@@ -537,14 +452,6 @@
         (performance(a.values, sortBy.value) ?? -Infinity),
     ),
   );
-  const bitcoin = computed(() =>
-    readout.value.sections.flatMap((group) => group.segments).find((item) => item.id === 'bitcoin'),
-  );
-  function excess(values: Array<number | null>) {
-    const result = performance(values, 20);
-    const baseline = performance(bitcoin.value?.values ?? [], 20);
-    return result == null || baseline == null ? null : result - baseline;
-  }
   function selectGroup(id: string) {
     selected.value = id;
     selectedSegment.value = '';
@@ -565,9 +472,6 @@
         : (priceScope.value === 'groups' ? readout.value.sections : activeGroup.value.segments)
             .filter((group) => group.covered)
             .map((group) => ({ name: group.name, values: group.values }));
-    if (bitcoin.value?.covered && !items.some((item) => item.name === '比特币')) {
-      items.push({ name: 'BTC 基准', values: bitcoin.value.values });
-    }
     return items.map((item, index) => ({
       ...item,
       type: 'line',
@@ -578,15 +482,14 @@
     readout.value.dates.map((date, index) => ({ date, index })).reverse(),
   );
   const evidence = computed(() => {
-    const spec: EvidenceSpec = evidenceSpec.value ?? { id: '', label: '资金与持仓', unit: '' };
+    const spec: EvidenceSpec = evidenceSpec.value ?? {
+      id: '',
+      group: '',
+      label: '资金与持仓',
+      unit: '',
+    };
     const source = sourceSeries.value;
-    const flow = etf.value;
-    const observations = spec.asset
-      ? (flow?.days ?? []).map((day) => ({
-          date: day.date,
-          value: day.totalFlow ?? day.flows.Total,
-        }))
-      : source?.observations ?? [];
+    const observations = source?.observations ?? [];
     const points = observations
       .map(({ date, value }) => ({ date, value: numeric(value) }))
       .map(({ date, value }) => ({
@@ -595,9 +498,8 @@
       }));
     return {
       ...spec,
-      unit: flow?.flowUnit || spec.unit,
       points,
-      stale: source?.isStale || flow?.status === 'stale',
+      stale: source?.isStale,
     };
   });
   const latestEvidence = computed(() =>
@@ -635,7 +537,7 @@
   const controller = new AbortController();
   onBeforeUnmount(() => controller.abort());
   onMounted(() => {
-    void getMarketDetail(props.market, controller.signal, true)
+    void getMarketDetail('gold', controller.signal, true)
       .then(
         (value) => {
           snapshot.value = value;
@@ -652,7 +554,6 @@
     () => (chartsReady.value ? evidenceSpec.value : undefined),
     async (spec, _, onCleanup) => {
       sourceSeries.value = undefined;
-      etf.value = undefined;
       evidenceLoading.value = Boolean(spec);
       if (!spec) return;
       let current = true;
@@ -660,22 +561,12 @@
         current = false;
       });
       try {
-        if (spec.asset) {
-          const asset = spec.asset;
-          const request = etfRequests.get(asset) ?? getCryptoEtfFlow(asset);
-          etfRequests.set(asset, request);
-          const { data } = await request;
-          if (current) etf.value = data;
-        } else if (spec.group) {
-          const load = isCrypto ? getCryptoDashboardV1 : getCommodityDashboardV1;
-          const payload = await load([spec.group], spec.id);
-          if (current)
-            sourceSeries.value = payload.groups[spec.group]?.find(
-              (row) => row.seriesId === spec.id,
-            );
+        const payload = await getCommodityDashboardV1([spec.group], spec.id);
+        if (current) {
+          sourceSeries.value = payload.groups[spec.group]?.find((row) => row.seriesId === spec.id);
         }
       } catch {
-        if (spec.asset) etfRequests.delete(spec.asset);
+        if (current) sourceSeries.value = undefined;
       } finally {
         if (current) evidenceLoading.value = false;
       }

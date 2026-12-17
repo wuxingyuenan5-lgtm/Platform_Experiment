@@ -134,7 +134,8 @@ test('hover reads aligned session slots and remains bounded for a year of sample
   });
   const { panel, close } = mountPanel(yearPoints);
   try {
-    await panel.load();
+    panel.days.value = 365;
+    panel.precision.value = '15m';
     await settle();
     const event = {
       clientX: panel.plot.value.left,
@@ -163,7 +164,7 @@ for (const asset of ['gold','btc']) test(`${asset}: range changes during precisi
   try {
     await panel.load(); await settle();
     options.deferFull=true;
-    panel.precision.value='1h';
+    panel.precision.value='4h';
     await vue.nextTick();
     panel.selectPresetRange(7);
     await vue.nextTick();
@@ -171,7 +172,7 @@ for (const asset of ['gold','btc']) test(`${asset}: range changes during precisi
     await settle();
     assert.equal(panel.status.value,'ready');
     assert.equal(panel.loadingFull.value,false);
-    assert.equal(calls.at(-1).interval,'1h');
+    assert.equal(calls.at(-1).interval,'4h');
     assert.ok(panel.plottedSeries.value.some(s=>s.path));
     options.failWindow=true;
     panel.selectPresetRange(30); await settle();
@@ -190,7 +191,9 @@ test('calendar gaps and missing sample slots stay empty instead of being compres
   ];
   const {panel,close} = mountPanel(points);
   try {
-    await panel.load(); await settle();
+    panel.days.value = 0;
+    panel.precision.value = '15m';
+    await settle();
     const step=panel.xForDate('2026-08-26')-panel.xForDate('2026-08-25');
     assert.ok(panel.xForDate('2026-08-25')-panel.xForDate('2025-10-16') > step*300);
     assert.ok(panel.missingDayCount.value > 300);

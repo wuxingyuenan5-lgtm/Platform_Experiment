@@ -35,6 +35,14 @@ Command and journal records preserve idempotent lifecycle evidence and explicit 
 - `app/database.py` — single application/CLI/test initializer: bootstrap and reference seed, then all Platform and user-product migrations in numeric order;
 - `app/schema_migrations.py` — ordered, additive, checksum-protected migrations.
 
+`seed_reference_data` initializes reference rows only when `legal_entities` is empty.
+Its first-run defaults retain the historical seed snapshot; subsequent API starts skip
+the seed entirely, so audited changes to strategies, accounts, bindings, contracts or
+venue mappings cannot be overwritten. Reference changes require an explicit,
+versioned migration rather than a new seed run. Initialization remains
+transaction-scoped, so first-run retries converge on the same rows without creating
+duplicates.
+
 ## Domain persistence owners
 
 | Owner | Responsibility |
@@ -198,6 +206,20 @@ Funding 交易对目录读取先物化合格现货映射，再按标准化标的
 
 Migration 41 adds lookup indexes for account/case-insensitive currency/current balance, account/actual observed instant/current risk scope, and account/scope/latest capital coverage. Timestamp expression indexes use the same `julianday` comparison as their existing queries, preserving offset-aware selection. No balances, capital-flow evidence, Decimal values, journal settings or scope rules change. Account performance reads restrict coverage to windows intersecting the requested points and parse each daily candidate timestamp once; missing days and unclassified flows remain unavailable.
 
+Account capital sync reads the first and last risk snapshot through separate index seeks. Strategy management uses the existing observation-time index to jump between Beijing-day closes and compares stored timestamps at full precision around day boundaries, cutoffs and ties. The balance history lookup runs only when comparable risk history is unavailable. The regression test bounds the SQLite work needed to find a close among 14,000 intraday points.
+
+## Isolated management history migration 49
+
+Migration 49 adds a compact key journal to the business database and a covering index for the latest capital coverage lookup. The journal records changes in the source transaction, including corrections and deletions. `app/management_history.py` owns a rebuildable `<business-stem>-management.sqlite3` file beside the business database. It copies reporting inputs in bounded batches and persists each table cursor with the copied rows. Change replay atomically commits the rows and consumer cursor. Only after replay reaches the source frontier does the existing background worker publish rebuilt page results. Cross observation revisions invalidate the affected Beijing dates.
+
+Existing management results are copied at initialization with their original timestamps. The business database retains the old projection table as bootstrap evidence. Current account data, credentials, executions and formal accounting retain their existing authority. The query database contains private account data and follows the same local access boundary. After restoring or replacing the business database, preserve the old derived file offline and let the managed API rebuild beside the restored source. The consumer detects a changed source generation or regressed cursor.
+
+## Balance lookup migration 50 and local storage maintenance
+
+Migration 50 rebuilds `idx_balance_current_currency` on the account, normalized currency and descending observation time. The query retains its explicit ID tie-break. Migration 50 never retires research rows. The local split was accepted separately on 2026-12-15 after checking the frozen 30,578-part prefix against the independent catalog by row ID, part ID and checksum. Only the frozen business copy of `research_strategy_projection` was emptied in an isolated candidate. Its schema, catalog and cursors remain as evidence. Never point a split installation's research reads at that empty projection.
+
+The management store keeps its searchable fields and keys unchanged. Large risk and spread JSON payloads in that private copy use lossless zlib blobs when smaller. Its read connections decode mixed original text and compressed blobs through temporary views. Business JSON stays authoritative. Use the matching reader or rebuild from the business source on a code downgrade. See [backup and recovery](../operations/RUNBOOK.md#backup-and-recovery) before replacing any database.
+
 ## A-share source archive migration 42
 
 Migration 42 adds `research_a_share_market_archive`, `research_a_share_price_history` and `research_a_share_archive_conflicts` under the existing ordered initializer. Market universe, source, definition version, industry level, raw payload, quality and observation date remain distinct; conflicting source records are retained as evidence rather than silently merged. `research_a_share_repository.py` owns persistence. This is additive research history, not a financial ledger; rollback preserves the tables and forward repair uses a new migration.
@@ -205,6 +227,8 @@ Migration 42 adds `research_a_share_market_archive`, `research_a_share_price_his
 ## History audit covering index migration 43
 
 Migration 43 adds `idx_research_history_audit_cover` on `research_a_share_history(dataset, observed_at, fetched_at)` for bounded routine audits. Routine history inventory uses indexed dataset and date boundary seeks, without online full-archive COUNT/GROUP BY; unknown datasets remain discoverable and row counts are unspecified rather than estimated. Freshness uses the fetch time of the latest observation (latest fetch among rows on that observation), so an older-date backfill cannot make a stopped latest observation fresh. Per-asset/interval volatility checks seek in descending observation order instead of scanning the entire archive with MAX and JSON predicates. This reduces rollback-journal reader interference with login commits; journal mode, login deadlines and authentication protections are unchanged. It changes no source observations, timestamps, quality, Decimal values or financial facts. Audit payloads use lossless compression with existing JSON reports readable; compression does not turn a failed or timed-out audit into success. Existing SQLite durability and migration checksums remain unchanged.
+
+The recent-field probe reads at most 32 rows per query, using observation time and row identity for pagination. It gives each dataset a short sampling budget and reports incomplete coverage when the source is busy. Incremental history validation and full audit of the separate research copy retain their broader coverage.
 
 ## Incremental history audit migrations 44–45
 
@@ -226,7 +250,7 @@ The rows are diagnostic evidence, not trading state: the trading path never read
 
 Migration 52 makes the full open/close chain durable and queryable instead of leaving it to be re-joined from six tables at read time.
 
-`execution_records` holds one row per execution batch across both strategy lines. It stores the strategy key, action, direction, status, primary-leg symbol/quantity/average price, fee total and currency, the per-currency fee breakdown, notional, leg counts, ordered leg details, the batch risk row, the owning instruction, the correlated trace id and a peer record id that links a close back to its open (and vice versa). `total_fees` is always the sum of the legs: a fee charged in the base asset (a spot buy paying in BTC) is valued at its fill price and kept as `fee_breakdown_json` with the native receipt, the converted amount and an `estimated` flag. `realized_pnl`, `funding_fees` and `accounting_json` (v50) cache the bookkeeping snapshot computed by `app/funding_accounting.py`: gross fill, quote-asset fee, base-asset fee, net inventory, cash flow and all-in unit price per leg, the funding settlement (or the reason it is not known yet) and, when the counterpart exists, the open/close basis comparison with the realised result. They are a cache — the detail endpoint recomputes the same block from current evidence. A unique index on `batch_id` makes projection idempotent; `app/execution_records.py` upserts and is fail-open, so a projection error can never change an order outcome. Rows are refreshed when a batch reaches a terminal stage and again whenever the list or detail endpoint runs, which covers a crashed worker or an interrupted recovery; the detail endpoint also projects a batch that has no row yet instead of answering 404, and projecting a close refreshes the cached books of its open.
+`execution_records` holds one row per execution batch across both strategy lines. It stores the strategy key, action, direction, status, primary-leg symbol/quantity/average price, fee total and currency, the per-currency fee breakdown, notional, leg counts, ordered leg details, the batch risk row, the owning instruction, the correlated trace id and a peer record id that links a close back to its open (and vice versa). `total_fees` is always the sum of the legs: a fee charged in the base asset (a spot buy paying in BTC) is valued at its fill price and kept as `fee_breakdown_json` with the native receipt, the converted amount and an `estimated` flag. `realized_pnl`, `funding_fees` and `accounting_json` (migration 55) cache the bookkeeping snapshot computed by `app/funding_accounting.py`: gross fill, quote-asset fee, base-asset fee, net inventory, cash flow and all-in unit price per leg, the funding settlement (or the reason it is not known yet) and, when the counterpart exists, the open/close basis comparison with the realised result. They are a cache — the detail endpoint recomputes the same block from current evidence. A unique index on `batch_id` makes projection idempotent; `app/execution_records.py` upserts and is fail-open, so a projection error can never change an order outcome. Rows are refreshed when a batch reaches a terminal stage and again whenever the list or detail endpoint runs, which covers a crashed worker or an interrupted recovery; the detail endpoint also projects a batch that has no row yet instead of answering 404, and projecting a close refreshes the cached books of its open.
 
 `execution_account_snapshots` is append-only and keyed by `trace_id` / `batch_id` / `instruction_id` / `account_id` / `phase`. It complements `account_venue_snapshots`, which keeps exactly one overwritten row per account and therefore cannot answer "what did the account look like when this trade was sent". The snapshot is derived from the last synced venue payload rather than a new venue call, so `quality_state` reports how fresh that source was.
 

@@ -81,7 +81,10 @@
         </article>
       </section>
 
-      <FundingBasisPanel />
+      <FundingBasisPanel
+        :perpetual-symbol="selectedPerpetualSymbol"
+        :spot-symbol="selectedSpotSymbol"
+      />
     </div>
 
     <div class="funding-lower-grid">
@@ -169,7 +172,7 @@
               :class="{ active: executionPolicy === method.value }"
               :aria-pressed="executionPolicy === method.value"
               :disabled="submitting || !!pendingDraft"
-              @click="$emit('update:execution-policy', method.value)"
+              @click="$emit('update:executionPolicy', method.value)"
               >{{ method.label }}</button
             >
           </div>
@@ -594,6 +597,7 @@
     marketError: boolean;
     contextError: boolean;
     selectedPerpetualSymbol: string;
+    selectedSpotSymbol: string;
     symbolOptions: FundingSymbolOption[];
     positionGroups: Array<Record<string, any>>;
     pendingDraft: Record<string, any> | null;
@@ -619,7 +623,7 @@
     (event: 'update:notional-input', value: string): void;
     (event: 'update:quantity-input', value: string): void;
     (event: 'update:close-quantity-input', value: string): void;
-    (event: 'update:execution-policy', value: FundingExecutionPolicy): void;
+    (event: 'update:executionPolicy', value: FundingExecutionPolicy): void;
     (event: 'select-close-fraction', percent: number): void;
     (event: 'submit-open'): void;
     (event: 'submit-close'): void;
@@ -966,8 +970,6 @@
     if (props.submitting) return '正在提交，请稍候。';
     if (!props.context) return '行情与交易规则加载中，请稍候。';
     if (props.context?.controlledLiveReadiness?.ready !== true) return readinessLabel.value;
-    if (props.executionPolicy === 'fok' && !positive(props.perpetualLimitPriceInput))
-      return '限价 FOK 需要先填写永续限价。';
     const sizing = props.context?.openSizing;
     if (sizing?.valid !== true) return sizing?.reason ?? '当前数量不满足交易规则。';
     const target = String(sizing?.perpetualQuantity ?? '');
@@ -1083,7 +1085,7 @@
     padding: 0 14px;
     border: 1px solid var(--strategy-border);
     border-radius: 12px;
-    background: #fff;
+    background: var(--strategy-surface);
   }
 
   .selector-chip span {
@@ -1096,7 +1098,7 @@
     padding: 0 14px;
     border: 1px solid var(--strategy-border-strong);
     border-radius: 10px;
-    background: #fff;
+    background: var(--strategy-surface);
     color: var(--strategy-text-2);
     font-weight: 700;
     cursor: pointer;
@@ -1104,7 +1106,7 @@
 
   .funding-upper-grid {
     display: grid;
-    grid-template-columns: 1.45fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr);
     gap: 12px;
   }
 
@@ -1113,7 +1115,7 @@
     padding: 16px 18px 18px;
     border: 1px solid var(--strategy-border);
     border-radius: 18px;
-    background: #fff;
+    background: var(--strategy-surface);
     box-shadow: var(--strategy-shadow-soft);
   }
 
@@ -1135,7 +1137,7 @@
     padding: 16px 18px 18px;
     border: 1px solid var(--strategy-border);
     border-radius: 18px;
-    background: #fff;
+    background: var(--strategy-surface);
     box-shadow: var(--strategy-shadow-card);
   }
 
@@ -1175,7 +1177,7 @@
     width: 28px;
     height: 28px;
     border-radius: 50%;
-    background: #f3f4f6;
+    background: var(--strategy-surface-2);
     font-weight: 800;
   }
 
@@ -1294,7 +1296,7 @@
     height: 40px;
     border: 1px solid var(--strategy-border-strong);
     border-radius: 10px;
-    background: #fff;
+    background: var(--strategy-surface);
     color: var(--strategy-text-2);
     font-weight: 700;
     cursor: pointer;
@@ -1336,7 +1338,8 @@
     padding: 0 12px;
     border: 1px solid var(--strategy-border-strong);
     border-radius: 12px;
-    background: #fff;
+    background: var(--strategy-surface);
+    color: var(--strategy-text-1);
   }
 
   .input-with-unit {
@@ -1596,8 +1599,8 @@
 
   .funding-close-table-wrap,
   .funding-abnormal {
-    border-color: #e9bcb6;
-    background: #fffaf8;
+    border-color: var(--strategy-danger);
+    background: var(--strategy-danger-soft);
   }
 
   .funding-abnormal article {
@@ -1763,7 +1766,7 @@
     padding: 14px;
     border: 1px solid var(--strategy-border-soft);
     border-radius: 12px;
-    background: var(--strategy-bg-soft, #f8faff);
+    background: var(--strategy-surface-2);
     gap: 10px;
   }
 
@@ -1786,7 +1789,7 @@
     padding: 6px 14px;
     border: 1px solid var(--strategy-border-strong);
     border-radius: 8px;
-    background: #fff;
+    background: var(--strategy-surface);
     color: var(--strategy-text-2);
     cursor: pointer;
   }

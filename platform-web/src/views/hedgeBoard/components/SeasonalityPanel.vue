@@ -1,12 +1,16 @@
 <template>
   <section class="seasonality">
     <div class="controls" role="group" aria-label="月度统计显示设置">
-      <button :aria-pressed="view === 'table'" @click="view = 'table'">月度统计</button>
+      <button :aria-pressed="view === 'table'" @click="view = 'table'">月度收益热力表</button>
       <button :aria-pressed="view === 'chart'" @click="view = 'chart'">年度走势</button>
-      <button :aria-pressed="view === 'statistics'" @click="view = 'statistics'">季节性分布</button>
-      <button :aria-pressed="view === 'cycles'" @click="view = 'cycles'">回撤周期</button>
-      <button :aria-pressed="view === 'drivers'" @click="view = 'drivers'">驱动周期</button>
-      <template v-if="view !== 'cycles' && view !== 'drivers'">
+      <button :aria-pressed="view === 'statistics'" @click="view = 'statistics'">收益分布</button>
+      <button
+        v-if="showDrawdown && !indexReference"
+        :aria-pressed="view === 'cycles'"
+        @click="view = 'cycles'"
+        >回撤与修复</button
+      >
+      <template v-if="view !== 'cycles'">
         <button v-for="years in [5, 10, 0]" :key="years" @click="preset(years)">{{
           years ? '近' + years + '年' : '全历史'
         }}</button>
@@ -89,13 +93,18 @@
       aria-label="各年度累计收益率，按日历月对齐"
     ></div>
     <SeasonalStatistics
-      v-if="view === 'statistics' && source"
-      :observations="source.observations"
+      v-if="view === 'statistics' && rows.length"
+      :observations="source?.observations ?? []"
+      :index-returns="indexReference ? { rows: selected, asOf: indexReference.updated } : undefined"
       :start="start"
       :end="end"
     />
     <DrawdownCyclePanel v-if="view === 'cycles' && source" :observations="source.observations" />
-    <MacroCyclePanel v-if="view === 'drivers'" :asset="asset" compact mode="drivers" />
+    <p v-if="indexReference" class="source">
+      标普500指数 · 月度价格收益 · 更新于 {{ indexReference.updated }} ·
+      <a :href="indexReference._canonical" target="_blank" rel="noreferrer">History of Market ↗</a>
+      <span v-if="indexReference.stale"> · 来源待更新</span>
+    </p>
     <p class="source" v-if="source"
       >{{ source.label }} · {{ source.source }} · {{ source.observations[0]?.date }} 至
       {{ source.observations.at(-1)?.date }} ·
@@ -110,27 +119,28 @@
   </section>
 </template>
 <script setup lang="ts">
-  import {
-    computed,
-    defineAsyncComponent,
-    nextTick,
-    onBeforeUnmount,
-    ref,
-    shallowRef,
-    watch,
-    type Ref,
-  } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue';
   import type { EChartsOption } from 'echarts';
   import { readSeasonalHistory, type SeasonalAsset, type SeasonalHistory } from '@/api/seasonality';
+  import { researchRequest } from '@/api/hedgeResearch';
   import { useECharts } from '@/hooks/web/useECharts';
   import { useDashboardRefresh } from '../useDashboardRefresh';
-  import { seasonalRows } from '../charts/seasonality';
+  import { indexMonthlyRows, seasonalRows } from '../charts/seasonality';
   import SeasonalStatistics from './SeasonalStatistics.vue';
   import DrawdownCyclePanel from './DrawdownCyclePanel.vue';
 
-  const MacroCyclePanel = defineAsyncComponent(() => import('../macro/MacroCyclePanel.vue'));
-
-  const props = defineProps<{ asset: SeasonalAsset }>();
+  interface IndexMonthlyReference {
+    years: Parameters<typeof indexMonthlyRows>[0];
+    updated: string;
+    _canonical: string;
+    stale?: boolean;
+  }
+  const props = withDefaults(
+    defineProps<{ asset: SeasonalAsset | 'us-spx'; showDrawdown?: boolean }>(),
+    {
+      showDrawdown: true,
+    },
+  );
   let active = true;
   let controller: AbortController | undefined;
   onBeforeUnmount(() => {
@@ -138,6 +148,7 @@
     controller?.abort();
   });
   const source = shallowRef<SeasonalHistory>(),
+    indexReference = shallowRef<IndexMonthlyReference>(),
     loading = ref(true),
     error = ref(''),
     start = ref(0),
@@ -146,7 +157,11 @@
     average = ref(false);
   const element = ref<HTMLDivElement | null>(null),
     chart = useECharts(element as Ref<HTMLDivElement>, 'light');
-  const rows = computed(() => seasonalRows(source.value?.observations || []));
+  const rows = computed(() =>
+    indexReference.value
+      ? indexMonthlyRows(indexReference.value.years, indexReference.value.updated)
+      : seasonalRows(source.value?.observations || []),
+  );
   const selected = computed(() =>
     rows.value.filter((r) => r.year >= start.value && r.year <= end.value),
   );
@@ -162,21 +177,40 @@
   });
   useDashboardRefresh(async () => {
     loading.value = true;
+    controller?.abort();
+    const current = new AbortController();
+    controller = current;
     try {
-      controller?.abort();
-      controller = new AbortController();
-      const result = await readSeasonalHistory(props.asset, controller.signal);
-      if (!active) return;
-      source.value = result;
+      if (props.asset === 'us-spx') {
+        const board = await researchRequest<{
+          sp_monthly?: IndexMonthlyReference;
+          sources?: { id: string; status: string }[];
+        }>({ method: 'GET', url: '/research/reference-boards/stocks', signal: current.signal });
+        if (!active || current.signal.aborted) return;
+        if (
+          !board.sp_monthly?.years.length ||
+          !/^\d{4}-\d{2}-\d{2}/.test(board.sp_monthly.updated)
+        ) {
+          throw new Error('Missing index monthly reference');
+        }
+        indexReference.value = {
+          ...board.sp_monthly,
+          stale: board.sources?.find(({ id }) => id === 'sp_monthly')?.status !== 'ready',
+        };
+      } else {
+        const result = await readSeasonalHistory(props.asset, current.signal);
+        if (!active || current.signal.aborted) return;
+        source.value = result;
+      }
       if (!start.value) {
         start.value = rows.value[0]?.year || 0;
         end.value = rows.value.at(-1)?.year || 9999;
       }
       error.value = '';
     } catch {
-      if (active) error.value = '价格历史读取失败，请刷新重试';
+      if (active && !current.signal.aborted) error.value = '价格历史读取失败，请刷新重试';
     } finally {
-      if (active) loading.value = false;
+      if (active && !current.signal.aborted) loading.value = false;
     }
   });
   const fmt = (v: number | null) => (v == null ? '—' : `${v.toFixed(2)}%`);
@@ -197,9 +231,11 @@
     async () => {
       await nextTick();
       if (view.value !== 'chart' || !selected.value.length) return;
-      const days = Array.from({ length: 366 }, (_, i) =>
-        new Date(Date.UTC(2000, 0, i + 1)).toISOString().slice(5, 10),
-      );
+      const days = indexReference.value
+        ? Array.from({ length: 12 }, (_, i) => `${String(i + 1).padStart(2, '0')}-01`)
+        : Array.from({ length: 366 }, (_, i) =>
+            new Date(Date.UTC(2000, 0, i + 1)).toISOString().slice(5, 10),
+          );
       const sessions = new Map(source.value?.tradingDates?.map((date, i) => [date, i]));
       const yearlyChunks = selected.value
         .filter((r) => r.curve.length)
@@ -216,7 +252,7 @@
                 previousSession !== undefined && nextSession !== undefined
                   ? nextSession - previousSession > 1
                   : Date.parse(to) - Date.parse(from) > 7 * 86400000;
-              if (hasGap) chunks.push([]);
+              if (hasGap && !indexReference.value) chunks.push([]);
             }
             chunks.at(-1)!.push(p);
           }

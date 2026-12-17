@@ -558,6 +558,60 @@ async def refresh_new_market_rows() -> None:
             _LOGGER.warning("A-share layout backfill failed: %s", type(exc).__name__)
 
 
+def _refresh_limit_artifacts_once(trade_date: str) -> None:
+    from app.research_limit_board import archived_limit_dates, limit_board_ready, refresh_limit_board
+    from app.research_limit_sector_reference import (
+        ready_limit_sector_reference,
+        refresh_limit_sector_reference,
+    )
+
+    try:
+        if not limit_board_ready(trade_date):
+            refresh_limit_board(through=trade_date)
+    except Exception:
+        _LOGGER.warning("A-share limit board refresh failed for %s", trade_date, exc_info=True)
+
+    # Repair rankings only for days with a completed limit-board archive.  The
+    # provider may publish the board archive after the calendar close.  Asking
+    # for the current day before that point can return a valid-looking empty
+    # ranking and would otherwise freeze an incomplete snapshot as ready.
+    for day in sorted(archived_limit_dates(), reverse=True):
+        if day > trade_date:
+            continue
+        try:
+            if not ready_limit_sector_reference(day):
+                refresh_limit_sector_reference(day)
+        except Exception:
+            _LOGGER.warning("A-share sector rankings refresh failed for %s", day, exc_info=True)
+
+
+def _latest_closed_limit_day(now: datetime | None = None) -> str | None:
+    local = (now or datetime.now(UTC)).astimezone(_CHINA)
+    try:
+        with read_only_connection() as db:
+            calendar = calendar_snapshot(db, local.date().isoformat())
+    except Exception:
+        _LOGGER.warning("Limit artifact calendar unavailable", exc_info=True)
+        return None
+    days = [day for day in (calendar or {}).get("days", []) if day <= local.date().isoformat()]
+    if local.time() < time(15, 35) and days and days[-1] == local.date().isoformat():
+        days.pop()
+    return days[-1] if days else None
+
+
+async def _run_limit_artifact_periodic(interval_seconds: float) -> None:
+    while True:
+        try:
+            day = await asyncio.to_thread(_latest_closed_limit_day)
+            if day:
+                await asyncio.to_thread(_refresh_limit_artifacts_once, day)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.warning("Limit artifact periodic refresh failed", exc_info=True)
+        await asyncio.sleep(max(60.0, interval_seconds))
+
+
 async def refresh_a_share_research(*, force: bool = False) -> str:
     """Collect once, then atomically publish snapshots, histories and run status."""
     if not force and not _scheduled_refresh_due():
@@ -682,6 +736,7 @@ async def refresh_a_share_research(*, force: bool = False) -> str:
                 dashboard.breadth.meta.message = "全市场收盘报价尚未完成更新"
             if not close_window_open and dashboard.emotion.meta.status == "ready":
                 dashboard.emotion.meta.status = "partial"
+                dashboard.emotion.meta.source_timestamp = dashboard.emotion.meta.fetched_at
                 dashboard.emotion.meta.message = "等待收盘数据完成更新"
             _crowding(
                 dashboard,
@@ -949,6 +1004,7 @@ async def refresh_a_share_research(*, force: bool = False) -> str:
                     trade_date=trade_date,
                     status=status,
                     message=refresh_message,
+                    retain_closed_snapshots=not spots_closed,
                 )
             return status
         except asyncio.CancelledError:
@@ -976,11 +1032,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
         return
     task = asyncio.create_task(_run_periodic(settings.research_refresh_interval_seconds))
+    limit_task = asyncio.create_task(
+        _run_limit_artifact_periodic(settings.research_refresh_interval_seconds)
+    )
     try:
         yield
     finally:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        limit_task.cancel()
+        await asyncio.gather(task, limit_task, return_exceptions=True)
 
 
 def _next_refresh_delay(

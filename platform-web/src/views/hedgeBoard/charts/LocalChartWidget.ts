@@ -7,7 +7,7 @@ import {
 } from 'vue';
 
 import { type LocalWidgetKey, type WidgetConfig } from '../nativeData/dashboardClean';
-import { getMacroDashboardV1 } from '@/api/hedgeResearch';
+import { getCryptoDashboardV1, getMacroDashboardV1 } from '@/api/hedgeResearch';
 import { getWeeklySupplement } from '@/api/platform/weeklyIndicators';
 
 const PanelLoading = defineComponent({
@@ -61,7 +61,11 @@ const StandingRepoPanel = lazyPanel(() => import('../macro/StandingRepoPanel.vue
 const BitcoinHalvingPanel = lazyPanel(() => import('../components/BitcoinHalvingPanel.vue'));
 const GoldOpenInterestPanel = lazyPanel(() => import('../components/GoldOpenInterestPanel.vue'));
 const UrpdPanel = lazyPanel(() => import('../components/UrpdPanel.vue'));
+const BitcoinBalanceHistoryPanel = lazyPanel(
+  () => import('../components/BitcoinBalanceHistoryPanel.vue'),
+);
 const OptionExposurePanel = lazyPanel(() => import('../components/OptionExposurePanel.vue'));
+const DeribitInterestPanel = lazyPanel(() => import('../components/DeribitInterestPanel.vue'));
 const TreasuryWeeklyChartPanel = lazyPanel(
   () => import('../components/TreasuryWeeklyChartPanel.vue'),
 );
@@ -70,7 +74,6 @@ const OptionsDistributionPanel = lazyPanel(
   () => import('../components/OptionsDistributionPanel.vue'),
 );
 const StablecoinPanel = lazyPanel(() => import('../components/StablecoinPanel.vue'));
-const SeasonalityPanel = lazyPanel(() => import('../components/SeasonalityPanel.vue'));
 const WgcEtfFlowPanel = lazyPanel(() => import('../components/WgcEtfFlowPanel.vue'));
 
 const externalGoldResearch = {
@@ -377,7 +380,7 @@ export default defineComponent({
           case 'macro-treasury-issuance':
             return h(MacroSeriesChart, { groupId: 'treasuryIssuance', unitLabel: 'USD' });
           case 'macro-net-liquidity':
-            return h(NetLiquidityPanel);
+            return h(NetLiquidityPanel, { formula: props.widget.subtitle });
           case 'macro-nfci':
             return h(MacroSeriesChart, { groupId: 'financialConditions', unitLabel: 'index' });
           case 'macro-vix':
@@ -440,6 +443,17 @@ export default defineComponent({
             });
           case 'macro-treasury-details':
             return h(TreasuryComparisonPanel);
+          case 'macro-fed-hawk-dove':
+            return h(MacroSeriesChart, {
+              groupId: 'fedHawkDove',
+              initiallyHiddenSeriesIds: [
+                'fed_hawk_dove_flow',
+                'fed_hawk_dove_dispersion',
+                'fed_hawk_dove_fomc',
+                'fed_hawk_dove_official_risk',
+                'fed_hawk_dove_sep_risk',
+              ],
+            });
           case 'macro-treasury-spreads':
             return h(MacroSeriesChart, { groupId: 'treasuryTermSpreads' });
           case 'macro-dxy':
@@ -500,22 +514,38 @@ export default defineComponent({
               unitLabel: 'USD/share',
             });
           case 'crypto-deribit-metrics':
-            return h(MacroSeriesChart, { dataDomain: 'crypto', groupId: 'deribitOptions' });
+            return h(DeribitInterestPanel);
           case 'crypto-dvol':
             return h(MacroSeriesChart, { dataDomain: 'crypto', groupId: 'dvol', unitLabel: '%' });
           case 'crypto-etf-premium':
             return h('div', { class: 'local-widget-stack' }, [
-              h(MacroSeriesChart, { dataDomain: 'crypto', groupId: 'etfPremium', unitLabel: '%' }),
+              h(MacroSeriesChart, {
+                dataDomain: 'crypto',
+                groupId: 'etfPremium',
+                initiallyHiddenSeriesIds: ['bitb_premium_discount', 'hodl_premium_discount'],
+                rightAxisSeriesIds: ['binance_btc_spot'],
+                loadSeries: async () => {
+                  const { groups } = await getCryptoDashboardV1(
+                    ['etfPremium', 'binanceSpot'],
+                    'ibit_premium_discount,bitb_premium_discount,hodl_premium_discount,binance_btc_spot',
+                  );
+                  const btc = groups.binanceSpot?.find(
+                    ({ seriesId }) => seriesId === 'binance_btc_spot',
+                  );
+                  const premiums = groups.etfPremium ?? [];
+                  return btc
+                    ? [...premiums, { ...btc, label: 'BTC 价格', unit: 'USDT' }]
+                    : premiums;
+                },
+              }),
               h(
                 'small',
                 { style: { color: '#64748b', padding: '0 12px' } },
-                'IBIT / BITB / HODL 发行方公布的折溢价。各基金 NAV 定价窗口与数据日期可能不同。',
+                '各基金 NAV 定价窗口与数据日期可能不同。',
               ),
             ]);
           case 'crypto-gex-deribit':
-            return h(OptionExposurePanel, { market: 'deribit' });
-          case 'crypto-gex-ibit':
-            return h(OptionExposurePanel, { market: 'ibit' });
+            return h(OptionExposurePanel);
           case 'crypto-eth-reserves':
             return h(MacroSeriesChart, {
               dataDomain: 'crypto',
@@ -536,10 +566,6 @@ export default defineComponent({
             });
           case 'gold-open-interest':
             return h(GoldOpenInterestPanel);
-          case 'gold-seasonality':
-            return h(SeasonalityPanel, { asset: 'gold' });
-          case 'btc-seasonality':
-            return h(SeasonalityPanel, { asset: 'btc' });
           case 'crypto-halving-cycles':
             return h(BitcoinHalvingPanel);
           case 'crypto-correlations':
@@ -547,11 +573,18 @@ export default defineComponent({
           case 'gold-borrow-fee':
             return h(MacroSeriesChart, { dataDomain: 'commodity', groupId: 'gldBorrow' });
           case 'crypto-coinbase-premium':
-            return h(MacroSeriesChart, {
-              dataDomain: 'crypto',
-              groupId: 'coinbasePremium',
-              unitLabel: '%',
-            });
+            return h('div', { class: 'local-widget-stack' }, [
+              h(MacroSeriesChart, {
+                dataDomain: 'crypto',
+                groupId: 'coinbasePremium',
+                unitLabel: '%',
+              }),
+              h(
+                'small',
+                { style: { color: '#526579', lineHeight: '1.65' } },
+                '溢价（%）＝［Coinbase BTC/USD ÷（Binance BTC/USDT × Coinbase USDT/USD）− 1］× 100。三项均取同一 UTC 日的已收盘现货价格。正值表示 Coinbase 较贵，负值表示较便宜。',
+              ),
+            ]);
           case 'crypto-margin-rate':
             return h(MacroSeriesChart, {
               dataDomain: 'crypto',
@@ -561,22 +594,15 @@ export default defineComponent({
           case 'crypto-urpd':
             return h(UrpdPanel);
           case 'crypto-address-distribution':
-            return h(MacroSeriesChart, {
-              dataDomain: 'crypto',
-              groupId: 'addressDistribution',
-              presentation: 'distribution',
-            });
+            return h(BitcoinBalanceHistoryPanel);
           case 'crypto-treasuries':
-            return h(MacroSeriesChart, {
+            return h(MacroChartViews, {
+              label: '上市公司 BTC 持仓视图',
               dataDomain: 'crypto',
-              groupId: 'treasuries',
-              presentation: 'distribution',
-            });
-          case 'crypto-strategy-holdings':
-            return h(MacroSeriesChart, {
-              dataDomain: 'crypto',
-              groupId: 'strategyHoldings',
-              unitLabel: 'BTC',
+              views: [
+                { groupId: 'treasuries', label: '持仓分布', presentation: 'distribution' },
+                { groupId: 'strategyHoldings', label: 'Strategy BTC 持仓', unitLabel: 'BTC' },
+              ],
             });
           case 'gold-comex-inventory':
             return h(MacroSeriesChart, {
@@ -586,18 +612,12 @@ export default defineComponent({
               independentAxes: true,
             });
           case 'crypto-cny-usdt':
-            return h('div', [
-              h(MacroSeriesChart, {
-                dataDomain: 'crypto',
-                groupId: 'cnyUsdt',
-                unitLabel: '人民币 / 美元或USDT',
-              }),
-              h(
-                'p',
-                { style: { fontSize: '12px', color: '#64748b', padding: '0 12px' } },
-                'USD/CNH 为离岸汇率；OKX 为用户买入/卖出 USDT 的人民币广告价，按1万元档位、全部支付方式、前5个有效广告中位价统计，非成交价。每日保留最新快照，历史自接入日起积累。',
-              ),
-            ]);
+            return h(MacroSeriesChart, {
+              dataDomain: 'crypto',
+              groupId: 'cnyUsdt',
+              preferredSeriesIds: ['usdcnh', 'okx_usdt_cny_buy'],
+              unitLabel: '人民币 / 美元或USDT',
+            });
           case 'crypto-stablecoins':
             return h(StablecoinPanel);
           case 'crypto-fear-greed':
@@ -671,7 +691,12 @@ export default defineComponent({
             return h(MacroChartViews, {
               label: '短期利率走廊视图',
               views: [
-                { groupId: 'rateCorridor', label: '利率走廊', unitLabel: '%' },
+                {
+                  groupId: 'rateCorridor',
+                  label: '利率走廊',
+                  unitLabel: '%',
+                  initiallyHiddenSeriesIds: ['iorb', 'on_rrp_award', 'tgcr', 'bgcr'],
+                },
                 { groupId: 'fundingSpreads', label: '资金利差', unitLabel: 'bp' },
               ],
             });

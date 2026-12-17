@@ -30,10 +30,10 @@ export function offsetDescription(offset: number, level: FlowLevel): string {
   return offset ? `${offset > 0 ? '后移' : '前移'}${Math.abs(offset)}${offsetUnit(level)}` : '';
 }
 export const indexChoices = [
-  { key: 'hs300', label: '沪深300', color: '#d18a30' },
-  { key: 'csi1000', label: '中证1000', color: '#336fcc' },
-  { key: 'star50', label: '科创50', color: '#9561bd' },
-  { key: 'chinext', label: '创业板指', color: '#138975' },
+  { key: 'hs300', label: '沪深300' },
+  { key: 'csi1000', label: '中证1000' },
+  { key: 'star50', label: '科创50' },
+  { key: 'chinext', label: '创业板指' },
 ];
 export const numeric = (value: unknown): number | null =>
   value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
@@ -259,7 +259,7 @@ export function flowChartOption(
         data: rows.map((r) => r.cumulative),
         showSymbol: false,
         connectNulls: false,
-        itemStyle: { color: '#243648' },
+        itemStyle: { color: '#d97706' },
         lineStyle: { width: 2 },
       },
       ...indexChoices
@@ -271,7 +271,7 @@ export function flowChartOption(
           data: rows.map((r) => r.prices[item.key] ?? null),
           showSymbol: false,
           connectNulls: false,
-          itemStyle: { color: item.color },
+          itemStyle: { color: '#171717' },
           lineStyle: { width: 1.6 },
         })),
     ],

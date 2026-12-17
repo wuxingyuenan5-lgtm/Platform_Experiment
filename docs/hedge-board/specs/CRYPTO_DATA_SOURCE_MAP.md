@@ -6,10 +6,10 @@
 
 | 主题 | 来源 | 说明 |
 |---|---|---|
-| BTC / ETH 现货、资金费率、未平仓量、永续基差 | Binance | 单一 Venue 观察，必须明确标识为 Binance 而非全市场 Aggregate。现货采用已收盘 UTC 日线；衍生品保留各自结算语义。 |
+| BTC / ETH 现货、资金费率、未平仓量、永续基差 | Binance | 单一 Venue 观察，必须明确标识为 Binance 而非全市场 Aggregate。现货采用已收盘 UTC 日线；资金费率按 UTC 日汇总已公布的永续结算费率。未平仓量沿用 REST 日末小时快照，较早日期由 Binance Vision USDⓈ-M 日度 metrics 归档补齐，名义额以 USDT 展示。归档采用对应 23:00 UTC 的有效观测，重复同值合并，无法核验留空。 |
 | 已接通的加密 Market Detail 历史 | 明确标注的公开来源 | 与当前值使用同一可追溯口径；总市值或市占率缺可靠历史时不可用。 |
 | BTC / ETH 现货 ETF 资金流 | Farside UK（`/btc/`、`/eth/`；直连受上游 403 时经 Jina Reader 读取同一公开页面）+ 策略共享 Bybit 现货 UTC 日收盘价 | 后端日度抓取 Farside 美元流量并按同日 Bybit 收盘价换算为 BTC/ETH 币本位落库；保留原始美元流量；换算及图表价格复用策略共享现货库，不再由 ETF 生产器重复抓取或逐 ticker 存储价格。旧合约价格与币数不作为现货口径依据。BTC 使用 `crypto_etf_flow`，ETH 使用 `crypto_eth_etf_flow`；不是全市场资金流。价格源暂不可用时保留美元原值并在下一次刷新补换算，不以零值替代缺失。|
-| BTC ATM IV 期限结构与历史 | Deribit | 使用 BTC ATM IV、指数价及 DVOL；按到期日和抓取时间保留历史，缺失时不可用。 |
+| BTC ATM IV 期限结构与历史 | Deribit | 使用 Deribit 原生期权链的 BTC ATM IV，另保留指数价及 DVOL。历史用同一日历窗口比较四档期限，未采集或没有合适到期日的区间保留缺口；可从同日归档的原生期权链和指数价补缺。 |
 | BTC Seasonal Chart | TradingView，symbol=`BTCUSD` | “链上成本、周期与研究跟踪”中的轻量外部跳转按钮；点击后在新标签页打开 Seasonal Chart，数据与交互由 TradingView 页面负责，本地看板不挂载图表组件。 |
 | BTC 分时累计波动与价格叠加（拥有数据集） | 策略研究共享 Bybit 高精度闭合成交 K 线（`BTCUSDT:linear:trade`） | 策略模块独占原始高精度行情归档；对冲看板后端从共享投影提取并采样为 15 分钟/1 小时/4 小时输出，按 UTC 亚洲/欧洲/美洲盘口计算带符号累计相对波动，并以每日首个美洲盘有效收盘价生成价格线。只持久化小型派生读模型，不重复存储原始行情；不与 Seasonal Chart 卡混用。 |
 
@@ -34,9 +34,10 @@
 
 - 稳定币：DefiLlama `stablecoincharts/all`，汇总 `totalCirculatingUSD`，保留每日原值。
 - 恐惧贪婪：Alternative.me 官方 API，0–100，页面紧邻数据注明来源。
-- Deribit：BTC option book summary 的 Call/Put OI 与 Put/Call 比率；单一交易所快照，历史从接入日积累，ATM IV 原链路保留。
+- Deribit：BTC option book summary 的 Call/Put OI 与 Put/Call 比率自 2026-10-02 UTC 起积累。持仓图默认显示比率和 Binance BTC/USDT 日收盘价，Call/Put OI 可单独打开。期权分布按 UTC 日期选择原始快照。2026-10-02 至 10-21 的回补快照缺少同期指数价，到期图按看涨／看跌持仓汇总。
 - BTC DVOL 主图读取独立生产端的完整 UTC 日收盘历史；按官方 OHLC 第五项取 close，逐页处理 continuation，排除未闭合当日，保留缺失值和原始响应。[Deribit 字段定义](https://docs.deribit.com/api-reference/market-data/public-get_volatility_index_data)。原小时历史接口同步修正 close 字段、分页及不必要的两位小数截断。
-- BitcoinTreasuries：可公开读取的上市公司持仓样本及 Strategy；采集日不冒充统一披露日，不能由样本余额变化推成财库周净流入。
+- 上市公司 BTC 持仓分布以 CoinStats 公司榜单为准，排除政府。持仓快照按来源更新日期保存，最近披露变动按披露日期存档。切换日前的历史余额使用 CoinStats 的上游 CoinGecko 逐公司历史接口，按实际返回日期保存，空缺留空。BitcoinTreasuries 保留为参考链接。Strategy 独立图保留官方披露历史，并用 CoinStats 快照接续来源切换后的变化。
+- BTC 和 ETH 财库各用一张表展示公司持仓、每枚币的美元平均成本、最新披露增减及其日期。公司历史余额与披露变动在对应行内按日期展开。平均成本和变动采用 CoinStats 的已披露字段，缺失字段留空。
 - Strategic ETH Reserve：只纳入 ACTIVE 实体，排除未审/停用记录；保留原始更新时间与 PUBLIC_REPORT / SELF_REPORTED / WALLET_TRACKING 标识。旧披露仍可 stale，抓取成功不代表所有实体当日披露。
 - BGeometrics URPD：UTXO 最后移动价格分桶及 BTC 数量；这是链上价格分布，非已证实的投资者成本。生产端校验全部区间后发布，priceLower / priceUpper 原生数值边界贯穿 JSON、DuckDB 和 API；页面按价格比例绘制柱状图，保留键盘查看与数据表，缺失量不画作零。
 - STRC：Yahoo 交易所日线价格，不冒充实时 ATM 发行额或收益率；最新交易日可能未收盘。
@@ -55,8 +56,10 @@
 
 - BTC ETF 折溢价覆盖 IBIT、BITB、HODL。IBIT：从 iShares 产品页公开图表取得逐日序列，并与页面最新日期/数值核对；沿用发行方展示的小数精度，原始高精度字段和页面保留在归档。真实历史目前从 2025-01-02 开始，未补造更早记录；当前日以后不发布。该指标为收盘价相对 NAV 的百分比，NAV 的比特币定价窗口与收盘时点不同，不能当作无风险套利空间或全市场 ETF 聚合。
 
-- BITB：Bitwise 公开产品页 premiumDiscount 图表；采用折溢价自身日期，比例与百分数交叉核对。HODL：VanEck 官方 historical-prices XLSX 的 `% Premium/Discount`，保留公布百分数，不以舍入后的 NAV/价格重算；排除上市前及空成交量日期，保留源站零成交量日期。三只基金独立展示，不合成全市场值。
-- GEX：Deribit public instrument/book summary 推导远期 Gamma；Cboe IBIT 公开延迟期权链使用公布 Gamma、标准 100 股乘数。Call 正 / Put 负仅为 OI 敞口代理；显示纳入合约和 OI 覆盖，缺失隐波合约排除，报价/OI 日期未知时明确标识。支持到期日、近价/全行权价和数据表；完整方法、保存路径及刷新时效见 RESEARCH_DATA 合同。
+- BITB：Bitwise 公开产品页 premiumDiscount 图表；采用折溢价自身日期，比例与百分数交叉核对。HODL：VanEck 官方 historical-prices XLSX 的 `% Premium/Discount`，保留公布百分数，不以舍入后的 NAV/价格重算；排除上市前及空成交量日期，保留源站零成交量日期。三只基金独立展示，不合成全市场值。默认显示 IBIT 折溢价，BITB 与 HODL 可通过图例开启。黑色 BTC 价格线使用现有 Binance BTC/USDT 现货日线，右轴单位为 USDT。
+- Gamma：同卡切换 Deribit BTC 和 IBIT。Deribit 近期快照在六小时任务开头采集并发布，Tardis 月初快照可按 UTC 日期选择，使用同一远期 Gamma 模型。IBIT 默认显示通过本地 CSV 导入的 FlowMonkey 美股交易日日终净 Gamma，另可切换 Cboe 逐合约归档，最后归档为 2026-11-17 UTC。
+- Tardis Deribit：用每月 1 日 12:00 UTC 前的实际行情回放补充 BTC 期权分布、Gamma、四档 ATM IV、Call／Put OI 和 Put／Call OI 比率。IV 和持仓曲线在同一个时间轴用圆点显示月初实际观测，日度缺口断线。ByKaranteli 的公开 Git 归档补充 2026-08-06 至 09-10 的 Deribit 日度看涨、看跌 OI 及其比率，同日优先用已有的原生观测。
+- BTC 地址分档持仓从 Bitview 全链数据按 UTC 周日取样，自 2009-01-04 起覆盖六档 BTC 持有量。ChainQuery 数据可以独立切换查看。
 
 
-- 离岸人民币与 OKX 买卖U价：USD/CNH 复用宏观已有 Choice 日度序列；USDT/CNY 读取 [OKX公开人民币广告](https://www.okx.com/zh-hans/p2p-markets/cny/buy-usdt)及其公开 books 接口，不使用账户、订单或交易权限。1万元CNY档位、全部支付方式，最低5个有效卖出广告的中位价作为用户买U价，最高5个有效买入广告的中位价作为用户卖U价；资格不足不发布替代价。原始广告响应逐次保留，日度最新快照写入既有数据库；前史无法验证，不补造。方向、筛选、失败和时效规则见研究数据合同。
+- 离岸人民币与 OKX 买U价：USD/CNH 复用宏观已有 TradingView 日线归档和 Yahoo Finance 日度更新；USDT/CNY 读取 [OKX公开人民币广告](https://www.okx.com/zh-hans/p2p-markets/cny/buy-usdt)及其公开 books 接口，不使用账户、订单或交易权限。1万元CNY档位、全部支付方式，最低5个有效卖出广告的中位价作为用户买U价，最高5个有效买入广告的中位价作为用户卖U价；资格不足不发布替代价。原始广告响应逐次保留，日度最新快照写入既有数据库；前史无法验证，不补造。图中展示离岸人民币与买U价，卖U价继续采集和入库。方向、筛选、失败和时效规则见研究数据合同。

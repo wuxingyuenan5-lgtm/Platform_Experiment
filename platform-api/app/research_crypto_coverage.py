@@ -1,9 +1,9 @@
 """Read-only coverage inventory for the crypto research entry points."""
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 import json
 import sqlite3
 
-from app.research_overseas_repository import read_iv_snapshot_dates
+from app.research_overseas_repository import read_etf_flow, read_iv_snapshot_dates
 from app.research_local_data import hedge_board_data_root
 
 
@@ -11,7 +11,7 @@ SERIES = {
     '市场价格': ['binance_btc_spot', 'binance_eth_spot', 'btc_dvol'],
     '衍生品': ['binance_btc_funding', 'binance_eth_funding', 'binance_btc_open_interest', 'binance_eth_open_interest', 'bybit_usdt_borrow', 'coinbase_premium'],
     '资金面': ['stablecoin_market_cap', 'treasury_strategy', 'strc_close'],
-    '链上与周期': ['btc_address_chainquery_whale', 'btc_halving_2024'],
+    '链上与周期': ['btc_address_balance_whale', 'btc_halving_2024'],
 }
 
 
@@ -70,6 +70,19 @@ def crypto_coverage_checks(now):
             source='Deribit public option book summary', producer='Platform API overseas refresh',
             storage='SQLite / research_a_share_history / crypto_iv_snapshot',
             endpoints=['/research/crypto/iv-snapshot', '/research/crypto/iv-history']))
+        etf = []
+        today_utc = now.astimezone(UTC).date().isoformat()
+        for asset in ('btc', 'eth'):
+            days = read_etf_flow(asset=asset)['days']
+            etf.append({'asset': asset.upper(), 'flowSessions': len(days),
+                'missingPriceDates': [row['date'] for row in days
+                    if row['date'] < today_utc and row.get('price') is None],
+                'missingTotalDates': [row['date'] for row in days if row.get('totalFlow') is None]})
+        incomplete = any(not row['flowSessions'] or row['missingPriceDates'] or row['missingTotalDates'] for row in etf)
+        results.append(check('crypto.coverage.etf', '现货 ETF 资金流与参考价格', '加密研究数据',
+            'warning' if incomplete else 'healthy',
+            '已有资金流交易日存在空值或无历史' if incomplete else '已有资金流交易日的总额与参考收盘价齐备',
+            records=etf))
         return results
     except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
         return [check('crypto.coverage.inventory', '加密历史覆盖检查', '加密研究数据', 'error', '覆盖检查未完成', error=str(exc))]

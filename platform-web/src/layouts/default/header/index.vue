@@ -1,6 +1,25 @@
 <template>
   <Layout.Header style="padding: 0 28px" :class="getHeaderClass">
     <div :class="`${prefixCls}-left`">
+      <button
+        v-if="getIsMobile"
+        class="lake-menu"
+        type="button"
+        aria-label="主菜单"
+        :aria-expanded="!getCollapsed"
+        @click="setMenuSetting({ collapsed: !getCollapsed })"
+      >
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 20 20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+        >
+          <path d="M2 4h16M2 10h16M2 16h16" />
+        </svg>
+      </button>
       <AppLogo :showTitle="true" theme="light" />
     </div>
 
@@ -14,6 +33,7 @@
     </div>
 
     <div :class="`${prefixCls}-action justify-end`">
+      <BrandControls />
       <AppSearch v-if="getShowSearch" :class="`${prefixCls}-action__item `" />
 
       <ErrorAction v-if="getUseErrorHandle" :class="`${prefixCls}-action__item error-action`" />
@@ -44,6 +64,7 @@
   import { computed, unref } from 'vue';
 
   import { AppLocalePicker, AppLogo, AppSearch } from '@/components/Application';
+  import BrandControls from '@/components/Brand/BrandControls.vue';
   import { SettingButtonPositionEnum } from '@/enums/appEnum';
   import { MenuModeEnum, MenuSplitTyeEnum } from '@/enums/menuEnum';
   import { useHeaderSetting } from '@/hooks/setting/useHeaderSetting';
@@ -70,7 +91,7 @@
     fixed: propTypes.bool,
   });
   const { prefixCls } = useDesign('layout-header');
-  const { getShowTopMenu, getSplit } = useMenuSetting();
+  const { getShowTopMenu, getSplit, getCollapsed, setMenuSetting } = useMenuSetting();
   const { getUseErrorHandle, getShowSettingButton, getSettingButtonPosition } = useRootSetting();
 
   const { getHeaderTheme, getShowFullScreen, getShowNotice, getShowHeader, getShowSearch } =

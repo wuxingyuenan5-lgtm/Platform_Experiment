@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -66,6 +67,39 @@ def test_iv_recovery_requires_measured_complete_day_and_preserves_lineage(overse
         row = db.execute("SELECT payload_json FROM research_a_share_history WHERE dataset='crypto_iv_snapshot' AND entity_code='3M'").fetchone()
         payload = json.loads(row[0])
     assert payload['recoveredFrom'] == 'crypto_iv_term' and payload['expiry'] == '2026-11-27'
+
+
+def test_iv_recovery_replays_a_paired_archive_and_only_fills_absent_observations(
+    overseas_db, seed_run, monkeypatch
+):
+    import json
+
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(overseas_db))
+    day = "2026-12-10"
+    captured = datetime(2026, 12, 9, 22, 30, tzinfo=UTC)
+    rows = [
+        {"instrument_name": symbol, "creation_timestamp": int(captured.timestamp() * 1000),
+         "mark_iv": iv}
+        for symbol, iv in [("BTC-1JAN27-50000-C", 62), ("BTC-26MAR27-50000-P", 67)]
+    ]
+    for folder, observed, result in [
+        ("deribit_distribution", captured, rows),
+        ("deribit_index", captured + timedelta(seconds=1), {"index_price": 50000}),
+    ]:
+        directory = overseas_db / "raw/research" / folder
+        directory.mkdir(parents=True)
+        file = directory / observed.strftime("%Y%m%dT%H%M%S%fZ.json")
+        file.write_text(json.dumps({"result": result}), encoding="utf-8")
+    run = seed_run("overseas-crypto_iv-archive-test")
+    assert asyncio.run(refresh._recover_recent_iv(run, "2026-12-11")) == 2
+    point = {"tenor": "1M", "expiry": "2027-01-01", "daysToExpiry": 22, "strike": 50000, "iv": 99}
+    repository.write_iv_snapshot(
+        run, day, {"observedAt": day, "index": 51000, "tenors": [point]},
+        source="Deribit", missing_only=True,
+    )
+    actual = repository.read_iv_snapshot_latest()
+    assert actual["observedAt"] == day and actual["index"] == 50000
+    assert {p["tenor"]: p["iv"] for p in actual["tenors"]} == {"1M": 62, "3M": 67}
 
 
 # ---------------------------------------------------------------------------
@@ -475,6 +509,24 @@ def test_refresh_keeps_fedwatch_hourly_cadence_before_0600(overseas_db, monkeypa
     assert called["n"] == 1
 
 
+@pytest.mark.unit
+def test_pre0600_cancelled_error_stops_periodic_followups(monkeypatch) -> None:
+    called: list[str] = []
+
+    async def _cancelled(*_args, **_kwargs):
+        called.append("refresh")
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(refresh, "_overseas_refresh_due", lambda: False)
+    monkeypatch.setattr(refresh, "_REFRESH_LOCK", asyncio.Lock())
+    monkeypatch.setattr(refresh, "_collect_fedwatch", _cancelled)
+    monkeypatch.setattr(refresh, "refresh_macro_expectations", lambda: called.append("macro"))
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(refresh._run_periodic(60))
+    assert called == ["refresh"]
+
+
 # ---------------------------------------------------------------------------
 # 3. 失败保留语义
 # ---------------------------------------------------------------------------
@@ -631,13 +683,83 @@ def test_one_failed_source_does_not_block_the_others(overseas_db, monkeypatch) -
         },
     )
 
-    assert asyncio.run(refresh.refresh_overseas(force=True)) == "error"
+    assert asyncio.run(refresh.refresh_overseas(force=True)) == "partial"
 
     # Ethereum ETF 源成功落库
     assert repository.read_etf_flow(14)["days"][0]["flows"]["IBIT"] == 12.5
     assert repository.read_etf_flow(14, "eth")["days"][0]["flows"]["ETHA"] == 12.5
     # IV 源成功落库
     assert repository.read_iv_snapshot_latest()["tenors"][0]["iv"] == 36.7
+
+
+@pytest.mark.unit
+def test_overseas_refresh_aggregates_partial_primary_status(overseas_db, monkeypatch) -> None:
+    monkeypatch.setattr(refresh, "_overseas_refresh_due", lambda: True)
+    monkeypatch.setattr(refresh, "_REFRESH_LOCK", asyncio.Lock())
+
+    async def _partial(_force: bool, *_args):
+        return "partial", "missing recent observations"
+
+    async def _ready(*_args):
+        return "ready", ""
+
+    monkeypatch.setattr(refresh, "_collect_fedwatch", _partial)
+    monkeypatch.setattr(refresh, "_collect_etf_flow", _ready)
+    monkeypatch.setattr(refresh, "_collect_deribit_iv", _ready)
+    monkeypatch.setattr(refresh, "_refresh_cumulative_with_lock", _ready)
+
+    assert asyncio.run(refresh.refresh_overseas(force=True)) == "partial"
+
+
+@pytest.mark.unit
+def test_overseas_refresh_is_error_only_when_all_primary_sources_fail(overseas_db, monkeypatch) -> None:
+    monkeypatch.setattr(refresh, "_overseas_refresh_due", lambda: True)
+    monkeypatch.setattr(refresh, "_REFRESH_LOCK", asyncio.Lock())
+
+    async def _fail(*_args):
+        raise RuntimeError("source down")
+
+    monkeypatch.setattr(refresh, "_collect_fedwatch", _fail)
+    monkeypatch.setattr(refresh, "_collect_etf_flow", _fail)
+    monkeypatch.setattr(refresh, "_collect_deribit_iv", _fail)
+    monkeypatch.setattr(refresh, "_refresh_cumulative_with_lock", _fail)
+    assert asyncio.run(refresh.refresh_overseas(force=True)) == "error"
+
+
+@pytest.mark.unit
+def test_cumulative_write_lock_covers_only_publication_including_cancellation(monkeypatch) -> None:
+    lock = asyncio.Lock()
+    monkeypatch.setattr(refresh, "RESEARCH_DB_WRITE_LOCK", lock)
+    started, release = threading.Event(), threading.Event()
+
+    def prepare():
+        assert not lock.locked()
+        return {"points": [], "rebuilt": set(), "failures": []}
+
+    def commit(_prepared):
+        assert lock.locked()
+        started.set()
+        assert release.wait(5)
+        return "ready"
+
+    monkeypatch.setattr(refresh, "prepare_cumulative_refresh", prepare)
+    monkeypatch.setattr(refresh, "commit_cumulative_refresh", commit)
+
+    async def run():
+        task = asyncio.create_task(refresh._refresh_cumulative_with_lock())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert lock.locked()
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not lock.locked()
+
+    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
@@ -804,6 +926,21 @@ def test_iv_history_exposes_calendar_gap_without_creating_database_values(overse
         assert db.execute("SELECT COUNT(*) FROM research_a_share_history WHERE dataset='crypto_iv_snapshot' AND entity_code='1M'").fetchone()[0] == 2
 
 
+def test_iv_history_keeps_a_missing_tenor_at_the_end(overseas_db, seed_run):
+    for day, tenor in [("2026-09-13", "1M"), ("2026-09-14", "3M")]:
+        seed_run(day)
+        repository.write_iv_snapshot(
+            day, day, {
+                "observedAt": day,
+                "tenors": [{"tenor": tenor, "iv": 35, "expiry": "2026-10-09",
+                            "daysToExpiry": 26, "strike": 60000}],
+            }, source="fixture",
+        )
+    assert repository.read_iv_snapshot_history("1M", 1) == [
+        {"observedAt": "2026-09-14", "iv": None},
+    ]
+
+
 def test_overseas_health_ignores_other_source_failure_and_tracks_own_failure(overseas_db, seed_run):
     seed_run('overseas-crypto_etf_flow-ok')
     repository.write_overseas_series('overseas-crypto_etf_flow-ok', 'crypto_etf_flow', '2026-11-06', {'IBIT': {'flow': 10}}, source='fixture')
@@ -916,6 +1053,37 @@ def test_overseas_refresh_requires_write_permission(tmp_path, monkeypatch) -> No
     assert read_only.status_code == 403
     assert read_only.json()["detail"]["code"] == "permission_denied"
     assert called["n"] == 0
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("refresh_status, expected_code", [("partial", 200), ("error", 503)])
+def test_overseas_refresh_route_reports_partial_or_overall_failure(
+    tmp_path, monkeypatch, refresh_status, expected_code
+) -> None:
+    from fastapi.testclient import TestClient
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / f"route-{refresh_status}.db"))
+    writer_headers = _bearer_auth(monkeypatch, "writer-token", ["admin"])
+    initialize_database()
+    monkeypatch.setattr(
+        "app.research_routes.refresh_overseas",
+        lambda **_kwargs: _async_status(refresh_status),
+    )
+
+    app = _research_app(monkeypatch)
+    with TestClient(app) as client:
+        response = client.post("/api/v1/research/overseas/refresh", headers=writer_headers)
+
+    assert response.status_code == expected_code
+    if refresh_status == "partial":
+        assert response.json()["data"]["status"] == "partial"
+    else:
+        assert response.json()["detail"]["code"] == "overseas_refresh_failed"
+
+
+async def _async_status(status: str) -> str:
+    return status
 
 
 @pytest.mark.integration
@@ -1086,3 +1254,34 @@ def test_shared_spot_prices_batch_queries_preserve_precedence(overseas_db, monke
     assert prices[days[1]] == 2  # invalid historical falls back to exact daily close
     assert prices[days[-1]] == 801
     assert sum("FROM research_strategy_projection" in query for query in queries) == 3
+
+
+def test_shared_price_backfill_requires_same_spot_source_and_exact_closed_day(overseas_db):
+    import json
+
+    days = [f"2026-11-{day:02d}" for day in range(16, 21)]
+    source = "https://api.bybit.com/v5/market/kline"
+    rows = []
+    for i, day in enumerate(days):
+        stamp = int((datetime.fromisoformat(day).replace(tzinfo=UTC) + timedelta(days=1)).timestamp() * 1000)
+        payload = {"close": "1800.25", "source": source, "closeTimeMs": stamp}
+        entity = "ETHUSDT:spot:trade:D"
+        if i == 1:
+            rows.append(("daily_candle", "ETHUSDT:spot:trade", stamp, json.dumps({"close": "1810"})))
+        elif i == 2:
+            payload["closeTimeMs"] -= 1
+        elif i == 3:
+            payload["source"] = "another venue"
+        elif i == 4:
+            entity = "ETHUSDT:linear:trade:D"
+        rows.append(("funding_research_candle", entity, stamp, json.dumps(payload)))
+    with connection() as db:
+        db.executemany("INSERT INTO research_strategy_projection VALUES(?,?,?,?)", rows)
+    assert repository._read_shared_daily_prices("eth", days) == {days[0]: 1800.25, days[1]: 1810}
+
+
+def test_farside_direct_html_recognizes_eth_header():
+    html = ('<table><tr><th></th><th>ETHA</th><th>FETH</th><th></th></tr>'
+            '<tbody><tr><td>03 Dec 2026</td><td>-</td><td>2.1</td><td>2.1</td></tr></tbody></table>')
+    assert provider._parse_farside_btc(html) == (
+        ["ETHA", "FETH", "Total"], [["03 Dec 2026", "-", "2.1", "2.1"]])

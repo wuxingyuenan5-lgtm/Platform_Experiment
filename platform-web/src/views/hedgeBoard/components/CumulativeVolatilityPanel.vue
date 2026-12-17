@@ -52,6 +52,7 @@
     </div>
     <div v-else class="cumulative-volatility__stage">
       <div class="cumulative-volatility__legend" aria-label="盘口颜色与时间说明">
+        <span class="cumulative-volatility__legend-note">UTC</span>
         <button
           v-for="series in sessionSeries"
           :key="series.key"
@@ -72,7 +73,6 @@
         >
           <i></i>价格
         </button>
-        <span class="cumulative-volatility__legend-note">UTC</span>
       </div>
       <div class="cumulative-volatility__plot">
         <svg
@@ -84,6 +84,7 @@
           :aria-label="`${title}，${formatDate(dates[0])}至${formatDate(dates.at(-1) ?? dates[0])}`"
           @pointermove="onMove"
           @pointerleave="hoverIndex = null"
+          v-on="navigation"
         >
           <text :x="plot.left" :y="plot.top - 14">累计波动（%）</text>
           <g v-for="tick in ticks" :key="tick">
@@ -142,13 +143,24 @@
             class="cumulative-volatility__axis"
           />
           <line
+            v-if="bounds.min <= 0 && bounds.max >= 0"
             :x1="plot.left"
             :x2="plot.right"
             :y1="yForValue(0)"
             :y2="yForValue(0)"
             class="cumulative-volatility__zero"
           />
-          <g data-chart-kind="line">
+          <defs>
+            <clipPath :id="clipId">
+              <rect
+                :x="plot.left"
+                :y="plot.top"
+                :width="plot.right - plot.left"
+                :height="plot.bottom - plot.top"
+              />
+            </clipPath>
+          </defs>
+          <g data-chart-kind="line" :clip-path="`url(#${clipId})`">
             <path
               v-for="series in plottedSeries"
               :key="series.key"
@@ -163,7 +175,7 @@
               v-if="priceVisible && pricePath"
               :d="pricePath"
               fill="none"
-              stroke="#111111"
+              stroke="var(--chart-neutral-line, #111111)"
               stroke-width="2.3"
               stroke-linecap="round"
               stroke-linejoin="round"
@@ -220,8 +232,8 @@
 
 <script setup lang="ts">
   import { useChartReveal } from '@/hooks/web/chartMotion';
-
   import {
+    useId,
     computed,
     defineComponent,
     onMounted,
@@ -232,6 +244,7 @@
     shallowRef,
     watch,
   } from 'vue';
+  import { useSvgChartNavigation } from '@/utils/lib/svgChartNavigation';
 
   import {
     getCumulativeVolatility,
@@ -290,8 +303,8 @@
     { value: '1h', label: '1小时' },
     { value: '4h', label: '4小时' },
   ];
-  const days = ref<number>(365);
-  const precision = ref<CumulativeVolatilityInterval>('15m');
+  const days = ref<number>(90);
+  const precision = ref<CumulativeVolatilityInterval>('1h');
   const response = shallowRef<CumulativeVolatilityData | null>(null);
   const fullResponse = shallowRef<CumulativeVolatilityData | null>(null);
   const status = ref<'loading' | 'ready' | 'error'>('loading');
@@ -325,6 +338,9 @@
   const startIndex = ref(0);
   const endIndex = ref(0);
   const minWindowSize = computed(() => Math.min(4, allDates.value.length));
+  const clipId = useId();
+  const manualVolatility = ref<[number, number] | null>(null);
+  const manualPrice = ref<[number, number] | null>(null);
   const dates = computed(() => allDates.value.slice(startIndex.value, endIndex.value + 1));
   const valueMap = computed(() => {
     const maps = new Map<string, Map<string, number>>();
@@ -368,6 +384,8 @@
     return { positions, previewPath };
   });
   const bounds = computed(() => {
+    if (manualVolatility.value)
+      return { min: manualVolatility.value[0], max: manualVolatility.value[1] };
     if (!allValues.value.length) return { min: -1, max: 1 };
     const min = allValues.value.reduce((limit, value) => Math.min(limit, value), 0);
     const max = allValues.value.reduce((limit, value) => Math.max(limit, value), 0);
@@ -525,6 +543,7 @@
       .sort((a, b) => a.sessionDate.localeCompare(b.sessionDate)),
   );
   const priceBounds = computed(() => {
+    if (manualPrice.value) return { min: manualPrice.value[0], max: manualPrice.value[1] };
     const values = pricePoints.value.map((point) => point.value).filter(Number.isFinite);
     if (!values.length) return { min: 0, max: 1 };
     const min = Math.min(...values);
@@ -586,6 +605,38 @@
     const { bottom, top } = plot.value;
     return bottom - ((value - min) / Math.max(max - min, 0.01)) * (bottom - top);
   }
+  const navigation = useSvgChartNavigation({
+    plot: () => plot.value,
+    x: () => [startIndex.value, endIndex.value],
+    setX: ([start, end]) => {
+      const first = Math.round(start);
+      const last = Math.round(end);
+      if (first !== startIndex.value || last !== endIndex.value) {
+        onRangeStartChange(first);
+        onRangeEndChange(last);
+      }
+    },
+    xLimit: () => [0, Math.max(0, allDates.value.length - 1)],
+    resetX: () => selectPresetRange(days.value),
+    minSpan: () => Math.max(0, minWindowSize.value - 1),
+    left: {
+      get: () => [bounds.value.min, bounds.value.max],
+      set: (range) => {
+        manualVolatility.value = range;
+      },
+    },
+    right: {
+      enabled: () => priceVisible.value,
+      get: () => [priceBounds.value.min, priceBounds.value.max],
+      set: (range) => {
+        manualPrice.value = range;
+      },
+    },
+    onChange: () => {
+      reveal.cancel();
+      hoverIndex.value = null;
+    },
+  });
 
   function toggleSession(key: string) {
     const next = new Set(hiddenSessions.value);
@@ -819,6 +870,7 @@
   }
 
   .cumulative-volatility__legend {
+    justify-content: center;
     margin: 12px 0 4px;
     gap: 6px 14px;
   }
@@ -852,7 +904,6 @@
   }
 
   .cumulative-volatility__legend-note {
-    margin-left: auto;
     color: #627488;
     font-size: 11px;
   }
@@ -874,7 +925,7 @@
   }
 
   .cumulative-volatility__grid {
-    stroke: #e6edf4;
+    stroke: var(--chart-grid-line, #e6edf4);
   }
 
   .cumulative-volatility__axis {

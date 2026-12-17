@@ -1,17 +1,20 @@
 <template>
-  <div class="repo-views" role="group" aria-label="美元流动性工具">
-    <button type="button" :aria-pressed="mode === 'srf'" @click="mode = 'srf'">
-      SRF 常备回购使用量
-    </button>
-    <button type="button" :aria-pressed="mode === 'discount'" @click="mode = 'discount'">
-      贴现窗口贷款余额
-    </button>
-  </div>
   <MacroSeriesChart
     :key="mode"
     :group-id="mode === 'srf' ? 'nyfedRepo' : 'discountWindow'"
     :initially-hidden-series-ids="mode === 'srf' ? hiddenRepo : hiddenDiscount"
-  />
+  >
+    <template #controls>
+      <div class="repo-views" role="group" aria-label="美元流动性工具">
+        <button type="button" :aria-pressed="mode === 'srf'" @click="mode = 'srf'">
+          SRF 常备回购使用量
+        </button>
+        <button type="button" :aria-pressed="mode === 'discount'" @click="mode = 'discount'">
+          贴现窗口贷款余额
+        </button>
+      </div>
+    </template>
+  </MacroSeriesChart>
 </template>
 
 <script setup lang="ts">

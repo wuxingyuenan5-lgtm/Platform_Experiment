@@ -15,12 +15,13 @@ export function mountTickerChart(
   const script = document.createElement('script');
   script.async = true;
   script.src = ADVANCED_CHART_SCRIPT;
+  const isDark = document.documentElement.dataset.theme === 'dark';
   script.text = JSON.stringify({
     autosize: true,
     symbol,
     interval: 'D',
     timezone: 'Asia/Shanghai',
-    theme: 'light',
+    theme: isDark ? 'dark' : 'light',
     style: '1',
     locale: 'zh_CN',
     allow_symbol_change: true,
@@ -33,8 +34,8 @@ export function mountTickerChart(
     studies: ['Volume@tv-basicstudies'],
     withdateranges: true,
     range: '30D',
-    backgroundColor: '#f7fafc',
-    gridColor: 'rgba(101, 119, 139, 0.12)',
+    backgroundColor: isDark ? '#0d1016' : '#f7fafc',
+    gridColor: isDark ? 'rgba(153, 173, 199, 0.14)' : 'rgba(101, 119, 139, 0.12)',
   });
   let disposed = false;
   let finished = false;

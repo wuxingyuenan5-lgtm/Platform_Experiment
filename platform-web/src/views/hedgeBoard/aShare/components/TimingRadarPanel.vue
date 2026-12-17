@@ -3,12 +3,17 @@
     <header class="timing-header">
       <div
         ><h2>择时雷达</h2
-        ><span>{{ observationDate || '—' }} · {{ coverage }}/21 项有分数</span></div
+        ><span v-if="payload">{{ coverage }}/{{ payload.factors.length }} 项有分数</span></div
       >
-      <div class="timing-controls" aria-label="数据视图">
-        <button :aria-pressed="mode === 'market'" @click="mode = 'market'">平台计算</button>
-        <button :aria-pressed="mode === 'report'" @click="mode = 'report'">研报周度对照</button>
-      </div>
+      <label v-if="payload?.dates.length" class="timing-controls"
+        >观察日
+        <input
+          type="date"
+          :min="payload.dates[0]"
+          :max="payload.dates.at(-1)"
+          :value="observationDate"
+          @change="pickDate"
+      /></label>
     </header>
     <p v-if="error" class="timing-card" role="alert"
       >{{ error }} <button @click="load">重试</button></p
@@ -19,21 +24,50 @@
         <article class="timing-card score-card">
           <h3>综合择时分数</h3>
           <strong :data-tone="tone(overall)">{{ score(overall) }}</strong>
-          <span v-if="overall === null">待 21 项同日分数齐全</span>
+          <span v-if="overall === null">待 {{ payload.factors.length }} 项同日分数齐全</span>
           <span v-else
             >较上周 {{ signed(overallPrevious === null ? null : overall - overallPrevious) }}</span
           >
+          <details class="score-method">
+            <summary>评分口径</summary>
+            <p
+              >四类分数各占综合分的
+              25%，类内因子等权。平台六维及四类分数按当日有效因子取均值，覆盖数随日期显示。</p
+            >
+          </details>
         </article>
         <article class="timing-card">
           <h3>六维雷达</h3>
-          <div class="timing-summary-chart"
+          <div v-if="radarComplete" class="timing-summary-chart"
             ><TimingRadarChart :option="radarOption" label="六维择时雷达图"
           /></div>
-          <div class="dimension-counts">
+          <div v-if="radarComplete" class="dimension-counts">
             <span v-for="(item, i) in dimensionCurrent" :key="i"
               >{{ payload.dimensions[i] }} {{ item.count }}/{{ item.total }}</span
             >
           </div>
+          <table v-if="!radarComplete" class="dimension-table">
+            <thead
+              ><tr
+                ><th scope="col">维度</th><th scope="col">上周</th><th scope="col">当前</th></tr
+              ></thead
+            >
+            <tbody>
+              <tr v-for="(item, i) in dimensionCurrent" :key="i">
+                <th scope="row">{{ payload.dimensions[i] }}</th>
+                <td>
+                  <span :data-tone="tone(dimensionPrior[i].value)">{{
+                    score(dimensionPrior[i].value)
+                  }}</span>
+                  <small>{{ dimensionPrior[i].count }}/{{ item.total }}</small>
+                </td>
+                <td>
+                  <span :data-tone="tone(item.value)">{{ score(item.value) }}</span>
+                  <small>{{ item.count }}/{{ item.total }}</small>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </article>
         <article class="timing-card">
           <h3>四类分数对比</h3>
@@ -50,22 +84,12 @@
       <section class="timing-card">
         <header class="timing-card-header">
           <h3>21 项因子评分</h3>
-          <span v-if="mode === 'report'">国盛证券 · {{ payload.report.published }} 周报</span>
-          <label v-else
-            >观察日
-            <input
-              type="date"
-              :min="payload.dates[0]"
-              :max="payload.dates.at(-1)"
-              :value="observationDate"
-              @change="pickDate"
-          /></label>
         </header>
         <div class="timing-table-scroll">
           <table class="timing-table">
             <thead
               ><tr
-                ><th>维度</th><th>因子</th><th>分类</th><th v-if="mode === 'market'">原始读数</th
+                ><th>维度</th><th>因子</th><th>分类</th><th>原始读数</th
                 ><th>上周 {{ previousDate }}</th
                 ><th>当前 {{ observationDate }}</th
                 ><th>变化</th></tr
@@ -93,9 +117,7 @@
                   ></th
                 >
                 <td>{{ payload.classes[factor.group] }}</td>
-                <td v-if="mode === 'market'">{{
-                  reading(factor.values[dayIndex], factor.unit)
-                }}</td>
+                <td>{{ reading(factor.values[dayIndex], factor.unit) }}</td>
                 <td :data-tone="tone(previous[i])">{{ score(previous[i]) }}</td>
                 <td :data-tone="tone(current[i])"
                   ><b>{{ score(current[i]) }}</b></td
@@ -148,14 +170,15 @@
             >
           </div>
         </header>
-        <p class="factor-method"
-          >{{ selected.method }} <span>研报第 {{ selected.pages }} 页</span></p
-        >
-        <p v-if="!selected.values.some((value) => value !== null)" class="factor-missing"
-          >待接入 {{ selected.inputs }}</p
+        <p class="factor-method">{{ selected.method }}</p>
+        <p v-if="!latestReadingDate" class="factor-missing"
+          >截至 {{ observationDate || '所选观察日' }} 暂无读数。所需指标为
+          {{ selected.inputs }}。</p
         >
         <p v-else-if="selected.scores[dayIndex] == null" class="factor-missing"
-          >所选观察日无因子分数，见历史有效区间。</p
+          >{{ observationDate }} 暂无分数。最近读数 {{ latestReadingDate
+          }}<template v-if="latestScoreDate"> · 最近有效分数 {{ latestScoreDate }}</template
+          ><template v-else> · 截至该日暂无历史分数</template>。</p
         >
         <div v-if="!showData" class="timing-history" :key="selected.key">
           <TimingRadarChart
@@ -202,7 +225,6 @@
     unit: string;
     method: string;
     inputs: string;
-    pages: string;
     values: Value[];
     scores: Value[];
   }
@@ -212,20 +234,12 @@
     dates: string[];
     benchmarks: Record<Benchmark, Value[]>;
     factors: Factor[];
-    report: {
-      date: string;
-      previousDate: string;
-      published: string;
-      current: number[];
-      previous: number[];
-    };
   }
   const props = defineProps<{ refreshKey: number }>();
   const emit = defineEmits<{ ready: [] }>();
   const payload = shallowRef<RadarData>();
   const error = ref('');
   const loading = ref(false);
-  const mode = ref<'market' | 'report'>('market');
   const selectedKey = ref('priceTrend');
   const chosenDate = ref('');
   const showData = ref(false);
@@ -250,10 +264,12 @@
     loading.value = true;
     error.value = '';
     try {
-      payload.value = await researchRequest<RadarData>({
+      const data = await researchRequest<RadarData>({
         url: '/research/a-share/timing-radar',
-        signal: request.signal,
+        signal: currentRequest.signal,
       });
+      if (currentRequest.signal.aborted) return;
+      payload.value = data;
     } catch {
       if (!currentRequest.signal.aborted) error.value = '择时数据读取失败';
     } finally {
@@ -276,30 +292,30 @@
       ? dates.findLastIndex((day) => day <= chosenDate.value)
       : dates.length - 1;
   });
-  const marketDate = computed(() => payload.value?.dates[dayIndex.value] || '');
+  const observationDate = computed(() => payload.value?.dates[dayIndex.value] || '');
   const priorIndex = computed(() => {
-    if (!marketDate.value) return -1;
-    const date = new Date(`${marketDate.value}T00:00:00Z`);
-    date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7) - 1);
-    return payload.value!.dates.findLastIndex((day) => day <= date.toISOString().slice(0, 10));
+    if (!observationDate.value) return -1;
+    const sunday = new Date(`${observationDate.value}T00:00:00Z`);
+    sunday.setUTCDate(sunday.getUTCDate() - ((sunday.getUTCDay() + 6) % 7) - 1);
+    const end = sunday.toISOString().slice(0, 10);
+    sunday.setUTCDate(sunday.getUTCDate() - 6);
+    const start = sunday.toISOString().slice(0, 10);
+    return payload.value!.dates.findLastIndex((day) => day >= start && day <= end);
   });
-  const observationDate = computed(() =>
-    mode.value === 'report' ? payload.value?.report.date : marketDate.value,
+  const previousDate = computed(() => payload.value?.dates[priorIndex.value]);
+  function latestHistoryDate(key: 'values' | 'scores') {
+    const index = selected.value?.[key].findLastIndex(
+      (value, i) => i <= dayIndex.value && value !== null,
+    );
+    return payload.value?.dates[index ?? -1];
+  }
+  const latestReadingDate = computed(() => latestHistoryDate('values'));
+  const latestScoreDate = computed(() => latestHistoryDate('scores'));
+  const current = computed(
+    () => payload.value?.factors.map((factor) => factor.scores[dayIndex.value] ?? null) ?? [],
   );
-  const previousDate = computed(() =>
-    mode.value === 'report'
-      ? payload.value?.report.previousDate
-      : payload.value?.dates[priorIndex.value],
-  );
-  const current = computed(() =>
-    mode.value === 'report'
-      ? payload.value?.report.current || []
-      : payload.value?.factors.map((factor) => factor.scores[dayIndex.value] ?? null) || [],
-  );
-  const previous = computed(() =>
-    mode.value === 'report'
-      ? payload.value?.report.previous || []
-      : payload.value?.factors.map((factor) => factor.scores[priorIndex.value] ?? null) || [],
+  const previous = computed(
+    () => payload.value?.factors.map((factor) => factor.scores[priorIndex.value] ?? null) ?? [],
   );
   const coverage = computed(() => current.value.filter((value) => value !== null).length);
   const mean = (values: number[]) => values.reduce((sum, item) => sum + item, 0) / values.length;
@@ -317,6 +333,9 @@
   }
   const dimensionCurrent = computed(() => aggregates(current.value, 'dimension', 6));
   const dimensionPrior = computed(() => aggregates(previous.value, 'dimension', 6));
+  const radarComplete = computed(() =>
+    [...dimensionCurrent.value, ...dimensionPrior.value].every((item) => item.value !== null),
+  );
   const groupCurrent = computed(() => aggregates(current.value, 'group', 4));
   const groupPrevious = computed(() => aggregates(previous.value, 'group', 4));
   function total(groups: ReturnType<typeof aggregates>) {
@@ -330,7 +349,8 @@
       b = previous.value[index];
     return a == null || b == null ? null : a - b;
   }
-  const score = (value: Value | undefined) => (value == null ? '—' : value.toFixed(2));
+  const score = (value: Value | undefined) =>
+    value == null ? '—' : Math.abs(value) < 0.005 ? '0.00' : value.toFixed(2);
   const signed = (value: Value) =>
     value == null ? '—' : `${value >= 0.005 ? '+' : ''}${score(value)}`;
   const reading = (value: Value | undefined, unit: string) =>
@@ -354,7 +374,7 @@
   const radarOption = computed<EChartsOption>(() => ({
     color: palette,
     legend,
-    tooltip: {},
+    tooltip: { confine: true },
     radar: {
       indicator: (payload.value?.dimensions || []).map((name) => ({ name, min: -1, max: 1 })),
       radius: '63%',
@@ -366,8 +386,8 @@
         type: 'radar',
         areaStyle: { opacity: 0.1 },
         data: [
-          { name: '当前', value: dimensionCurrent.value.map((item) => item.value ?? '-') },
-          { name: '上周', value: dimensionPrior.value.map((item) => item.value ?? '-') },
+          { name: '当前', value: dimensionCurrent.value.map((item) => item.value!) },
+          { name: '上周', value: dimensionPrior.value.map((item) => item.value!) },
           {
             name: '中性',
             value: [0, 0, 0, 0, 0, 0],
@@ -382,9 +402,13 @@
   const classOption = computed<EChartsOption>(() => ({
     color: palette,
     legend,
-    tooltip: { trigger: 'axis' },
+    tooltip: { trigger: 'axis', confine: true },
     grid: { left: 39, right: 12, top: 42, bottom: 45 },
-    xAxis: { type: 'category', data: payload.value?.classes, axisLabel: { interval: 0 } },
+    xAxis: {
+      type: 'category',
+      data: payload.value?.classes,
+      axisLabel: { interval: 0, formatter: (name) => name.replace('与', '\n与') },
+    },
     yAxis: { type: 'value', min: -1, max: 1, interval: 0.5 },
     series: [
       { type: 'bar', name: '当前', data: groupCurrent.value.map((item) => item.value ?? '-') },
@@ -392,8 +416,8 @@
     ],
   }));
   const rangeStart = computed(() => {
-    if (!range.value || !marketDate.value) return 0;
-    const start = new Date(`${marketDate.value}T00:00:00Z`);
+    if (!range.value || !observationDate.value) return 0;
+    const start = new Date(`${observationDate.value}T00:00:00Z`);
     start.setUTCFullYear(start.getUTCFullYear() - range.value);
     return Math.max(
       0,
@@ -430,6 +454,7 @@
       legend,
       tooltip: {
         trigger: 'axis',
+        confine: true,
         valueFormatter: (value) => (typeof value === 'number' ? value.toFixed(2) : String(value)),
       },
       grid: { left: 53, right: 72, top: 57, bottom: 72 },
@@ -460,7 +485,7 @@
         },
         {
           type: 'line',
-          name: benchmarks[benchmark.value],
+          name: `${benchmarks[benchmark.value]}（归一化）`,
           data: benchmarkLine,
           showSymbol: false,
           lineStyle: { width: 1.3 },
@@ -511,9 +536,7 @@
   }
 
   .timing-header span,
-  .timing-card-header span,
   .dimension-counts,
-  .factor-method span,
   .score-card span {
     color: var(--strategy-muted, #637b94);
     font-size: 12px;
@@ -546,14 +569,59 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .score-method {
+    color: var(--strategy-muted, #637b94);
+    font-size: 12px;
+  }
+
+  .score-method summary {
+    cursor: pointer;
+  }
+
+  .score-method p {
+    margin: 6px 0 0;
+    line-height: 1.55;
+  }
+
   .timing-summary-chart {
     height: 246px;
     margin-top: 6px;
   }
 
+  .timing-summary-chart,
+  .timing-history:not(.timing-table-scroll) {
+    overflow: hidden;
+  }
+
   .dimension-counts {
     justify-content: center;
     gap: 5px 11px;
+  }
+
+  .dimension-table {
+    width: 100%;
+    margin-top: 10px;
+    border-collapse: collapse;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .dimension-table :is(th, td) {
+    padding: 6px 0 6px 8px;
+    border-bottom: 1px solid var(--strategy-border, #e0e9f3);
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .dimension-table th:first-child {
+    padding-left: 0;
+    text-align: left;
+  }
+
+  .dimension-table small {
+    display: inline-block;
+    min-width: 2.8em;
+    color: var(--strategy-muted, #637b94);
   }
 
   .timing-controls {
@@ -639,14 +707,15 @@
     color: #087a68;
   }
 
+  .timing-table button[aria-pressed='true'] {
+    background: #e8f0ff;
+    color: #2756a8;
+  }
+
   .factor-method,
   .factor-missing {
     margin: 8px 0 0;
     font-size: 13px;
-  }
-
-  .factor-method span {
-    margin-left: 8px;
   }
 
   .factor-missing {

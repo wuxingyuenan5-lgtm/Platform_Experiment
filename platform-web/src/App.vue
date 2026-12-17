@@ -19,8 +19,6 @@
   const { getAntdLocale } = useLocale();
   const { isDark, darkTheme } = useDarkModeTheme();
   const themeConfig = computed(() => {
-    console.log('isDark-----', isDark, darkTheme);
-
     const customColorObj = {
       colorPrimary: '#165DFF',
     };

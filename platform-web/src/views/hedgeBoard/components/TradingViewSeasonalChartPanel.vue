@@ -31,7 +31,7 @@
 
     <div class="seasonal-chart-panel__legend">
       <span class="seasonal-chart-panel__legend-dot"></span>
-      <span>数据由 TradingView 提供 · 页面不请求平台行情 API</span>
+      <span>数据由 TradingView 提供</span>
     </div>
   </div>
 </template>

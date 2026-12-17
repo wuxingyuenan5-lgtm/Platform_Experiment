@@ -245,11 +245,15 @@
                 </div>
               </td>
 
-              <td v-if="tableColumnKeys.has('spark')" class="market-terminal__spark-cell is-center">
+              <td
+                v-for="{ key, label } in sparkColumns"
+                :key="key"
+                class="market-terminal__spark-cell is-center"
+              >
                 <span
-                  v-if="row.spark.length < 2"
+                  v-if="sparkValues(row, key).length < 2"
                   class="market-terminal__spark-unavailable"
-                  title="暂无可靠的 90 日历史数据"
+                  :title="`暂无可靠的 ${label}历史数据`"
                   >—</span
                 >
                 <button
@@ -265,7 +269,7 @@
                   >
                     <polyline
                       data-chart-kind="line"
-                      :points="compactSparkline(row.spark, 96, 24)"
+                      :points="compactSparkline(sparkValues(row, key), 96, 24)"
                       :class="sparkStrokeClass(row.d1)"
                     />
                   </svg>
@@ -278,7 +282,7 @@
                 >
                   <polyline
                     data-chart-kind="line"
-                    :points="compactSparkline(row.spark, 96, 24)"
+                    :points="compactSparkline(sparkValues(row, key), 96, 24)"
                     :class="sparkStrokeClass(row.d1)"
                   />
                 </svg>
@@ -416,11 +420,12 @@
       </div>
     </section>
 
-    <Teleport to="body">
+    <Teleport to="body" :disabled="chartModalInTable">
       <div
         v-if="chartModal.visible"
         class="market-terminal-chart-modal"
         @click.self="closeTickerChart"
+        @keydown.esc.stop.prevent="closeTickerChart"
       >
         <div class="market-terminal-chart-modal__dialog">
           <div class="market-terminal-chart-modal__header">
@@ -429,6 +434,7 @@
               <h3>{{ chartModal.name || chartModal.symbol }} 走势图</h3>
             </div>
             <button
+              ref="chartCloseButton"
               type="button"
               class="market-terminal-chart-modal__close"
               @click="closeTickerChart"
@@ -627,6 +633,9 @@
       : props.columns,
   );
   const tableColumnKeys = computed(() => new Set(tableColumns.value.map(({ key }) => key)));
+  const sparkColumns = computed(() =>
+    tableColumns.value.filter(({ key }) => key === 'spark' || key === 'spark360d'),
+  );
   const visibleSignalKeys = computed(() =>
     signalColumnKeys.filter((key) => tableColumnKeys.value.has(key)),
   );
@@ -974,7 +983,11 @@
   }
 
   function isSortableColumn(key: string) {
-    return key !== 'spark';
+    return key !== 'spark' && key !== 'spark360d';
+  }
+
+  function sparkValues(row: TerminalTableRow, key: string) {
+    return key === 'spark360d' ? row.spark360d ?? [] : row.spark;
   }
 
   function readTableValue(row: TerminalTableRow, key: string) {
@@ -1130,10 +1143,16 @@
     return Boolean(resolveTradingViewSymbol(props.marketId, symbol, tvSymbol));
   }
 
+  const chartModalInTable = ref(false);
+  const chartCloseButton = ref<HTMLButtonElement>();
+  let chartTrigger: HTMLElement | null = null;
+
   async function openTickerChart(symbol: string, name: string, tvSymbolOverride?: string) {
     const tvSymbol = resolveTradingViewSymbol(props.marketId, symbol, tvSymbolOverride);
     if (!tvSymbol) return;
 
+    chartModalInTable.value = Boolean(motionPlot.value?.closest('dialog:modal'));
+    chartTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     chartModal.value = {
       visible: true,
       loading: true,
@@ -1146,6 +1165,7 @@
     try {
       await nextTick();
       if (!chartModal.value.visible || chartModal.value.tvSymbol !== tvSymbol) return;
+      chartCloseButton.value?.focus({ preventScroll: true });
       disposeTickerChart?.();
       if (!chartContainerRef.value) return;
       disposeTickerChart = mountTickerChart(chartContainerRef.value, tvSymbol, (error) => {
@@ -1164,6 +1184,8 @@
     chartModal.value.visible = false;
     chartModal.value.loading = false;
     chartModal.value.error = '';
+    chartTrigger?.focus({ preventScroll: true });
+    chartTrigger = null;
 
     if (chartContainerRef.value) {
       chartContainerRef.value.innerHTML = '';

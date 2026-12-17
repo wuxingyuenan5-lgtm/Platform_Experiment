@@ -11,7 +11,7 @@ import ssl
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from statistics import median
 from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
@@ -29,6 +29,8 @@ NAV = "https://api.fund.eastmoney.com/f10/lsjz"
 CATALOG = "https://fund.eastmoney.com/js/fundcode_search.js"
 MARKET = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
 DAILY_MARKET = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+TENCENT_DAILY_QUOTE = "https://qt.gtimg.cn/q="
+TENCENT_RECENT_MINUTES = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
 CHINA = ZoneInfo("Asia/Shanghai")
 YI = Decimal("100000000")
 CATEGORIES = (
@@ -227,6 +229,180 @@ def parse_market(rows, closed_before):
     if not result or [r["date"] for r in result] != sorted({r["date"] for r in result}):
         raise ValueError("invalid native daily sessions")
     return result
+
+
+def repair_latest_market_quotes(client, symbols, day, stamp, *, recheck=False):
+    """Fill the latest closed ETF session from Tencent's dated yuan turnover field."""
+    pending = {}
+    for symbol in sorted(set(symbols)):
+        previous = read("market/" + symbol)
+        rows = previous.get("rows") or []
+        if rows and rows[-1]["date"] < day:
+            pending[symbol] = rows
+        elif recheck and rows and rows[-1]["date"] == day:
+            pending[symbol] = rows[:-1]
+    updated = set()
+    symbols = list(pending)
+    for offset in range(0, len(symbols), 50):
+        batch = symbols[offset : offset + 50]
+        try:
+            response = get(client, TENCENT_DAILY_QUOTE + ",".join(batch))
+        except httpx.HTTPError:
+            continue
+        for symbol, raw in re.findall(
+            r'v_((?:sh|sz)\d{6})="([^"\r\n]*)";', response.content.decode("gbk", errors="replace")
+        ):
+            fields = raw.split("~")
+            if (
+                symbol not in batch
+                or symbol in updated
+                or len(fields) < 38
+                or fields[2] != symbol[2:]
+            ):
+                continue
+            try:
+                observed = datetime.strptime(fields[30], "%Y%m%d%H%M%S")
+                price, lots, yuan = fields[35].split("/")
+                close, volume, amount = number(fields[3]), number(lots), number(yuan)
+                if (
+                    observed.date().isoformat() != day
+                    or observed.time() < time(15)
+                    or close <= 0
+                    or close != number(price)
+                    or volume != number(fields[36])
+                    or min(volume, amount) < 0
+                    or abs(amount - number(fields[37]) * 10000) > 10000
+                ):
+                    continue
+            except (InvalidOperation, ValueError):
+                continue
+            provenance = {"sourceUrl": str(response.url), "retrievedAt": stamp}
+            row = {
+                "date": day,
+                "close": str(close),
+                "amount": str(amount),
+                "volume": str(volume * 100),
+                **provenance,
+            }
+            write_local_json(
+                ROOT + "market/" + symbol + ".json",
+                {
+                    "rows": [*pending[symbol], row],
+                    "status": "ready",
+                    **provenance,
+                },
+            )
+            updated.add(symbol)
+    return updated
+
+
+def repair_recent_market_gaps(client, symbol, dates, stamp):
+    previous = read("market/" + symbol)
+    rows = {row["date"]: row for row in previous.get("rows", [])}
+    missing = {day for day in dates if rows.get(day, {}).get("amount") is None}
+    if not rows or not missing:
+        return 0
+    try:
+        response = get(client, TENCENT_RECENT_MINUTES, params={"code": symbol})
+        sessions = response.json()["data"][symbol]["data"]
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        return 0
+    missing_count = len(missing)
+    for session in sessions:
+        try:
+            day = datetime.strptime(session["date"], "%Y%m%d").date().isoformat()
+            if day not in missing or not session.get("data"):
+                continue
+            # Tencent may append cumulative after-hours trades through 15:30.
+            # Only the regular close is comparable to the daily K-line.
+            close_rows = [item for item in session["data"]
+                          if isinstance(item, str) and item.startswith("1500 ")]
+            if len(close_rows) != 1:
+                continue
+            _, price, volume, amount = close_rows[0].split()
+            volume, amount = number(volume), number(amount)
+            if min(volume, amount) < 0 or (volume == 0) != (amount == 0):
+                continue
+            close = number(price) if volume > 0 else None
+            if close is not None and close <= 0:
+                continue
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            continue
+        rows[day] = {
+            **rows.get(day, {}),
+            "date": day,
+            "close": str(close) if close is not None else None,
+            "amount": str(amount),
+            "volume": str(volume * 100),
+            "sourceUrl": str(response.url),
+            "retrievedAt": stamp,
+        }
+        missing.remove(day)
+    if len(missing) < missing_count:
+        write_local_json(
+            ROOT + "market/" + symbol + ".json",
+            {**previous, "rows": [rows[day] for day in sorted(rows)]},
+        )
+    return missing_count - len(missing)
+
+
+def maintain_broad_inputs(action, state, quality, now):
+    from app.research_etf_broad import refresh_projection
+    from app.research_etf_observation import SYMBOLS
+
+    sessions = state["sessions"]
+    failures = state.get("failures", [])
+    failed = {f.get("source") for f in failures}
+    symbols = {meta["code"]: meta["symbol"] for meta in state["catalog"] if meta.get("category")}
+    shares = read("shares").get("days", {})
+    if (
+        not symbols
+        or set(symbols) != set(quality.get("catalogCodes", []))
+        or any(not shares.get(day) for day in sessions)
+    ):
+        return {"message": "目录或份额数据不完整，未改动行情"}
+    pending = {}
+    for member in quality.get("members", []):
+        symbol = symbols.get(member["code"])
+        if not symbol or not re.fullmatch(r"(?:sh|sz)\d{6}", symbol):
+            continue
+        if action == "refresh":
+            if symbol not in SYMBOLS and (symbol in failed or not member.get("turnoverReady")):
+                pending[symbol] = {sessions[-1]}
+        else:
+            missing = set(member.get("missingDates", [])) & set(sessions[:-1])
+            if missing:
+                pending[symbol] = missing
+    if not pending:
+        return {"message": "最近交易日内没有可处理的行情缺口"}
+    with httpx.Client(
+        timeout=8,
+        follow_redirects=True,
+        verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
+        headers={"User-Agent": "Mozilla/5.0"},
+    ) as client:
+        if action == "refresh":
+            verified = repair_latest_market_quotes(
+                client, pending, sessions[-1], now.isoformat(), recheck=True
+            )
+            failures = [f for f in failures if f.get("source") not in verified]
+            count = len(verified)
+            message = f"复核通过 {count} / {len(pending)} 只，未通过的保留原记录"
+        else:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                jobs = [
+                    pool.submit(
+                        repair_recent_market_gaps, client, symbol, pending[symbol], now.isoformat()
+                    )
+                    for symbol in sorted(pending)[:20]
+                ]
+                count = sum(job.result() for job in jobs)
+            message = f"本次核对 {len(jobs)} 只，补入 {count} 条有收盘依据的历史行情"
+    if count:
+        refresh_projection(state["catalog"], sessions, shares, failures)
+        if action == "refresh":
+            write_local_json(ROOT + "refresh.json", {**state, "failures": failures})
+    return {"message": message}
 
 
 def closed_market_cutoff(now):
@@ -514,8 +690,12 @@ def refresh(universe, basket, *, pending_only=False):
             | set(INDEX_SYMBOLS.values())
             | {"sh000001"}
         )
+        broad_symbols = {meta["symbol"] for meta in catalog if meta.get("category")}
+        recovered = repair_latest_market_quotes(client, broad_symbols - set(basket), sessions[-1], now.isoformat())
 
         def collect_market(symbol):
+            if symbol in recovered:
+                return
             old = read("market/" + symbol)
             if (
                 pending_only and old.get("status") == "ready"
@@ -599,6 +779,12 @@ def refresh(universe, basket, *, pending_only=False):
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(collect_market, sorted(symbols)))
+
+        for member in read("broad-quality").get("members", []):
+            dates = set(member.get("missingDates", [])) & set(sessions[:-1])
+            if dates:
+                code = member["code"]
+                repair_recent_market_gaps(client, ("sz" if code.startswith("15") else "sh") + code, dates, now.isoformat())
 
         # Baselines have their own completeness. A daily quote can be ready while
         # one-minute feeds omit a bar, so pending daily-input retries must not skip this.
@@ -1012,14 +1198,14 @@ def publish_tracking(state, universe, *, pending_only=False):
                 for i, day in enumerate(state["sessions"][1:], 1):
                     prev = state["sessions"][i - 1]
                     current, prior = shares.get(day, {}).get(code), shares.get(prev, {}).get(code)
-                    if day not in market or day not in prices or current is None or prior is None:
+                    if market.get(day, {}).get("close") is None or day not in prices or current is None or prior is None:
                         continue
                     price = prices[day]
                     # Only a stable recent share-unit basis can extend an imported qfq series.
                     native_price = number(market[day]["close"])
                     factor = price / native_price
                     previous_factor = prices.get(prev, price) / number(
-                        market.get(prev, market[day])["close"]
+                        market.get(prev, {}).get("close") or market[day]["close"]
                     )
                     if abs(factor / previous_factor - 1) > Decimal("0.001"):
                         raise ValueError(

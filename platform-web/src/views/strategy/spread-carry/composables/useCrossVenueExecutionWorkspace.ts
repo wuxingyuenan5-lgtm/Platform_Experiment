@@ -1,12 +1,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { useKeepAliveActive } from '@/hooks/web/useKeepAliveActive';
 
-import {
-  getCrossSpreadHistory,
-  getCrossSpreadSnapshot,
-  getInstruments,
-} from '@/api/platform/trading';
-import type { CrossSpreadHistoryRange } from '@/api/platform/trading';
+import { getCrossSpreadSnapshot, getInstruments } from '@/api/platform/trading';
 import { getCrossSpreadTradingRules } from '@/api/platform/crossSpreadLifecycle';
 import type {
   CrossSpreadSnapshotResult,
@@ -20,7 +15,6 @@ import type {
   CrossSpreadTradingRulesResult,
 } from '@/api/platform/crossSpreadLifecycle';
 
-import { CROSS_SPREAD_RANGES } from './crossSpreadFixtures';
 import { useCrossSpreadExecution } from './useCrossSpreadExecution';
 import { useCrossSpreadExitPlans } from './useCrossSpreadExitPlans';
 import {
@@ -48,28 +42,9 @@ function requestErrorMessage(error: unknown, fallback: string) {
   return typeof candidate.message === 'string' && candidate.message ? candidate.message : fallback;
 }
 
-/**
- * Buckets can be a minute wide or a day wide, so the axis label has to carry
- * as much date as the range needs and no more. A `1D` axis labelled `HH:MM:SS`
- * would repeat one timestamp 24 times and read as broken data.
- */
-function formatHistoryLabel(asOf: string, range: CrossSpreadHistoryRange): string {
-  const at = new Date(asOf);
-  if (Number.isNaN(at.getTime())) return asOf;
-  const pad = (value: number) => String(value).padStart(2, '0');
-  const clock = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  if (range === '1D') return `${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-  if (range === '1h' || range === '4h') {
-    return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${clock}`;
-  }
-  return clock;
-}
-
 export function useCrossVenueExecutionWorkspace() {
   const pageActive = useKeepAliveActive();
-  const ranges = CROSS_SPREAD_RANGES;
   const selectedPair = ref('XAUTUSDT-XAUUSD');
-  const selectedRange = ref('15m');
   const executionStage = ref<'open' | 'close' | 'funding'>('open');
   const executionMode = ref<CrossSpreadExecutionMode>('market');
   const closeExecutionMode = ref<CrossSpreadExecutionMode>('market');
@@ -106,12 +81,8 @@ export function useCrossVenueExecutionWorkspace() {
   const snapshotLoading = ref(false);
   const snapshotError = ref('');
   const { observability, observabilityError, refreshObservability } = useCrossSpreadObservability();
-  const spreadHistory = ref<{ label: string; value: number }[]>([]);
-  const spreadHistoryStatus = ref<'loading' | 'ready' | 'error'>('loading');
-  let historyRequest = 0;
   let snapshotTimer: number | undefined;
   let tradingRulePolls = 0;
-  let historyPolls = 0;
   let workspaceActive = false;
 
   const bybitQuote = computed<MarketQuoteResult | null>(() => snapshot.value?.bybit.quote || null);
@@ -346,30 +317,6 @@ export function useCrossVenueExecutionWorkspace() {
     }
   }
 
-  async function refreshHistory() {
-    const range = selectedRange.value as CrossSpreadHistoryRange;
-    const request = ++historyRequest;
-    try {
-      const points = await getCrossSpreadHistory(1000, range);
-      if (request !== historyRequest || range !== selectedRange.value) return;
-      spreadHistory.value = points
-        .map((point) => {
-          const value = parseOptionalNumber(point.longSpread);
-          if (value === null) return null;
-          return {
-            label: formatHistoryLabel(point.asOf, range),
-            value,
-          };
-        })
-        .filter((item): item is { label: string; value: number } => item !== null);
-      spreadHistoryStatus.value = 'ready';
-    } catch {
-      if (request !== historyRequest || range !== selectedRange.value) return;
-      spreadHistory.value = [];
-      spreadHistoryStatus.value = 'error';
-    }
-  }
-
   function isPageVisible() {
     return (
       pageActive.value &&
@@ -391,14 +338,6 @@ export function useCrossVenueExecutionWorkspace() {
       void refreshSnapshot();
       void refreshObservability();
       void refreshExitPlans();
-      // The sampler writes one observation per minute, so re-reading the chart
-      // every tick would only refetch identical buckets. Fifteen seconds keeps
-      // the last bucket current without rebuilding the series each poll.
-      historyPolls += 1;
-      if (historyPolls >= 5) {
-        historyPolls = 0;
-        void refreshHistory();
-      }
       tradingRulePolls += 1;
       if (tradingRulePolls >= 10) {
         tradingRulePolls = 0;
@@ -505,7 +444,6 @@ export function useCrossVenueExecutionWorkspace() {
       refreshExitPlans().then((errorMessage) => {
         if (errorMessage) setExecutionMessage(errorMessage, 'is-error');
       }),
-      refreshHistory(),
       refreshObservability(),
       refreshSnapshot(),
       refreshTradingRules(),
@@ -524,15 +462,6 @@ export function useCrossVenueExecutionWorkspace() {
   watch(pageActive, (active) => {
     if (active) void activateWorkspace();
     else deactivateWorkspace();
-  });
-
-  // Selecting a range tab changes which window the backend reads, so the chart
-  // must be re-queried rather than re-rendered from the already loaded points.
-  watch(selectedRange, () => {
-    spreadHistory.value = [];
-    spreadHistoryStatus.value = 'loading';
-    if (!workspaceActive || !pageActive.value) return;
-    void refreshHistory();
   });
 
   onUnmounted(() => {
@@ -582,14 +511,10 @@ export function useCrossVenueExecutionWorkspace() {
     prepareOpenDraft,
     qtyError,
     qtyInput,
-    ranges,
     selectedPair,
-    selectedRange,
     shortSpread,
     snapshot,
     snapshotError,
-    spreadHistory,
-    spreadHistoryStatus,
     stopLossExecution,
     stopLossLimitStrategy,
     stopLossSpreadInput,

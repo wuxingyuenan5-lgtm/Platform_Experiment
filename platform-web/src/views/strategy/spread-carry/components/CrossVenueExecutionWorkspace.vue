@@ -37,11 +37,11 @@
         :usdt-usd-text="usdtUsdText"
       />
 
-      <CrossVenueSpreadChart
-        v-model:selected-range="selectedRange"
-        :ranges="ranges"
-        :spread-history="spreadHistory"
-        :status="spreadHistoryStatus"
+      <CrossVenueResearchAnalysis
+        v-model:history-filters="historyFilters"
+        history-only
+        :statistics-target="statisticsTarget"
+        class="execution-trend"
       />
     </div>
 
@@ -90,7 +90,10 @@
         @open-partial-close="openPartialClose"
       />
 
-      <CrossVenueSpreadAnalysis />
+      <div class="cross-execution-sidebar">
+        <div ref="statisticsTarget" class="execution-statistics"></div>
+        <CrossVenueSpreadMonitor />
+      </div>
     </div>
 
     <SpreadAbnormalOrders
@@ -121,18 +124,25 @@
 </template>
 
 <script setup lang="ts">
+  import { ref } from 'vue';
   import ResearchDraftImport from '../../shared/ResearchDraftImport.vue';
   import type { components } from '@/api/platform/generated/strategy';
   import SpreadAbnormalOrders from './SpreadAbnormalOrders.vue';
   import CrossVenueMarketQuotes from './CrossVenueMarketQuotes.vue';
-  import CrossVenueSpreadAnalysis from './CrossVenueSpreadAnalysis.vue';
-  import CrossVenueSpreadChart from './CrossVenueSpreadChart.vue';
+  import CrossVenueSpreadMonitor from './CrossVenueSpreadMonitor.vue';
+  import CrossVenueResearchAnalysis from './CrossVenueResearchAnalysis.vue';
   import CrossVenueSpreadSummary from './CrossVenueSpreadSummary.vue';
   import CrossVenueTradingRules from './CrossVenueTradingRules.vue';
   import SpreadExecutionCommand from './SpreadExecutionCommand.vue';
   import SpreadExecutionConfirmModal from './SpreadExecutionConfirmModal.vue';
   import SpreadPositionOverview from './SpreadPositionOverview.vue';
   import { useCrossVenueExecutionWorkspace } from '../composables/useCrossVenueExecutionWorkspace';
+  import type { CrossSpreadHistoryFilters } from '../types';
+
+  const historyFilters = defineModel<CrossSpreadHistoryFilters>('historyFilters', {
+    required: true,
+  });
+  const statisticsTarget = ref<HTMLElement | null>(null);
 
   defineProps<{
     leftLegSymbol: string;
@@ -180,14 +190,10 @@
     prepareOpenDraft,
     qtyError,
     qtyInput,
-    ranges,
     selectedPair,
-    selectedRange,
     shortSpread,
     snapshot,
     snapshotError,
-    spreadHistory,
-    spreadHistoryStatus,
     stopLossExecution,
     stopLossLimitStrategy,
     stopLossSpreadInput,

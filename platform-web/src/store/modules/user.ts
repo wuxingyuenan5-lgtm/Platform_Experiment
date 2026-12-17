@@ -8,6 +8,7 @@ import { clearAuthCache } from '@/utils/auth';
 import type { LoginParams } from '@/api/sys/model/userModel';
 import {
   clearUserSystemSessionMemory,
+  AuthenticationRefreshSupersededError,
   getCurrentAuthentication,
   getUserSystemCsrfToken,
   isUserSystemServiceUnavailable,
@@ -231,6 +232,7 @@ export const useUserStore = defineStore({
         this.applyAuthentication(authentication);
         return this.userInfo;
       } catch (error) {
+        if (error instanceof AuthenticationRefreshSupersededError) return null;
         const serviceUnavailable = isUserSystemServiceUnavailable(error);
         // A loaded browser session remains usable while the auth service is
         // temporarily unreachable. Only a definitive auth failure may clear it.

@@ -73,7 +73,6 @@
           {{ source.reason ? ` · ${source.reason}` : '' }}
           {{ source.clock === 'unverified' ? ' · 源时钟未验证' : '' }}
         </span>
-        <p>关闭页面后由服务持续采集。查询与刷新只读取已发布数据，不回补历史。</p>
       </aside>
       <ResearchHistoryPanel :pair-id="pairId" />
       <p v-if="historyLoading" role="status">正在读取所选窗口的已采集历史…</p>

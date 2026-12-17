@@ -15,8 +15,7 @@ from app.research_provider_errors import ResearchProviderError
 
 BASE = "https://wangwang-etf.com/"
 ROOT = "public/v1/etf-tracking/"
-SUCCESS_REFRESH_SECONDS = 21600
-PENDING_REFRESH_SECONDS = 600
+DAILY_REFRESH_SECONDS = 6 * 3600
 INDICES = dict(
     zip(
         [
@@ -39,6 +38,48 @@ INDICES = dict(
 )
 _IO = threading.RLock()
 _REFRESH = threading.Lock()
+_last_maintenance: dict[str, float] = {}
+
+
+def maintain_inputs(action: str):
+    """Share the producer's lock and never accept a URL, filename or trading symbol."""
+    from time import monotonic
+
+    from fastapi import HTTPException
+
+    from app import research_etf_native as native
+    from app import research_etf_observation as observation
+
+    if not _REFRESH.acquire(blocking=False):
+        raise HTTPException(409, "ETF 数据正在更新")
+    try:
+        if monotonic() - _last_maintenance.get(action, -60) < 60:
+            raise HTTPException(429, "该来源刚刚复核过，请稍后重试")
+        _last_maintenance[action] = monotonic()
+        if action == "minutes":
+            status = observation.refresh(force=True)
+            if status == "busy":
+                raise HTTPException(409, "分钟行情正在更新")
+            return {
+                "message": "分钟行情已更新"
+                if status == "ready"
+                else "分钟行情仍不完整，保留有效记录"
+            }
+        if action not in {"refresh", "backfill"}:
+            raise HTTPException(422, "不支持该操作")
+        state = native.read("refresh")
+        quality = native.read("broad-quality")
+        sessions = state.get("sessions", [])
+        now = datetime.now(UTC)
+        if (
+            len(sessions) < 2
+            or quality.get("sourceDate") != sessions[-1]
+            or sessions[-1] != native.closed_session_target(now)
+        ):
+            raise HTTPException(409, "基础交易日尚未就绪，请等待日行情更新")
+        return native.maintain_broad_inputs(action, state, quality, now)
+    finally:
+        _REFRESH.release()
 
 
 def number(value):
@@ -153,8 +194,7 @@ def refresh(*, force=False):
             elapsed = (
                 datetime.now(UTC) - datetime.fromisoformat(last["attemptedAt"])
             ).total_seconds()
-            interval = SUCCESS_REFRESH_SECONDS if last.get("status") == "ready" else PENDING_REFRESH_SECONDS
-            if 0 <= elapsed < interval and same_target:
+            if 0 <= elapsed < DAILY_REFRESH_SECONDS and same_target:
                 return "up_to_date"
 
         universe = read("universe")
@@ -219,10 +259,9 @@ def _next_check_seconds(now, last):
     close = local.replace(hour=15, minute=10, second=0, microsecond=0)
     delay = min(300, (close - local).total_seconds()) if local < close else 300
     try:
-        interval = SUCCESS_REFRESH_SECONDS if last.get("status") == "ready" else PENDING_REFRESH_SECONDS
         elapsed = (now - datetime.fromisoformat(last["attemptedAt"])).total_seconds()
-        if 0 <= elapsed < interval:
-            delay = min(delay, interval - elapsed)
+        if 0 <= elapsed < DAILY_REFRESH_SECONDS:
+            delay = min(delay, DAILY_REFRESH_SECONDS - elapsed)
     except (KeyError, ValueError, TypeError):
         pass
     return max(1, delay)

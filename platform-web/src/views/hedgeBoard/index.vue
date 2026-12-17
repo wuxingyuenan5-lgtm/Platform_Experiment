@@ -92,7 +92,7 @@
           >
         </nav>
         <div v-if="activeCategory === 'macro' && activeView === 'cycles'" class="cycle-navigation">
-          <h2>周期分析</h2>
+          <h2>周期分析 <small class="pending-detail">待开发</small></h2>
           <nav aria-label="周期分析分类">
             <RouterLink
               v-for="item in macroCycleViews"
@@ -116,6 +116,12 @@
               :aria-current="cycleSection === section.key ? 'page' : undefined"
               >{{ section.label }}</RouterLink
             >
+            <RouterLink
+              :to="{ query: { view: 'cycles', section: 'china-six-cycle' } }"
+              :aria-current="cycleSection === 'china-six-cycle' ? 'page' : undefined"
+            >
+              中国经济六周期<small class="pending-detail">待开发</small>
+            </RouterLink>
           </nav>
         </div>
         <template v-if="activeCategory === 'us'">
@@ -163,34 +169,11 @@
           view="details"
         />
         <MarketIndustryResearch
-          v-else-if="
-            activeView === 'industry' && (activeCategory === 'gold' || activeCategory === 'crypto')
-          "
-          :key="activeCategory"
-          :market="activeCategory"
+          v-else-if="activeCategory === 'gold' && activeView === 'industry'"
         />
-        <template v-else-if="activeCategory === 'macro' && activeView === 'narratives'">
-          <nav class="macro-detail-tabs narrative-section-tabs" aria-label="宏观主题子分类">
-            <RouterLink
-              v-for="item in narrativeTabs"
-              :key="item.key"
-              :to="{
-                path: route.path,
-                query: {
-                  view: 'narratives',
-                  subsection: item.key === 'overview' ? undefined : item.key,
-                },
-              }"
-              :aria-current="narrativeView === item.key ? 'page' : undefined"
-              >{{ item.label
-              }}<small v-if="item.key === 'rotation'" class="pending-detail"
-                >待开发</small
-              ></RouterLink
-            >
-          </nav>
-          <CrossAssetRelationships v-if="narrativeView === 'rotation'" />
-          <MacroNarrativePanel v-else />
-        </template>
+        <MacroNarrativePanel
+          v-else-if="activeCategory === 'macro' && activeView === 'narratives'"
+        />
         <CrossAssetScreener
           v-else-if="activeCategory === 'macro' && activeView === 'cross-asset-screening'"
         />
@@ -199,28 +182,39 @@
         />
         <MacroExpectationPanel v-else-if="activeView === 'expectations'" initially-expanded />
         <WealthInformationPanel v-else-if="activeView === 'wealth'" initially-expanded />
-        <template v-else-if="activeView === 'cycles' && !cycleWidgetSection">
-          <MacroCyclePanel v-if="cycleSection === 'macro'" :mode="cycleMode" hide-heading />
-          <MarketSeasonalityPanel v-else-if="cycleSection === 'cn'" market="cn" />
-          <template v-else>
-            <MarketSeasonalityPanel market="us" />
-            <details
-              class="cycle-reference"
-              :open="cycleRiskOpen"
-              @toggle="cycleRiskOpen = ($event.currentTarget as HTMLDetailsElement).open"
-            >
-              <summary>美股回撤、波动与长期持有</summary>
-              <HistoryRiskPanel v-if="cycleRiskOpen" />
-            </details>
-            <details
-              class="cycle-reference"
-              :open="cycleAttributionOpen"
-              @toggle="cycleAttributionOpen = ($event.currentTarget as HTMLDetailsElement).open"
-            >
-              <summary>标普500长期统计</summary>
-              <Sp500ResearchPanel v-if="cycleAttributionOpen" />
-            </details>
+        <template v-else-if="activeView === 'cycles' && cycleSection !== 'crypto'">
+          <MacroCyclePanel
+            v-if="cycleSection === 'macro'"
+            :key="cycleMode + ':' + String(route.query.subsection ?? '')"
+            :mode="cycleMode"
+            :initial-condition="route.query.subsection === 'drivers' ? 'gold' : undefined"
+            :initial-rotation-tab="
+              route.query.subsection === 'relationships' ? 'relationships' : undefined
+            "
+            hide-heading
+          />
+          <ChinaSixCyclePanel v-else-if="cycleSection === 'china-six-cycle'" />
+          <template v-else-if="cycleSection === 'us'">
+            <nav class="macro-detail-tabs us-cycle-tabs" aria-label="美股周期分析视图">
+              <RouterLink
+                v-for="tab in usCycleTabs"
+                :key="tab.key"
+                :to="{
+                  query: {
+                    view: 'cycles',
+                    section: 'us',
+                    subsection: tab.key === 'seasonality' ? undefined : tab.key,
+                  },
+                }"
+                :aria-current="usCycleView === tab.key ? 'page' : undefined"
+                >{{ tab.label }}</RouterLink
+              >
+            </nav>
+            <MarketSeasonalityPanel v-if="usCycleView === 'seasonality'" market="us" />
+            <HistoryRiskPanel v-else-if="usCycleView === 'risk'" />
+            <Sp500ResearchPanel v-else section="drivers" />
           </template>
+          <MarketSeasonalityPanel v-else :key="cycleSection" :market="cycleSection" />
         </template>
         <HedgeResearchModule
           v-else
@@ -240,44 +234,74 @@
           :local-chart-widget="LocalChartWidget"
           :trading-view-widget="TradingViewWidget"
           :widget-error-boundary="WidgetErrorBoundary"
+        >
+          <template #leading-chart>
+            <EconomicIndicators
+              v-if="activeView === 'macro-rates' && activeDetailGroup === 'cn'"
+              topic="bond-spread"
+            />
+          </template>
+        </HedgeResearchModule>
+        <MarketSeasonalityPanel
+          v-if="activeView === 'cycles' && cycleSection === 'crypto'"
+          market="crypto"
         />
-        <EventValidationCalendar
-          v-if="activeCategory === 'macro' && activeView === 'macro-market'"
-        />
-        <WeeklyIndicatorSupplement
-          v-if="isMacroDetail && hasWeeklyDetail(activeView, activeDetailGroup)"
-          :key="'weekly-' + workspaceView"
-          :detail-group="activeDetailGroup"
-          :section="activeView"
-        />
+        <template v-if="isMacroDetail">
+          <EconomicIndicators
+            v-if="activeView === 'macro-liquidity' && activeDetailGroup === 'cn'"
+            topic="deposits"
+          />
+          <ChinaEconomyDetails
+            v-else-if="activeView === 'macro-growth' && activeDetailGroup === 'cn'"
+          />
+        </template>
+        <VisibleChart
+          v-if="activeCategory === 'crypto' && activeView === 'crypto-market'"
+          class="crypto-market-structure"
+          :height="240"
+          fit-content
+        >
+          <CryptoSectorRotation />
+        </VisibleChart>
       </ResearchWorkspace>
     </div>
   </PageWrapper>
 </template>
 
 <script setup lang="ts">
-  import { computed, defineAsyncComponent, ref, watch } from 'vue';
+  import { computed, defineAsyncComponent, watch } from 'vue';
   import { RouterLink, useRoute, useRouter } from 'vue-router';
   import ResearchWorkspace from './components/ResearchWorkspace.vue';
+  import VisibleChart from './components/VisibleChart';
   import { PageWrapper } from '@/components/Page';
   import CompactSegmentTabs from '@/views/strategy/shared/CompactSegmentTabs.vue';
-  import LocalChartWidget from './charts/LocalChartWidget';
-  import HedgeResearchModule from './components/HedgeResearchModule.vue';
-  import EconomicCalendarPanel from './components/EconomicCalendarPanel.vue';
-  import EventValidationCalendar from './components/EventValidationCalendar.vue';
   import { commodityDerivativeTabs, marketCycleWidgets } from './nativeData/dashboardClean';
   import { macroCycleViews } from './macro/cycleViews';
-  import WealthInformationPanel from './components/WealthInformationPanel.vue';
-  import TradingViewWidget from './components/TradingViewWidget';
   import WidgetErrorBoundary from './components/WidgetErrorBoundary';
-  import { macroDetailGroups, macroDetailWidgets, hasWeeklyDetail } from './macro/detailGroups';
+  import { macroDetailGroups, macroDetailWidgets } from './macro/detailGroups';
   import { useHedgeBoardPage } from './composables/useHedgeBoardPage';
+
+  const LocalChartWidget = defineAsyncComponent(() => import('./charts/LocalChartWidget'));
+  const HedgeResearchModule = defineAsyncComponent(
+    () => import('./components/HedgeResearchModule.vue'),
+  );
+  const EconomicCalendarPanel = defineAsyncComponent(
+    () => import('./components/EconomicCalendarPanel.vue'),
+  );
+
+  const WealthInformationPanel = defineAsyncComponent(
+    () => import('./components/WealthInformationPanel.vue'),
+  );
+  const TradingViewWidget = defineAsyncComponent(() => import('./components/TradingViewWidget'));
 
   const MarketTerminalPage = defineAsyncComponent(
     () => import('./components/MarketTerminalPage.vue'),
   );
   const MarketIndustryResearch = defineAsyncComponent(
     () => import('./components/MarketIndustryResearch.vue'),
+  );
+  const CryptoSectorRotation = defineAsyncComponent(
+    () => import('./components/CryptoSectorRotation.vue'),
   );
 
   const {
@@ -299,11 +323,11 @@
   const MacroExpectationPanel = defineAsyncComponent(
     () => import('./macro/MacroExpectationPanel.vue'),
   );
+  const ChinaEconomyDetails = defineAsyncComponent(() => import('./macro/ChinaEconomyDetails.vue'));
+  const EconomicIndicators = defineAsyncComponent(() => import('./macro/EconomicIndicators.vue'));
   const MacroNarrativePanel = defineAsyncComponent(() => import('./macro/MacroNarrativePanel.vue'));
-  const CrossAssetRelationships = defineAsyncComponent(
-    () => import('./macro/CrossAssetRelationships.vue'),
-  );
   const MacroCyclePanel = defineAsyncComponent(() => import('./macro/MacroCyclePanel.vue'));
+  const ChinaSixCyclePanel = defineAsyncComponent(() => import('./macro/ChinaSixCyclePanel.vue'));
   const ViewpointTrackingPanel = defineAsyncComponent(
     () => import('./components/ViewpointTrackingPanel.vue'),
   );
@@ -337,9 +361,6 @@
   const ChinaLiquidityPanel = defineAsyncComponent(() => import('./macro/ChinaLiquidityPanel.vue'));
   const LiquidityDashboard = defineAsyncComponent(() => import('./macro/LiquidityDashboard.vue'));
   const GlobalMoneyPanel = defineAsyncComponent(() => import('./macro/GlobalMoneyPanel.vue'));
-  const WeeklyIndicatorSupplement = defineAsyncComponent(
-    () => import('./macro/WeeklyIndicatorSupplement.vue'),
-  );
   const route = useRoute();
   const router = useRouter();
   const cycleMarkets = [
@@ -348,36 +369,49 @@
     { key: 'us', label: '美股' },
     { key: 'cn', label: 'A股' },
   ] as const;
-  const cycleSection = computed(
-    () => cycleMarkets.find((section) => section.key === route.query.section)?.key ?? 'macro',
+  const cycleSection = computed(() =>
+    route.query.section === 'china-six-cycle'
+      ? 'china-six-cycle'
+      : cycleMarkets.find((section) => section.key === route.query.section)?.key ?? 'macro',
   );
-  const cycleMode = computed(
-    () => macroCycleViews.find((item) => item.key === route.query.subsection)?.key ?? 'economy',
+  const cycleMode = computed(() =>
+    route.query.subsection === 'relationships'
+      ? 'rotation'
+      : macroCycleViews.find((item) => item.key === route.query.subsection)?.key ?? 'economy',
   );
-  const cycleRiskOpen = ref(false);
-  const cycleAttributionOpen = ref(false);
-  watch(
-    () => [route.query.view, route.query.section, route.query.subsection],
-    ([view, section, subsection]) => {
-      cycleRiskOpen.value = view === 'cycles' && section === 'us' && subsection === 'risk';
-      cycleAttributionOpen.value =
-        view === 'cycles' && section === 'us' && subsection === 'attribution';
-    },
-    { immediate: true },
+  const usCycleTabs = [
+    { key: 'seasonality', label: '季节性' },
+    { key: 'risk', label: '回撤与修复' },
+    { key: 'attribution', label: '标普500回报归因' },
+  ] as const;
+  const usCycleView = computed(
+    () => usCycleTabs.find((tab) => tab.key === route.query.subsection)?.key ?? 'seasonality',
   );
-  const cycleWidgetSection = computed(() => {
-    const key = cycleSection.value;
-    return key === 'gold' || key === 'crypto'
+  const cycleWidgetSection = computed(() =>
+    cycleSection.value === 'crypto'
       ? {
-          id: 'cycles-' + key,
+          id: 'cycles-crypto',
           title: '',
           eyebrow: '',
           description: '',
           layout: 'hero' as const,
-          widgets: marketCycleWidgets[key],
+          widgets: marketCycleWidgets.crypto,
         }
-      : null;
-  });
+      : null,
+  );
+  watch(
+    () => [activeCategory.value, route.query.view, route.query.subsection],
+    ([category, view, subsection]) => {
+      if (category === 'gold' && view === 'oil-products') {
+        void router.replace({ query: { view: 'gold-flows', subsection: 'oil-products' } });
+      } else if (category === 'macro' && view === 'narratives' && subsection === 'rotation') {
+        void router.replace({
+          query: { view: 'cycles', section: 'macro', subsection: 'relationships' },
+        });
+      }
+    },
+    { immediate: true },
+  );
   watch(
     () => [activeCategory.value, route.query.view, route.query.section, route.query.subsection],
     ([category, view, section, subsection]) => {
@@ -429,7 +463,7 @@
         { key: 'macro-market', label: '市场总览' },
         { key: 'narratives', label: '宏观主题' },
         { key: 'macro-details', label: '宏观详情' },
-        { key: 'cycles', label: '周期分析' },
+        { key: 'cycles', label: '周期分析', pending: true },
         { key: 'cross-asset-screening', label: '跨资产筛选', pending: true },
         { key: 'viewpoints', label: '观点跟踪', pending: true },
         { key: 'global', label: '全球市场' },
@@ -446,7 +480,7 @@
       key: section.id,
       label: getSectionTitle(section.id, section.title),
     }));
-    if (activeCategory.value === 'gold' || activeCategory.value === 'crypto') {
+    if (activeCategory.value === 'gold') {
       sectionPages.splice(1, 0, { key: 'industry', label: '行业研究' });
     }
     return [
@@ -507,13 +541,6 @@
       ''
     );
   });
-  const narrativeTabs = [
-    { key: 'overview', label: '宏观叙事' },
-    { key: 'rotation', label: '跨资产轮动' },
-  ] as const;
-  const narrativeView = computed(() =>
-    route.query.subsection === 'rotation' ? 'rotation' : 'overview',
-  );
   const derivativeTab = computed(() =>
     route.query.subsection === 'options' ? 'options' : 'inventory',
   );
@@ -522,8 +549,6 @@
       ? 'cycles:' + cycleSection.value
       : isMacroDetail.value
       ? `${activeView.value}:${activeDetailGroup.value}`
-      : activeView.value === 'narratives'
-      ? `narratives:${narrativeView.value}`
       : activeView.value === 'gold-derivatives'
       ? `gold-derivatives:${derivativeTab.value}`
       : usSection.value
@@ -554,22 +579,14 @@
 <style lang="less" src="./hedgeBoard.less"></style>
 
 <style scoped lang="less">
+  .crypto-market-structure {
+    margin-top: 16px;
+  }
+
   .pending-detail {
     margin-left: 4px;
     color: var(--strategy-text-3);
     font-size: 10px;
-  }
-
-  .cycle-reference {
-    margin-top: 12px;
-    padding: 12px 16px;
-    border: 1px solid var(--strategy-border);
-    border-radius: 10px;
-    background: var(--strategy-surface);
-
-    summary {
-      cursor: pointer;
-    }
   }
 
   .us-valuation-reference {
@@ -586,7 +603,7 @@
 
   .us-section-tabs,
   .gold-derivative-tabs,
-  .narrative-section-tabs {
+  .us-cycle-tabs {
     margin-bottom: 12px;
     padding: 5px;
     border: 1px solid var(--strategy-border);

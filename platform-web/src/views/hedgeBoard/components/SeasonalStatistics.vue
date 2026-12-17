@@ -35,10 +35,19 @@
   import { computed, nextTick, ref, watch, type Ref } from 'vue';
   import { useECharts } from '@/hooks/web/useECharts';
   import type { SeasonalPoint } from '../charts/seasonality';
-  import { monthlyDistributions } from '../charts/cycleAnalysis';
+  import { monthlyDistributions, monthReturnDistributions } from '../charts/cycleAnalysis';
 
-  const props = defineProps<{ observations: SeasonalPoint[]; start: number; end: number }>();
-  const data = computed(() => monthlyDistributions(props.observations, props.start, props.end));
+  const props = defineProps<{
+    observations: SeasonalPoint[];
+    start: number;
+    end: number;
+    indexReturns?: { rows: { months: (number | null)[]; year: number }[]; asOf: string };
+  }>();
+  const data = computed(() =>
+    props.indexReturns
+      ? monthReturnDistributions(props.indexReturns.rows, props.indexReturns.asOf)
+      : monthlyDistributions(props.observations, props.start, props.end),
+  );
   const pct = (v: number | null) => (v == null ? '—' : `${v.toFixed(2)}%`);
   const host = ref<HTMLDivElement | null>(null),
     chart = useECharts(host as Ref<HTMLDivElement>);

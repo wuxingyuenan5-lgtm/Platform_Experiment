@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 import socket
 from pathlib import Path
 
@@ -128,7 +129,7 @@ def authorize_funding_ceo():
 
     def authorize(client):
         user = create_initial_ceo(
-            username="funding-owner", password="isolated funding test password 123!"
+            username="funding-owner", password=secrets.token_urlsafe(24) + "Aa1!"
         )
         issued = issue_browser_session(
             user_id=user.id, ip_address="127.0.0.1", user_agent="pytest", now=datetime.now(UTC)

@@ -21,25 +21,17 @@
         </label>
       </div>
     </header>
-    <p v-if="error" role="alert">{{ error }} <button type="button" @click="load">重试</button></p>
-    <p v-if="!data && !error" role="status">正在读取跨资产价格…</p>
     <template v-if="data">
       <p v-if="!coverage" role="status">共同有效样本不足</p>
       <p v-else class="relationship-coverage">
         {{ coverage.start }} 至 {{ coverage.end }} · {{ coverage.n }} 个共同有效收益区间
       </p>
-      <div class="pair-list" role="group" aria-label="领先滞后资产对">
-        <button
-          v-for="item in summaries"
-          :key="item.pair.id"
-          type="button"
-          :aria-pressed="selectedPair === item.pair.id"
-          @click="selectedPair = item.pair.id"
-        >
+      <div class="pair-list" aria-label="区间相关系数">
+        <div v-for="item in summaries" :key="item.pair.id">
           <span class="pair-dot" :style="{ background: item.pair.color }"></span>
           <span>{{ pairLabel(item.pair) }}</span>
           <strong>{{ format(item.value) }}</strong>
-        </button>
+        </div>
       </div>
       <div v-if="coverage" class="relationship-charts">
         <article class="relationship-card">
@@ -48,31 +40,42 @@
             <CycleChart :options="rollingOptions" label="三组资产的滚动相关性" />
           </ChartExpand>
         </article>
-        <article class="relationship-card">
-          <ChartExpand title="领先滞后">
-            <h3
-              >领先滞后 <small>{{ pairLabel(activePair) }}</small></h3
-            >
-            <CycleChart :options="lagOptions" :label="pairLabel(activePair) + '领先滞后'" />
-            <details>
-              <summary>查看数据</summary>
-              <div class="lag-data" tabindex="0" role="region" aria-label="领先滞后数据表">
-                <table>
-                  <thead
-                    ><tr><th>偏移（交易日）</th><th>相关系数</th><th>有效样本</th></tr></thead
-                  >
-                  <tbody>
-                    <tr v-for="item in lags" :key="item.lag">
-                      <td>{{ signedLag(item.lag) }}</td
-                      ><td>{{ format(item.value) }}</td
-                      ><td>{{ item.n }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </details>
-          </ChartExpand>
-        </article>
+        <details
+          class="relationship-card"
+          @toggle="lagOpen = ($event.currentTarget as HTMLDetailsElement).open"
+        >
+          <summary>领先滞后</summary>
+          <template v-if="lagOpen">
+            <label
+              >资产对
+              <select v-model="selectedPair">
+                <option v-for="pair in relationshipPairs" :key="pair.id" :value="pair.id">{{
+                  pairLabel(pair)
+                }}</option>
+              </select>
+            </label>
+            <ChartExpand title="领先滞后">
+              <CycleChart :options="lagOptions" :label="pairLabel(activePair) + '领先滞后'" />
+              <details>
+                <summary>查看数据</summary>
+                <div class="lag-data" tabindex="0" role="region" aria-label="领先滞后数据表">
+                  <table>
+                    <thead
+                      ><tr><th>偏移（交易日）</th><th>相关系数</th><th>有效样本</th></tr></thead
+                    >
+                    <tbody
+                      ><tr v-for="item in lags" :key="item.lag">
+                        <td>{{ signedLag(item.lag) }}</td
+                        ><td>{{ format(item.value) }}</td
+                        ><td>{{ item.n }}</td>
+                      </tr></tbody
+                    >
+                  </table>
+                </div>
+              </details>
+            </ChartExpand>
+          </template>
+        </details>
       </div>
       <p class="relationship-note">
         美元价格收益，按 SPY 的交易日期对齐。GLD 和 SPY 使用收盘价，BTC
@@ -85,13 +88,12 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onBeforeUnmount, shallowRef, ref } from 'vue';
+  import { computed, ref } from 'vue';
   import type { EChartsOption } from 'echarts';
-  import { readCycleInputs, type CycleInputs } from '@/api/researchCycles';
+  import type { CycleInputs } from '@/api/researchCycles';
   import ChartExpand from '../components/ChartExpand.vue';
   import CycleChart from '../components/CycleChart.vue';
   import { useResearchViewState } from '../composables/researchWorkspace';
-  import { useDashboardRefresh } from '../useDashboardRefresh';
   import {
     alignCrossAssetReturns,
     relationshipAssets,
@@ -101,26 +103,8 @@
     type RelationshipPair,
   } from '../charts/crossAssetRelationships';
 
-  const data = shallowRef<CycleInputs>();
-  const error = ref('');
-  let controller: AbortController | undefined;
-  async function load() {
-    controller?.abort();
-    const request = new AbortController();
-    controller = request;
-    try {
-      const result = await readCycleInputs(request.signal);
-      if (!request.signal.aborted) {
-        data.value = result;
-        error.value = '';
-      }
-    } catch {
-      if (!request.signal.aborted) error.value = '价格数据读取失败';
-    }
-  }
-  useDashboardRefresh(load, { intervalMs: 300_000 });
-  onBeforeUnmount(() => controller?.abort());
-
+  const props = defineProps<{ data: CycleInputs }>();
+  const lagOpen = ref(false);
   const sampleSize = useResearchViewState('relationship-sample', 252);
   const rollingSize = useResearchViewState('relationship-rolling', 60);
   const selectedPair = useResearchViewState<RelationshipPair['id']>(
@@ -135,7 +119,7 @@
   const format = (value: number | null) => (value == null ? '—' : value.toFixed(2));
   const signedLag = (lag: number) => (lag > 0 ? `+${lag}` : String(lag));
   const latestCommonRows = computed(() => {
-    const input = relationshipAssets.map(({ id }) => data.value?.assets[id]?.observations ?? []);
+    const input = relationshipAssets.map(({ id }) => props.data.assets[id]?.observations ?? []);
     const aligned = alignCrossAssetReturns(input);
     const first = aligned.findIndex(({ values }) => values !== null);
     const last = aligned.findLastIndex(({ values }) => values !== null);
@@ -257,12 +241,6 @@
     font-size: 14px;
   }
 
-  h3 small {
-    margin-left: 6px;
-    color: var(--strategy-text-3);
-    font-weight: 400;
-  }
-
   label {
     display: flex;
     align-items: center;
@@ -270,15 +248,13 @@
     font-size: 12px;
   }
 
-  select,
-  button {
+  select {
     padding: 5px 8px;
     border: 1px solid var(--strategy-border);
     border-radius: 6px;
     background: var(--strategy-surface);
   }
 
-  button:focus-visible,
   select:focus-visible {
     outline: 2px solid #3166df;
     outline-offset: 2px;
@@ -302,18 +278,16 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .pair-list button {
+  .pair-list > div {
     display: grid;
     grid-template-columns: 8px 1fr auto;
     align-items: center;
-    gap: 8px;
     padding: 10px;
+    border: 1px solid var(--strategy-border);
+    border-radius: 8px;
+    background: var(--strategy-surface);
     text-align: left;
-  }
-
-  .pair-list button[aria-pressed='true'] {
-    border-color: #86a9ff;
-    background: #eef4ff;
+    gap: 8px;
   }
 
   .pair-list strong,
@@ -328,7 +302,7 @@
   }
 
   .relationship-charts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .relationship-card {
@@ -370,12 +344,6 @@
   td {
     padding: 5px 8px;
     border-bottom: 1px solid var(--strategy-border);
-  }
-
-  @media (max-width: 980px) {
-    .relationship-charts {
-      grid-template-columns: 1fr;
-    }
   }
 
   @media (max-width: 560px) {

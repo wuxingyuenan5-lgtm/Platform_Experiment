@@ -27,10 +27,11 @@
     try {
       const report = await getDataAuditSummary();
       count.value =
-        (report.summary.error ?? 0) + (report.summary.warning ?? 0) + Number(report.monitorStale);
+        (report.issueCount ?? (report.summary.error ?? 0) + (report.summary.warning ?? 0)) +
+        Number(report.monitorStale);
       title.value = report.monitorStale
         ? '数据审计：后台未按时报告'
-        : `数据审计：${count.value} 项异常或未验证`;
+        : `数据质量 · ${count.value} 个待核查问题`;
     } catch {
       count.value = 1;
       title.value = '数据审计不可读取，请检查平台服务';

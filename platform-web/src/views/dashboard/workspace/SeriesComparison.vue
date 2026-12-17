@@ -31,18 +31,21 @@
         >下一页</button
       ></nav
     >
-    <footer
-      ><span v-for="s in sources" :key="s.id"
-        >{{ s.name }} · {{ s.frequency }} · {{ s.asOf || '暂无日期' }}
-        <a v-if="s.sourceUrl" :href="s.sourceUrl" target="_blank" rel="noopener noreferrer"
-          >来源 ↗</a
-        ></span
-      ></footer
-    ></div
+    <footer>
+      <span v-for="item in details" :key="item.id">{{ item.text }}</span>
+      <template v-for="source in chartSources" :key="source.key">
+        <a v-if="source.url" :href="source.url" target="_blank" rel="noopener noreferrer"
+          >来源：{{ source.name }} ↗</a
+        >
+        <span v-else>来源：{{ source.name }}</span>
+      </template>
+    </footer></div
   ></template
 >
 <script setup lang="ts">
   import { computed, onBeforeUnmount, ref, watch } from 'vue';
+  import { groupChartSources } from '@/utils/chartSources';
+  import { seriesFrequency, seriesGaps } from './seriesQuality';
   import { loadChartSeries, type SeriesData, type WorkspaceCard } from '@/api/workspace';
   import FinancingChart from '@/views/hedgeBoard/aShare/components/FinancingChart.vue';
 
@@ -50,6 +53,21 @@
   const sources = ref<SeriesData[]>([]),
     loading = ref(false),
     error = ref('');
+  const chartSources = computed(() => groupChartSources(sources.value));
+  const details = computed(() =>
+    sources.value.map((s) => ({
+      id: s.id,
+      text: [
+        s.name,
+        seriesFrequency(s),
+        '最新观测 ' + (s.asOf || '—'),
+        seriesGaps(s),
+        s.isStale ? '来源标记为陈旧' : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    })),
+  );
   let controller: AbortController | undefined;
   watch(
     () => [props.card.seriesA, props.card.seriesB],

@@ -42,9 +42,6 @@
     <Teleport v-if="mode === 'intraday' && provenanceTarget && provenance" :to="provenanceTarget">
       <span class="intraday-provenance" :title="provenance">{{ provenance }}</span>
     </Teleport>
-    <Teleport v-if="mode === 'intraday' && forecastTarget" :to="forecastTarget">
-      <AllATurnoverForecast :refresh-key="refreshKey" />
-    </Teleport>
     <FinancingChart
       v-if="mode === 'daily' && innovationRows.length && !flowOnly"
       title="双创购买比例"
@@ -76,7 +73,6 @@
   import { getEtfObservation, type ObservationSnapshot } from '@/api/etfObservation';
   import EtfDailyFlowPanel from './EtfDailyFlowPanel.vue';
   import { flowDailyAverage } from './etfFlowAnalysis';
-  import AllATurnoverForecast from './AllATurnoverForecast.vue';
   import FinancingChart, { type FinanceRow, type FinanceLine } from './FinancingChart.vue';
   import layout from './etfObservation/layout.html?raw';
   import { mountEtfObservation } from './etfObservation/renderer';
@@ -92,12 +88,10 @@
   );
   const emit = defineEmits<{ ready: [] }>();
   const host = ref<HTMLElement>();
-  const forecastTarget = shallowRef<HTMLElement | null>(null);
   const provenanceTarget = shallowRef<HTMLElement | null>(null);
   let pageActive = true;
   function prepareLayout(element: HTMLElement) {
     element.innerHTML = layout;
-    forecastTarget.value = element.querySelector('#allATurnoverForecast');
     provenanceTarget.value = element.querySelector('#chart')?.parentElement || null;
     provenanceTarget.value?.classList.add('intraday-primary-chart');
     element.querySelector('.top')?.remove();
@@ -272,6 +266,14 @@
     if (!force && snapshotMode === mode && snapshot.value && Date.now() - lastRead < 1000)
       return snapshot.value;
     const data = await getEtfObservation(mode);
+    const history = data.reference.broadData;
+    if (props.mode === 'daily' && (!history?.dates?.length || !history.cats?.length)) {
+      throw new Error(
+        snapshot.value
+          ? '本次未读到宽基 ETF 历史，继续显示上次有效数据。'
+          : 'ETF历史尚未取得，请稍后重试。',
+      );
+    }
     if (active && mode === (props.flowOnly ? 'flow' : 'full')) {
       if (
         snapshotMode !== mode ||
@@ -304,7 +306,6 @@
     throw new Error('未知ETF数据类型');
   }
   async function renderReference(data: ObservationSnapshot) {
-    forecastTarget.value = null;
     await nextTick();
     dispose?.();
     if (host.value) {
@@ -352,6 +353,7 @@
       const data = await read(true);
       if (!active) return;
       if (
+        props.mode !== 'daily' &&
         !(props.mode === 'intraday' ? data.reference.dailyData : data.reference.broadData)?.dates
           ?.length
       )

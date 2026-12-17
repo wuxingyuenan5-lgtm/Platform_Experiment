@@ -79,12 +79,12 @@ WEAK_HASH_LITERAL = re.compile(
 def tracked_files() -> list[Path]:
     try:
         output = subprocess.check_output(
-            ["git", "-C", str(ROOT), "ls-files", "-z"],
+            ["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
             stderr=subprocess.DEVNULL,
         )
         return [ROOT / item.decode("utf-8") for item in output.split(b"\0") if item]
-    except (OSError, subprocess.CalledProcessError):
-        return [path for path in ROOT.rglob("*") if path.is_file()]
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit("Cannot enumerate repository files. Secret scan stopped.") from exc
 
 
 def forbidden_env_file(path: Path) -> bool:
@@ -169,8 +169,10 @@ def scan_file(path: Path) -> list[str]:
         return []
     try:
         text = path.read_text(encoding="utf-8")
-    except (UnicodeDecodeError, OSError):
+    except UnicodeDecodeError:
         return []
+    except OSError:
+        return [f"{relative}: unable to read file"]
 
     findings: list[str] = []
     for line_number, line in enumerate(text.splitlines(), start=1):
@@ -192,14 +194,16 @@ def main() -> int:
     validate_detection_patterns()
     findings: list[str] = []
     for path in tracked_files():
-        if path.exists():
+        if path.is_symlink():
+            continue
+        if path.is_file():
             findings.extend(scan_file(path))
     if findings:
         print("Secret scan failed. Remove or rotate the credential; do not merely rename it.")
         for finding in findings:
             print(f"- {finding}")
         return 1
-    print("Secret scan passed: no tracked high-risk credential material detected.")
+    print("Secret scan passed for tracked and non-ignored working files.")
     return 0
 
 

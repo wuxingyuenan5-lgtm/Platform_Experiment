@@ -1,9 +1,10 @@
 from datetime import UTC, datetime
+import json
 
 import pytest
 from pydantic import ValidationError
 
-from app.research_option_exposure import OptionExposureSnapshot
+from app.research_option_exposure import OptionExposureSnapshot, read_option_snapshot
 from app.research_provider_macro_dashboard import MacroDashboardResponse
 
 pytestmark = pytest.mark.unit
@@ -70,3 +71,20 @@ def test_dashboard_failure_marks_option_snapshot_stale():
     stale = d.stale_copy()
     assert stale.option_exposure["deribit"].status == "stale"
     assert d.option_exposure["deribit"].status == "ready"
+
+
+def test_monthly_and_native_snapshots_use_independent_archives(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    monthly = tmp_path / "history/crypto/tardis-options/deribit/2019-04-01.json"
+    monthly.parent.mkdir(parents=True)
+    record = snapshot().model_dump(mode="json", by_alias=True)
+    monthly.write_text(json.dumps({**record, "source": "Tardis · Deribit"}), encoding="utf-8")
+    native = tmp_path / "public/v1/crypto/gex/deribit.json"
+    native.parent.mkdir(parents=True)
+    native.write_text(json.dumps(record), encoding="utf-8")
+
+    historical = read_option_snapshot("deribit", None, monthly=True)
+    assert historical["dates"] == ["2019-04-01"]
+    assert historical["data"]["source"] == "Tardis · Deribit"
+    assert historical["data"]["status"] == "ready"
+    assert read_option_snapshot("deribit", None)["data"]["source"] == "Deribit"

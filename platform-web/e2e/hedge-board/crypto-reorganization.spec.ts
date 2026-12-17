@@ -70,12 +70,17 @@ test('crypto keeps requested navigation, moves widgets and exposes viewpoint lin
     '上市公司 BTC 持仓分布',
     'Strategic ETH Reserve',
     'STRC 股价历史',
-    'Strategy BTC 持仓',
   ]);
+  const holdings = page.locator('.widget-card').filter({
+    has: page.getByRole('heading', { name: '上市公司 BTC 持仓分布', exact: true }),
+  });
+  const strategy = holdings.getByRole('button', { name: 'Strategy BTC 持仓', exact: true });
+  await strategy.click();
+  await expect(strategy).toHaveAttribute('aria-pressed', 'true');
   await capitalTabs.getByRole('button', { name: '稳定币', exact: true }).click();
   await expect(page.locator('.widget-card__title-row h5')).toHaveText([
-    '稳定币市值历史',
-    '离岸人民币与 OKX 买卖U价',
+    '稳定币市值',
+    '离岸人民币与 OKX 买U价',
   ]);
   await capitalTabs.getByRole('button', { name: 'ETF', exact: true }).click();
   await expect(premium).toBeVisible();

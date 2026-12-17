@@ -111,7 +111,16 @@ class ExperimentResult(OpenModel):
     sampleOutOfTraining: OutcomeSummary
 
 
+class InventoryFeeRow(BaseModel):
+    observedAt: str
+    long: str
+    short: str
+    mode: int
+    rolloverDay: int
+
+
 class ResearchData(OpenModel):
+    inventoryFees: list[InventoryFeeRow] | None = None
     board: dict[str, Any] | None = None
     fundingChart: dict[str, Any] | None = None
     borrowObservations: list[dict[str, str]] = Field(default_factory=list)
@@ -179,6 +188,11 @@ class CrossSpreadDistribution(BaseModel):
     p50: str | None
     p75: str | None
     p90: str | None
+    mean: str | None = None
+    stdDev: str | None = None
+    minimum: str | None = None
+    maximum: str | None = None
+    latestPercentile: str | None = None
 
 
 class CrossSpreadClosePoint(BaseModel):
@@ -186,13 +200,8 @@ class CrossSpreadClosePoint(BaseModel):
     bucket: int
     spread: str
     fromTicks: bool = False
-
-
-class CrossSpreadSessionDistribution(BaseModel):
-    sampleCount: int
-    p10: str | None
-    p50: str | None
-    p90: str | None
+    mt5CarryAt: int | None = None
+    breakBefore: bool = False
 
 
 class CrossSpreadHistory(BaseModel):
@@ -202,8 +211,29 @@ class CrossSpreadHistory(BaseModel):
     archiveThrough: int | None
     points: list[CrossSpreadPoint]
     closePoints: list[CrossSpreadClosePoint] = Field(default_factory=list)
+    referenceMt5Close: str | None = None
     distribution: CrossSpreadDistribution
-    sessionDistribution: dict[str, CrossSpreadSessionDistribution] | None = None
+
+
+class CrossSpreadCarryReturn(BaseModel):
+    long: str | None
+    short: str | None
+    annualizedLong: str | None
+    annualizedShort: str | None
+    observed: int
+    expected: int
+    status: Literal["complete", "partial", "unavailable"]
+
+
+class CrossSpreadCarryWindow(BaseModel):
+    days: int
+    funding: CrossSpreadCarryReturn
+    inventory: CrossSpreadCarryReturn
+
+
+class CrossSpreadCarrySummary(BaseModel):
+    through: str
+    windows: list[CrossSpreadCarryWindow]
 
 
 class CrossSpreadScenarioResult(BaseModel):

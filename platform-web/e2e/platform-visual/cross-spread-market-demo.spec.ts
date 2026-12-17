@@ -37,10 +37,22 @@ test('the former cross-spread demo link opens unified analysis and imports a cha
       },
     }),
   );
+  await page.route('**/research/strategies/pairs/cross-gold/latest', (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        status: 'unavailable',
+        stale: false,
+        receivedAt: null,
+        data: null,
+      },
+    }),
+  );
   await page.goto('/#/strategy/platform?desk=crossSpread&section=analysisDemo');
   await expect(page).toHaveURL(/section=analysis$/);
   await expect(page.getByRole('button', { name: '行情分析 · 新版', exact: true })).toHaveCount(0);
   const pane = page.getByRole('region', { name: '跨所价差研究' });
+  await expect(pane.getByText('暂无有效的最新配对报价', { exact: true })).toBeVisible();
   await expect(pane.getByText(/P10–P90 -5.65 至 -4.85/)).toBeVisible();
   const plot = pane.locator('.trend-plot');
   await expect(plot.locator('svg')).toBeVisible();

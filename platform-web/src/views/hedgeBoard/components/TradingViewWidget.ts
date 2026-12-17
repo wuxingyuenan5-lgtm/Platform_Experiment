@@ -1,4 +1,6 @@
 import { defineComponent, h, onBeforeUnmount, onMounted, type PropType, ref, watch } from 'vue';
+import { ThemeEnum } from '@/enums/appEnum';
+import { useRootSetting } from '@/hooks/setting/useRootSetting';
 import type { WidgetConfig } from '../nativeData/dashboardClean';
 import { prepareTradingView } from './tradingViewResources';
 
@@ -11,13 +13,14 @@ const TradingViewWidget = defineComponent({
     },
   },
   setup(props) {
+    const { getDarkMode } = useRootSetting();
     const mountRef = ref<HTMLDivElement | null>(null);
     const loadFailed = ref(false);
     let resizeObserver: ResizeObserver | null = null;
     let intersectionObserver: IntersectionObserver | null = null;
     let renderTimer: number | null = null;
     let frameToken = 0;
-    let lastSizeKey = '';
+    let needsRender = true;
     let isVisible = false;
 
     const clearRenderTimers = () => {
@@ -30,6 +33,7 @@ const TradingViewWidget = defineComponent({
       if (!mountNode || !props.widget.scriptSrc || !props.widget.config) return;
 
       loadFailed.value = false;
+      needsRender = false;
       mountNode.innerHTML = '';
 
       try {
@@ -48,8 +52,14 @@ const TradingViewWidget = defineComponent({
         script.src = props.widget.scriptSrc;
         script.async = true;
         script.type = 'text/javascript';
-        script.innerHTML = JSON.stringify(props.widget.config);
+        const theme = getDarkMode.value === ThemeEnum.DARK ? ThemeEnum.DARK : ThemeEnum.LIGHT;
+        script.text = JSON.stringify({
+          ...props.widget.config,
+          theme,
+          colorTheme: theme,
+        });
         script.onerror = () => {
+          if (!mountNode.contains(script)) return;
           loadFailed.value = true;
           if (mountRef.value) mountRef.value.innerHTML = '';
         };
@@ -63,36 +73,27 @@ const TradingViewWidget = defineComponent({
       }
     };
 
-    const scheduleRender = (force = false) => {
+    const scheduleRender = () => {
       const mountNode = mountRef.value;
-      if (!mountNode) return;
+      if (!mountNode || !needsRender || !isVisible || renderTimer !== null) return;
 
       // Embedded pages can move browser focus while they reload.  Once an
-      // iframe is mounted, retain it across layout/scroll changes; only an
-      // actual widget-config change may deliberately rebuild it.
-      if (!force && mountNode.childElementCount) return;
-
+      // iframe is mounted, retain it until its configuration or theme changes.
       const width = mountNode.clientWidth;
       const height = mountNode.clientHeight;
       if (!width || !height) return;
       if (!mountNode.getClientRects().length) return;
 
-      const nextSizeKey = `${Math.round(width)}x${Math.round(height)}`;
-      if (!force && nextSizeKey === lastSizeKey) return;
-      lastSizeKey = nextSizeKey;
-
-      clearRenderTimers();
       renderTimer = window.setTimeout(() => {
-        renderWidget();
+        renderTimer = null;
+        if (isVisible) renderWidget();
       }, 96);
     };
 
     onMounted(() => {
       if (props.widget.scriptSrc) prepareTradingView(props.widget.scriptSrc);
       if (typeof ResizeObserver !== 'undefined' && mountRef.value) {
-        resizeObserver = new ResizeObserver(() => {
-          if (isVisible && !mountRef.value?.childElementCount) scheduleRender();
-        });
+        resizeObserver = new ResizeObserver(scheduleRender);
         resizeObserver.observe(mountRef.value);
       }
 
@@ -100,9 +101,7 @@ const TradingViewWidget = defineComponent({
         intersectionObserver = new IntersectionObserver(
           (entries) => {
             isVisible = entries.some((entry) => entry.isIntersecting);
-            if (isVisible && !mountRef.value?.childElementCount) {
-              scheduleRender();
-            }
+            scheduleRender();
           },
           { rootMargin: '600px 0px', threshold: 0.01 },
         );
@@ -114,9 +113,10 @@ const TradingViewWidget = defineComponent({
     });
 
     watch(
-      () => props.widget,
+      [() => props.widget, getDarkMode],
       () => {
-        if (isVisible) scheduleRender(true);
+        needsRender = true;
+        scheduleRender();
       },
       { deep: true },
     );

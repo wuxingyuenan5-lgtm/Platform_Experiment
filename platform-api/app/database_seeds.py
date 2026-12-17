@@ -5,11 +5,17 @@ import sqlite3
 
 def seed_reference_data(db: sqlite3.Connection) -> None:
     created_at = "2026-07-19T00:00:00+00:00"
+    if db.execute("SELECT 1 FROM legal_entities LIMIT 1").fetchone():
+        return
 
-    db.execute(
-        "INSERT OR IGNORE INTO legal_entities (id, name, created_at) VALUES (?, ?, ?)",
+    # Claim the first seed in its transaction if another initializer raced the read.
+    inserted = db.execute(
+        """INSERT INTO legal_entities (id, name, created_at)
+           SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM legal_entities)""",
         ("le_default", "Variable Global", created_at),
     )
+    if not inserted.rowcount:
+        return
     db.execute(
         """
         INSERT OR IGNORE INTO funds (id, legal_entity_id, name, base_currency, created_at)

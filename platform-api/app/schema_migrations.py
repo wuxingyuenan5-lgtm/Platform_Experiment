@@ -1267,6 +1267,57 @@ PLATFORM_MIGRATIONS += (
 )
 
 
+def _management_history_migration_statements() -> tuple[str, ...]:
+    statements = [
+        "CREATE TABLE management_history_source (generation TEXT NOT NULL)",
+        "INSERT INTO management_history_source VALUES (lower(hex(randomblob(16))))",
+        "CREATE TABLE management_history_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "source_table TEXT NOT NULL, key_json TEXT NOT NULL)",
+        "CREATE INDEX idx_management_capital_watermark "
+        "ON account_capital_coverage(account_id,end_at)",
+    ]
+    keys_by_table = (
+        ("account_risk_snapshots", ("account_id", "as_of")),
+        ("account_capital_coverage", ("account_id", "asset_scope", "start_at")),
+        ("account_capital_movements", ("account_id", "external_event_id", "asset_scope")),
+        ("account_valuation_rates", ("account_id", "currency", "as_of")),
+        ("market_spread_snapshots", ("id",)),
+    )
+    for table, keys in keys_by_table:
+        old = "json_array(" + ",".join(f"OLD.{key}" for key in keys) + ")"
+        new = "json_array(" + ",".join(f"NEW.{key}" for key in keys) + ")"
+        enqueue = "INSERT INTO management_history_changes (source_table,key_json) "
+        enqueue += f"SELECT '{table}',"
+        for operation, body in (
+            ("INSERT", enqueue + new),
+            ("DELETE", enqueue + old),
+            ("UPDATE", enqueue + old + f" WHERE {old}!={new}; " + enqueue + new),
+        ):
+            statements.append(
+                f"CREATE TRIGGER management_history_{table}_{operation.lower()} "
+                f"AFTER {operation} ON {table} BEGIN {body}; END"
+            )
+    return tuple(statements)
+
+
+PLATFORM_MIGRATIONS += (
+    Migration(
+        version=49,
+        name="management-history-change-journal",
+        statements=_management_history_migration_statements(),
+    ),
+    Migration(
+        version=50,
+        name="compact-balance-currency-lookup",
+        statements=(
+            "DROP INDEX idx_balance_current_currency",
+            "CREATE INDEX idx_balance_current_currency "
+            "ON balance_snapshots(account_id,upper(currency),as_of DESC)",
+        ),
+    ),
+)
+
+
 # Renumbered from 46-50: main published its own 46-48 while this branch was out.
 # Execution step timeline. One row per stage of one order/batch attempt,
 # including attempts that a safety gate rejected before an order row existed.

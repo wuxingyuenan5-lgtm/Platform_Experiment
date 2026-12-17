@@ -15,6 +15,7 @@ from app.research_local_data import read_local_json
 from app.research_provider_errors import ResearchProviderError
 
 MarketDetailStatus = Literal["ready", "partial", "degraded", "stale", "no_data", "error"]
+YAHOO_UTC_MINUTE_CLOSE = "yahoo_utc_2359_minute_close"
 
 
 class MarketDetailRow(ResearchApiModel):
@@ -49,6 +50,7 @@ class MarketDetailRow(ResearchApiModel):
     distance_52w_high: Decimal | None = None
     spark_30d: list[Decimal] = Field(default_factory=list)
     spark_90d: list[Decimal] = Field(default_factory=list)
+    spark_360d: list[Decimal] = Field(default_factory=list)
     signals: dict[str, str | None] = Field(default_factory=dict)
     sample_size: int | None = None
     expected_sample_size: int | None = None
@@ -150,8 +152,11 @@ class MarketDetailProvider:
                 raise
             raise ResearchProviderError(f"market_detail_unavailable:{type(exc).__name__}") from exc
 
-    async def _get_live_market_detail(self, market_id: str) -> MarketDetailResponse:
+    async def _get_live_market_detail(
+        self, market_id: str, *, previous: MarketDetailResponse | None = None
+    ) -> MarketDetailResponse:
         yahoo_symbols = MARKET_SYMBOLS[market_id]
+        previous_rows = {row.id: row for row in previous.rows} if previous else {}
         semaphore = asyncio.Semaphore(6)
         async with httpx.AsyncClient(timeout=self._timeout_seconds, trust_env=True) as client:
 
@@ -163,7 +168,9 @@ class MarketDetailProvider:
                         from app.research_source_moex import fetch_imoex
 
                         return await fetch_imoex(client, self._user_agent)
-                    return await self._fetch_yahoo_history(client, row_id, symbol)
+                    return await self._fetch_yahoo_history(
+                        client, row_id, symbol, previous=previous_rows.get(row_id)
+                    )
 
             results = await asyncio.gather(
                 *(fetch(row_id, symbol) for row_id, symbol in yahoo_symbols.items()),
@@ -215,11 +222,21 @@ class MarketDetailProvider:
             symbol = yahoo_symbols.get(row.id, "")
             history_limit = research_history_limit(market_id, row.id, symbol)
             if history_limit:
+                recovered = metadata.get("minute_close_dates", ())
+                closed = completed_market_history(series[row.id], today, metadata)
                 row.history = [
-                    {"date": day, "value": str(value)}
-                    for day, value in series[row.id]
-                    if day < today or (day == today and row.price_kind == "close")
+                    {
+                        "date": day,
+                        "value": str(value),
+                        **({"closeSource": YAHOO_UTC_MINUTE_CLOSE} if day in recovered else {}),
+                    }
+                    for day, value in closed
                 ][-history_limit:]
+            if any(
+                flag in row.quality_flags
+                for flag in ("latest_utc_daily_close_missing", "native_futures_daily_close_missing")
+            ):
+                row.status = "partial"
             row.symbol = metadata.get("symbol") or yahoo_symbols.get(row.id, row.id).replace(
                 "%5E", "^"
             )
@@ -261,10 +278,17 @@ class MarketDetailProvider:
         )
 
     async def _fetch_yahoo_history(
-        self, client: httpx.AsyncClient, row_id: str, symbol: str, *, full_history: bool = False
+        self,
+        client: httpx.AsyncClient,
+        row_id: str,
+        symbol: str,
+        *,
+        full_history: bool = False,
+        previous: MarketDetailRow | None = None,
     ) -> tuple[str, list[tuple[str, Decimal]], str, dict]:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
         response = await client.get(
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+            url,
             params=(
                 {
                     "period1": 0,
@@ -308,6 +332,15 @@ class MarketDetailProvider:
         # its final daily candle. Admit that native quote only at the matching
         # completed session boundary, never a last intraday/after-hours price.
         quote_flags = []
+        # Spot pairs can be rounded to zero by a daily feed. Leave an explicit gap
+        # and keep the rejected source values in backfill provenance, never as returns.
+        rejected_spot_closes = {}
+        if symbol.endswith("-USD"):
+            rejected_spot_closes = {day: str(value) for day, value in points.items() if value <= 0}
+            for day in rejected_spot_closes:
+                del points[day]
+            if rejected_spot_closes:
+                quote_flags.append("nonpositive_usd_spot_close")
         regular_end = ((meta.get("currentTradingPeriod") or {}).get("regular") or {}).get("end")
         quote_time = meta.get("regularMarketTime")
         if (
@@ -329,8 +362,38 @@ class MarketDetailProvider:
                 if close_quote is not None and close_quote.is_finite() and close_quote > 0:
                     points[quote_day] = close_quote
                     quote_flags.append("daily_close_from_regular_session_close_quote")
+        now = datetime.now(timezone)
+        minute_close_dates: set[str] = set()
+        if (
+            row_id in CRYPTO_YAHOO_SYMBOLS
+            and meta.get("instrumentType") == "CRYPTOCURRENCY"
+            and timezone.key == "UTC"
+            and points
+        ):
+            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            latest_closed = (midnight.date() - timedelta(days=1)).isoformat()
+            earliest = min(points)
+            if previous and previous.symbol == symbol and previous.source == "Yahoo Finance":
+                for point in previous.history:
+                    day = point["date"]
+                    if (
+                        earliest <= day <= latest_closed
+                        and day not in points
+                        and point.get("closeSource") == YAHOO_UTC_MINUTE_CLOSE
+                    ):
+                        points[day] = Decimal(point["value"])
+                        minute_close_dates.add(day)
+            if latest_closed not in points:
+                close = await self._fetch_yahoo_utc_day_end(client, url, symbol, midnight)
+                if close is not None:
+                    points[latest_closed] = close
+                    minute_close_dates.add(latest_closed)
+                else:
+                    quote_flags.append("latest_utc_daily_close_missing")
+            if minute_close_dates:
+                quote_flags.append(YAHOO_UTC_MINUTE_CLOSE)
         ordered = sorted(points.items())
-        today = datetime.now(timezone).date().isoformat()
+        today = now.date().isoformat()
         latest_day = ordered[-1][0] if ordered else None
         regular_end = ((meta.get("currentTradingPeriod") or {}).get("regular") or {}).get("end")
         open_bar = latest_day == today and (
@@ -338,11 +401,52 @@ class MarketDetailProvider:
             or regular_end is None
             or datetime.now(UTC).timestamp() < regular_end
         )
+        native_futures_close = None
+        if (
+            latest_day
+            and symbol.endswith("=F")
+            and GOLD_YAHOO_SYMBOLS.get(row_id) == symbol
+            and meta.get("instrumentType") == "FUTURE"
+            and meta.get("dataGranularity") == "1d"
+            and timezone.key == "America/New_York"
+        ):
+            # Yahoo labels the native daily bar at NY midnight and can append
+            # the next session's live quote with the same local calendar date.
+            midnight = datetime.fromisoformat(latest_day).replace(tzinfo=timezone)
+            daily_stamp = int(midnight.timestamp())
+            has_live_tail = bool(
+                timestamps
+                and quote_time is not None
+                and timestamps[-1] == quote_time
+                and quote_time > daily_stamp
+            )
+            open_bar = open_bar or has_live_tail
+            # 18:00 ET is after the regular close of the tracked US commodity
+            # sessions. The chart's placeholder 23:59 ET is not a trading close.
+            if latest_day < today or (now.weekday() < 5 and now.hour >= 18):
+                if daily_stamp in timestamps:
+                    index = timestamps.index(daily_stamp)
+                    if index < len(closes) and closes[index] is not None:
+                        close = Decimal(str(closes[index]))
+                        if close.is_finite():
+                            native_futures_close = (latest_day, close)
+                            open_bar = has_live_tail
+                            volume_points.pop(latest_day, None)
+                            if index < len(volumes) and volumes[index] is not None:
+                                volume = Decimal(str(volumes[index]))
+                                if volume.is_finite() and volume > 0:
+                                    volume_points[latest_day] = volume
+                if native_futures_close is None and has_live_tail:
+                    quote_flags.append("native_futures_daily_close_missing")
         quote_time = meta.get("regularMarketTime")
         as_of = datetime.fromtimestamp(quote_time, tz=timezone).isoformat() if quote_time else None
         if as_of and as_of[:10] != latest_day:
             as_of = None
-        completed = [day for day, _ in ordered if day < today or (day == today and not open_bar)]
+        metadata = {
+            "price_kind": "intraday" if open_bar else "close",
+            "native_futures_close": native_futures_close,
+        }
+        completed = [day for day, _ in completed_market_history(ordered, today, metadata)]
         closed_volume = volume_points.get(completed[-1]) if completed else None
         # Use the twenty preceding closes. A missing volume cannot pull an older
         # trading day into the denominator or promote yesterday's volume to today.
@@ -358,8 +462,10 @@ class MarketDetailProvider:
                 "currency": meta.get("currency"),
                 "name": meta.get("longName") or meta.get("shortName"),
                 "as_of": as_of,
-                "price_kind": "intraday" if open_bar else "close",
+                **metadata,
                 "quote_quality_flags": quote_flags,
+                "rejected_spot_closes": rejected_spot_closes,
+                "minute_close_dates": minute_close_dates,
                 "closed_volume": closed_volume,
                 "closed_volume_date": completed[-1] if closed_volume is not None else None,
                 "volume_average20": volume_average20,
@@ -368,6 +474,57 @@ class MarketDetailProvider:
                 ),
             },
         )
+
+    async def _fetch_yahoo_utc_day_end(
+        self, client: httpx.AsyncClient, url: str, symbol: str, midnight: datetime
+    ) -> Decimal | None:
+        end = int(midnight.timestamp())
+        final_minute = end - 60
+        try:
+            response = await client.get(
+                url,
+                params={
+                    "period1": final_minute,
+                    "period2": end,
+                    "interval": "1m",
+                    "events": "history",
+                },
+                headers={"User-Agent": self._user_agent},
+            )
+            response.raise_for_status()
+            result = response.json()["chart"]["result"][0]
+            meta = result["meta"]
+            if (
+                meta.get("symbol") != symbol
+                or meta.get("exchangeTimezoneName") != "UTC"
+                or meta.get("dataGranularity") != "1m"
+            ):
+                return None
+            closes = result["indicators"]["quote"][0]["close"]
+            for timestamp, close in zip(result["timestamp"], closes, strict=False):
+                if timestamp == final_minute and close is not None:
+                    value = Decimal(str(close))
+                    if value.is_finite() and value > 0:
+                        return value
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, ArithmeticError):
+            # The day remains missing if the exact closing bar cannot be verified.
+            return None
+        return None
+
+
+def completed_market_history(
+    points: list[tuple[str, Decimal]], today: str, metadata: dict
+) -> list[tuple[str, Decimal]]:
+    if not points:
+        return []
+    history = [(day, value) for day, value in points[:-1] if day < today]
+    day, value = points[-1]
+    kind = metadata.get("price_kind")
+    if native_close := metadata.get("native_futures_close"):
+        history.append(native_close)
+    elif kind != "intraday" and (day < today or (day == today and kind == "close")):
+        history.append((day, value))
+    return history
 
 
 GOLD_YAHOO_SYMBOLS = {
@@ -449,7 +606,7 @@ CRYPTO_YAHOO_SYMBOLS = {
 CRYPTO_YAHOO_SYMBOLS.update(
     {
         f"crypto-{coin.lower()}usd": f"{coin}-USD"
-        for coin in ["AAVE", "UNI", "HUMA", "ONDO", "PLUME", "PEPE", "SUI", "USDT"]
+        for coin in ["AAVE", "UNI", "HUMA", "ONDO", "PLUME", "PEPE", "SUI", "NEAR", "USDT"]
     }
 )
 CRYPTO_YAHOO_SYMBOLS.update(
@@ -664,6 +821,15 @@ def moving_average_signals(closes: list[Decimal]) -> dict[str, str | None]:
     return signals
 
 
+def market_spark_360d(points: list[tuple[date, Decimal]]) -> list[Decimal]:
+    if not points:
+        return []
+    cutoff = points[-1][0] - timedelta(days=359)
+    if points[0][0] > cutoff:
+        return []
+    return [value for day, value in points if day >= cutoff]
+
+
 def _market_row(row_id: str, points: list[tuple[str, Decimal]]) -> MarketDetailRow:
     latest_date, latest = points[-1]
     parsed_points = [(date.fromisoformat(point_date), value) for point_date, value in points]
@@ -704,6 +870,7 @@ def _market_row(row_id: str, points: list[tuple[str, Decimal]]) -> MarketDetailR
         distance_52w_high=(latest / high - 1) * Decimal("100") if high else None,
         spark_30d=[value for _, value in points[-30:]],
         spark_90d=[value for _, value in points[-90:]],
+        spark_360d=market_spark_360d(parsed_points),
         signals=signals,
     )
 
@@ -776,7 +943,7 @@ def _crypto_cap_rows():
             row.unit = "price" if "total" in sid else "percent"
             row.price_kind = "intraday"
             row.as_of = timestamp.isoformat()
-            row.history = [{"date": d, "value": str(v)} for d, v in sorted(history.items())][-260:]
+            row.history = [{"date": d, "value": str(v)} for d, v in sorted(history.items())][-360:]
             row.quality_flags = [
                 "coingecko_coverage_not_tradingview_index",
                 "history_since_first_collection",

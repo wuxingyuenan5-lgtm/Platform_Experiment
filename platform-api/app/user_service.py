@@ -16,6 +16,7 @@ from app.user_repository import (
     change_password,
     create_pending_registration,
     create_session,
+    get_active_user_session,
     get_session_owner,
     get_session_with_user_by_token_hash,
     get_user_by_id,
@@ -515,8 +516,13 @@ def get_current_authentication(
         profile = get_user_profile(db, user_id)
         if profile is None:
             raise UserServiceError(404, "user_not_found", "User does not exist")
-        sessions = list_active_user_sessions(db, user_id)
-        current_session = _find_current_session(sessions, session_id)
+        current_session = get_active_user_session(
+            db,
+            user_id=user_id,
+            session_id=session_id,
+        )
+        if current_session is None:
+            raise UserServiceError(401, "session_invalid", "Browser session is invalid")
         if verified_csrf_token is None:
             rotate_session_csrf(
                 db,

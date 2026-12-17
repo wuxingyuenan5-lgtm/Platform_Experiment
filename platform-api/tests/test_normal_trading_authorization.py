@@ -1,6 +1,7 @@
 """Normal live admission without acceptance sessions; no Runtime/venue writes."""
 
 import json
+import secrets
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -78,7 +79,7 @@ def admission(monkeypatch, tmp_path):
                 datetime.now(UTC).isoformat(),
             ),
         )
-    user = create_initial_ceo(username="test_owner", password="isolated test password 123!")
+    user = create_initial_ceo(username="test_owner", password=secrets.token_urlsafe(24) + "Aa1!")
     issued = issue_browser_session(
         user_id=user.id, ip_address="127.0.0.1", user_agent="pytest", now=datetime.now(UTC)
     )

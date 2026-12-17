@@ -282,15 +282,20 @@
         </button>
       </div>
       <WidgetErrorBoundary :widget-title="MARKET_DETAIL_TITLE">
-        <TerminalDetailPanel
+        <ChartExpand
           v-if="marketDetailExpanded"
           id="market-terminal-detail-content"
-          :market-id="displayConfig.id"
-          :columns="displayConfig.detailColumns"
-          :groups="displayConfig.detailGroups"
-          :quotes-by-symbol="quotesBySymbol"
-          :readonly="readonlyDetails"
-        />
+          :title="MARKET_DETAIL_TITLE"
+          kind="table"
+        >
+          <TerminalDetailPanel
+            :market-id="displayConfig.id"
+            :columns="displayConfig.detailColumns"
+            :groups="displayConfig.detailGroups"
+            :quotes-by-symbol="quotesBySymbol"
+            :readonly="readonlyDetails"
+          />
+        </ChartExpand>
       </WidgetErrorBoundary>
     </section>
 
@@ -860,7 +865,7 @@
     USDC: 'CRYPTOCAP:USDC',
     COIN: 'NASDAQ:COIN',
     HOOD: 'NASDAQ:HOOD',
-    BMNR: 'NASDAQ:BMNR',
+    BMNR: 'NYSE:BMNR',
     CRCL: 'NYSE:CRCL',
     MSTR: 'NASDAQ:MSTR',
     IBIT: 'NASDAQ:IBIT',

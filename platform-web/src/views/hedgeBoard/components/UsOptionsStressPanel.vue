@@ -94,12 +94,11 @@
           </div>
         </div>
         <template v-if="live && showPutCallHistory">
-          <p v-if="putCallLoading" role="status">正在读取历史数据…</p>
-          <p v-else-if="putCallError" role="alert">
-            历史数据读取失败。<button type="button" @click="openPutCallHistory">重试</button>
+          <p v-if="putCallError" role="alert">
+            历史数据更新失败。<button type="button" @click="openPutCallHistory">重试</button>
           </p>
           <VibeTimeChart
-            v-else-if="putCallHistory.length"
+            v-if="putCallHistory.length"
             title="Put/Call 历史走势"
             y-label="成交量比值"
             :dates="putCallHistory.map((row) => row.date)"
@@ -107,7 +106,9 @@
             :initial-window="0"
             compact-plot
           />
-          <p v-else role="status">暂无历史数据</p>
+          <p v-else-if="!putCallError" role="status">{{
+            putCallLoading ? '正在读取历史数据…' : '暂无历史数据'
+          }}</p>
         </template>
       </article>
       <article v-if="!live" class="stress-card dealer-card">
@@ -265,7 +266,8 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue';
+  import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue';
+  import { useDashboardRefresh } from '../useDashboardRefresh';
   import { researchRequest } from '@/api/hedgeResearch';
   import { useECharts } from '@/hooks/web/useECharts';
   import VibeTimeChart from '../aShare/components/VibeTimeChart.vue';
@@ -287,9 +289,10 @@
     readings: Record<IndicatorKey, string | null>;
     term: Record<'vix9d' | 'vix3m', string | null>;
   }
-  const live = ref(false);
+  const live = ref(true);
   const snapshot = ref<LiveSnapshot | null>(null);
   const liveError = ref(false);
+  let liveLoading = false;
   type PutCallKey = 'pcEquity' | 'pcTotal' | 'pcIndex';
   type PutCallRow = { date: string } & Partial<Record<PutCallKey, string>>;
   const showPutCallHistory = ref(false);
@@ -309,15 +312,18 @@
       values: putCallHistory.value.map((row) => (row[key] == null ? null : Number(row[key]))),
     })),
   );
-  async function openPutCallHistory() {
+  function openPutCallHistory() {
     showPutCallHistory.value = true;
-    if (putCallLoading.value || putCallHistory.value.length) return;
+    void loadPutCallHistory();
+  }
+  async function loadPutCallHistory() {
+    if (putCallLoading.value) return;
     putCallLoading.value = true;
-    putCallError.value = false;
     try {
       putCallHistory.value = await researchRequest<PutCallRow[]>({
         url: '/research/us-options-stress/put-call-history',
       });
+      putCallError.value = false;
     } catch {
       putCallError.value = true;
     } finally {
@@ -325,22 +331,32 @@
     }
   }
   async function loadLive() {
-    liveError.value = false;
+    if (liveLoading) return;
+    liveLoading = true;
     try {
       snapshot.value = await researchRequest<LiveSnapshot>({ url: '/research/us-options-stress' });
+      liveError.value = false;
     } catch {
       liveError.value = true;
+    } finally {
+      liveLoading = false;
     }
   }
-  onMounted(loadLive);
+  async function refreshLiveView() {
+    await Promise.all([loadLive(), showPutCallHistory.value ? loadPutCallHistory() : undefined]);
+  }
+  useDashboardRefresh(refreshLiveView, { intervalMs: 10 * 60_000, enabled: () => live.value });
+  watch(live, (enabled) => {
+    if (enabled) void refreshLiveView();
+  });
   const liveStatus = computed(() => {
-    if (liveError.value) return '最新收盘读取失败';
-    if (!snapshot.value) return '读取最新收盘…';
+    if (!snapshot.value) return liveError.value ? '最新收盘读取失败' : '读取最新收盘…';
     if (snapshot.value.status === 'no_data') return '暂无已入库收盘数据';
     const count = Object.values(snapshot.value.readings).filter((value) => value !== null).length;
     const pending = snapshot.value.pendingSeries.length ? ' · 部分行情待更新' : '';
     const stale = snapshot.value.status === 'stale' ? ' · 行情更新滞后' : '';
-    return `${snapshot.value.observationDate} 美股收盘 · ${count} / 14 项${pending}${stale}`;
+    const retained = liveError.value ? ' · 更新失败，保留上次读数' : '';
+    return `${snapshot.value.observationDate} 美股收盘 · ${count} / 14 项${pending}${stale}${retained}`;
   });
   const reading = (value: string | null | undefined) => (value == null ? null : Number(value));
   const liveValue = (key: IndicatorKey) => reading(snapshot.value?.readings[key]);

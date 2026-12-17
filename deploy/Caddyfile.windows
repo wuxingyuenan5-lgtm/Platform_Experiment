@@ -3,23 +3,41 @@
   auto_https off
 }
 
+(platform_api) {
+  reverse_proxy 127.0.0.1:8000 {
+    transport http {
+      # Retire idle upstream sockets before Uvicorn's five-second timeout.
+      keepalive 3s
+    }
+  }
+}
+
+(external_market_headers) {
+  header_up -Cookie
+  header_up -Authorization
+  header_up -Proxy-Authorization
+  header_up -X-API-Key
+  header_up -X-CSRF-Token
+  header_down -Set-Cookie
+}
+
 http://127.0.0.1:4373 {
   bind 127.0.0.1
   encode gzip
   @platformApi path /api/v1 /api/v1/*
   handle @platformApi {
-    reverse_proxy 127.0.0.1:8000
+    import platform_api
   }
   @legacyPlatform path /me /logout /getPermCode /health /health/*
   handle @legacyPlatform {
-    reverse_proxy 127.0.0.1:8000
+    import platform_api
   }
   @legacyLogin {
     path /login
     method POST
   }
   handle @legacyLogin {
-    reverse_proxy 127.0.0.1:8000
+    import platform_api
   }
   handle /api/auth/* {
     uri strip_prefix /api/auth
@@ -29,21 +47,17 @@ http://127.0.0.1:4373 {
     uri strip_prefix /api/data
     reverse_proxy 127.0.0.1:8082
   }
-  handle /external-market/usd* {
-    rewrite * /v6/latest/USD
-    reverse_proxy https://open.er-api.com {
-      header_up Host open.er-api.com
-    }
-  }
   handle /external-market/okx* {
     uri replace /external-market/okx /v3/c2c/tradingOrders/books
     reverse_proxy https://www.okx.com {
+      import external_market_headers
       header_up Host www.okx.com
     }
   }
   handle /external-market/barker* {
     uri replace /external-market/barker /api
     reverse_proxy https://app.barker.money {
+      import external_market_headers
       header_up Host app.barker.money
       header_up Accept "application/json, text/plain, */*"
       header_up Origin https://app.barker.money

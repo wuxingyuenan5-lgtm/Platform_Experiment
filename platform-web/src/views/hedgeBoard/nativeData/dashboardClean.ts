@@ -67,6 +67,7 @@ export type LocalWidgetKey =
   | 'macro-us-unemployment'
   | 'macro-us-profit-expectations'
   | 'macro-treasury-details'
+  | 'macro-fed-hawk-dove'
   | 'macro-treasury-spreads'
   | 'macro-treasury-yields'
   | 'crypto-coinbase-premium'
@@ -80,7 +81,6 @@ export type LocalWidgetKey =
   | 'crypto-urpd'
   | 'crypto-address-distribution'
   | 'crypto-treasuries'
-  | 'crypto-strategy-holdings'
   | 'gold-comex-inventory'
   | 'macro-treasury-issuance'
   | 'macro-net-liquidity'
@@ -92,7 +92,6 @@ export type LocalWidgetKey =
   | 'crypto-dvol'
   | 'crypto-etf-premium'
   | 'crypto-gex-deribit'
-  | 'crypto-gex-ibit'
   | 'crypto-stablecoins'
   | 'crypto-cny-usdt'
   | 'crypto-fear-greed'
@@ -108,8 +107,6 @@ export type LocalWidgetKey =
   | 'macro-cn-pmi'
   | 'macro-cn-credit'
   | 'macro-cn-inflation'
-  | 'gold-seasonality'
-  | 'btc-seasonality'
   | 'macro-cn-risk-leverage'
   | 'macro-cn-risk-volatility'
   | 'macro-cn-policy-rates'
@@ -198,6 +195,7 @@ export type LocalWidgetKey =
 export const commodityCapitalTabs = [
   { key: 'etf', label: 'ETF流向' },
   { key: 'central-banks', label: '央行信息' },
+  { key: 'oil-products', label: '原油与成品油' },
 ] as const;
 
 export const commodityDerivativeTabs = [
@@ -260,7 +258,6 @@ export interface ResearchModule {
 }
 
 const tvBase = {
-  colorTheme: 'light',
   locale: 'zh_CN',
   autosize: true,
 };
@@ -283,7 +280,6 @@ function advancedChart(
       symbol,
       interval: 'D',
       timezone: 'Asia/Shanghai',
-      theme: 'light',
       style: '1',
       allow_symbol_change: true,
       hide_side_toolbar: true,
@@ -362,7 +358,6 @@ export const pageSections = [
 ];
 
 export const marketCycleWidgets = {
-  gold: [localChart('黄金月度统计分析', 'XAUUSD 月度收益与季节性', 'gold-seasonality')],
   crypto: [
     localChart(
       'Bitcoin 减半周期表现',
@@ -379,7 +374,6 @@ export const marketCycleWidgets = {
         ],
       },
     ),
-    localChart('BTC 月度统计分析', 'BTC 月度收益与季节性', 'btc-seasonality'),
   ],
 };
 
@@ -646,6 +640,11 @@ export const researchModules: ResearchModule[] = [
           '美国关注美债曲线、政策走廊和FOMC定价；中国关注LPR、银行间资金利率与国债曲线。',
         layout: 'two',
         widgets: [
+          localChart(
+            '美联储鹰鸽指数',
+            '根据官员公开表态评分，按票权和职务加权。正值偏鹰，负值偏鸽。',
+            'macro-fed-hawk-dove',
+          ),
           localChart('美债收益率与期限利差', '', 'macro-treasury-details', {
             height: 650,
             sourceUrl: 'https://fred.stlouisfed.org/series/DGS10',
@@ -725,8 +724,8 @@ export const researchModules: ResearchModule[] = [
               sourceUrl: 'https://fred.stlouisfed.org/series/DTWEXBGS',
             },
           ),
-          localChart('主要货币 · EUR/USD、GBP/USD、AUD/USD', '', 'macro-major-fx'),
-          localChart('USD/JPY · 美元兑日元', '', 'macro-yen-fx'),
+          localChart('EUR/USD、GBP/USD、AUD/USD', '', 'macro-major-fx'),
+          localChart('USD/JPY', '', 'macro-yen-fx'),
           localChart(
             'JP10Y · 日本10年国债收益率',
             '日本财务省10年国债参考收益率 · 日度 · %',
@@ -736,7 +735,7 @@ export const researchModules: ResearchModule[] = [
                 'https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/index.htm',
             },
           ),
-          localChart('人民币 · USD/CNY、USD/CNH', '', 'macro-rmb-fx'),
+          localChart('USD/CNY、USD/CNH', '', 'macro-rmb-fx'),
           localChart('USD/CHF、USD/CAD', '', 'macro-other-fx'),
           localChart(
             '欧洲10年国债收益率 · 月度',
@@ -895,7 +894,7 @@ export const researchModules: ResearchModule[] = [
             }),
             localChart('央行购金', '', 'central-bank-buyers', {
               height: 420,
-              sourceNote: 'World Gold Council · 月报披露',
+              sourceNote: '世界黄金协会 · IMF · 国家外汇管理局',
               referenceLinks: macroMicroReference(
                 'https://en.macromicro.me/charts/93189/gold-demand-central-banks-and-other-inst',
               ),
@@ -1108,10 +1107,13 @@ export const researchModules: ResearchModule[] = [
             withReferenceLinks(
               localChart(
                 '上市公司 BTC 持仓分布',
-                'BitcoinTreasuries 公开公司样本；日期为采集日，各公司披露截止日不同',
+                'CoinStats 上市公司持仓与披露变动',
                 'crypto-treasuries',
               ),
-              [{ label: 'BitcoinTreasuries 参考', href: 'https://bitcointreasuries.net/' }],
+              [
+                { label: 'BitcoinTreasuries 参考', href: 'https://bitcointreasuries.net/' },
+                { label: 'CoinStats 参考', href: 'https://coinstats.app/zh/treasuries/bitcoin/' },
+              ],
             ),
             localChart(
               'Strategic ETH Reserve',
@@ -1121,7 +1123,7 @@ export const researchModules: ResearchModule[] = [
             ),
           ]),
           ...capitalWidgets('stablecoins', [
-            localChart('稳定币市值历史', 'DefiLlama · 流通市值（USD）', 'crypto-stablecoins', {
+            localChart('稳定币市值', 'DefiLlama · 流通市值（USD）', 'crypto-stablecoins', {
               sourceUrl: 'https://www.coinglass.com/zh/pro/stablecoin',
             }),
           ]),
@@ -1136,19 +1138,6 @@ export const researchModules: ResearchModule[] = [
                 {
                   label: 'STRC ATM Tracker',
                   href: 'https://bitcoinforcorporations.com/strc-atm-tracker/',
-                },
-              ],
-            ),
-            withReferenceLinks(
-              localChart(
-                'Strategy BTC 持仓',
-                'BitcoinTreasuries 披露快照 · 历史从接入日积累，日期为采集日',
-                'crypto-strategy-holdings',
-              ),
-              [
-                {
-                  label: '企业财库周度流入参考',
-                  href: 'https://sosovalue.com/zh/assets/bitcoin-treasuries/weekly-net-inflow',
                 },
               ],
             ),
@@ -1170,7 +1159,7 @@ export const researchModules: ResearchModule[] = [
             ),
           ]),
           ...capitalWidgets('stablecoins', [
-            localChart('离岸人民币与 OKX 买卖U价', '', 'crypto-cny-usdt', {
+            localChart('离岸人民币与 OKX 买U价', '', 'crypto-cny-usdt', {
               height: 460,
               sourceUrl: 'https://www.okx.com/zh-hans/p2p-markets/cny/buy-usdt',
             }),
@@ -1254,10 +1243,6 @@ export const researchModules: ResearchModule[] = [
               height: 590,
             },
           ),
-          localChart('IBIT Gamma 敞口估算', 'Cboe 延迟期权链 · 公布 Gamma', 'crypto-gex-ibit', {
-            sourceUrl: 'https://www.cboe.com/delayed_quotes/ibit/quote_table',
-            height: 590,
-          }),
         ],
       },
       {
@@ -1273,12 +1258,9 @@ export const researchModules: ResearchModule[] = [
             'BGeometrics · UTXO 最后移动时的价格区间与 BTC 数量，不等于投资者持仓成本',
             'crypto-urpd',
           ),
-          localChart(
-            'Bitcoin Address Distribution',
-            'ChainQuery · 每周 UTXO 地址快照，地址不等于持币人数或独立实体',
-            'crypto-address-distribution',
-            { sourceUrl: 'https://chainquery.com/reports/distribution' },
-          ),
+          localChart('BTC 地址分档持仓历史', '', 'crypto-address-distribution', {
+            sourceUrl: 'https://chainquery.com/reports/distribution',
+          }),
           externalReference(
             'BTC 三大驱动因素',
             '暂无已接通数据 · MacroMicro · 流动性、实际利率与 GDP',
@@ -1301,22 +1283,22 @@ const chinaMacroSections: Record<string, Array<[string, string, LocalWidgetKey]>
     ['中国外汇储备', '国家外汇储备 · 亿美元', 'macro-cn-reserves'],
   ],
   'macro-rates': [
+    ['中国国债收益率', '财政部中国国债收益率曲线 · 2年 / 10年 / 30年', 'macro-cn-treasury'],
     ['中国政策利率与回购资金面', '央行7天逆回购中标利率 / DR001 / DR007', 'macro-cn-policy-rates'],
     [
       '中国政策定价与银行间利率',
       'LPR 1年 / 5年以上；Shibor 隔夜 / 1周 / 3月（无担保拆借）',
       'macro-cn-rates',
     ],
-    ['中国国债收益率', '财政部中国国债收益率曲线 · 2年 / 10年 / 30年', 'macro-cn-treasury'],
   ],
   'macro-growth': [
-    ['中国 GDP 与工业生产', 'GDP累计同比 / 规上工业增加值同比', 'macro-cn-growth'],
+    ['中国 GDP 与工业生产', '', 'macro-cn-growth'],
     ['中国景气调查', '制造业 PMI / 非制造业商务活动指数 · 50为荣枯线', 'macro-cn-pmi'],
-    ['中国社会消费品零售总额', '当月金额（2月为1—2月合计） / 同比 · 亿元 / %', 'macro-cn-retail'],
-    ['中国投资结构', '固定资产 / 制造业 / 基建 / 民间投资累计同比', 'macro-cn-investment'],
-    ['中国房地产周期', '开发投资 / 商品房销售面积与金额 / 新开工面积累计同比', 'macro-cn-property'],
+    ['中国社会消费品零售总额', '', 'macro-cn-retail'],
+    ['中国投资结构', '', 'macro-cn-investment'],
+    ['中国房地产周期', '', 'macro-cn-property'],
     ['中国进出口', '出口 / 进口金额同比 · 美元口径', 'macro-cn-trade'],
-    ['中国城镇就业', '全国 / 31个大城市城镇调查失业率', 'macro-cn-labor'],
+    ['中国城镇就业', '', 'macro-cn-labor'],
     [
       '中国分年龄就业',
       '16–24 / 25–29 / 30–59岁，不含在校生；新口径自2023年12月起',
@@ -1328,13 +1310,9 @@ const chinaMacroSections: Record<string, Array<[string, string, LocalWidgetKey]>
     ['中国新增信贷', '当月新增人民币贷款 / 社会融资规模增量 · 亿元', 'macro-cn-credit'],
   ],
   'macro-inflation': [
-    [
-      '中国居民与工业价格',
-      'CPI / PPI 同比 · 关注内需价格、工业出厂价格及通缩压力',
-      'macro-cn-inflation',
-    ],
-    ['中国消费价格分项', '核心 / 食品 / 非食品CPI同比', 'macro-cn-price-details'],
-    ['中国工业价格分项', 'PPI生产资料 / 生活资料同比', 'macro-cn-ppi-details'],
+    ['中国居民与工业价格', '', 'macro-cn-inflation'],
+    ['中国消费价格分项', '', 'macro-cn-price-details'],
+    ['中国工业价格分项', '', 'macro-cn-ppi-details'],
   ],
   'macro-risk-appetite': [
     [
@@ -1368,9 +1346,10 @@ for (const section of researchModules.find((module) => module.id === 'macro')!.s
 
 const macroSections = researchModules.find((module) => module.id === 'macro')!.sections;
 const macroEconomy = macroSections.find((section) => section.id === 'macro-growth')!;
-macroEconomy.widgets.unshift(
-  localChart('重点经济数据一览', '', 'macro-economic-pulse', { height: 660 }),
-);
+macroEconomy.widgets.unshift({
+  ...localChart('重点经济数据一览', '', 'macro-economic-pulse', { height: 660 }),
+  region: '美国',
+});
 macroEconomy.widgets.push(
   {
     ...localChart('波罗的海干散货指数（BDI）', '干散货综合运价指数', 'macro-bdi'),

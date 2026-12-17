@@ -16,6 +16,11 @@
         <AShareLegacyTerminalSection :dashboard="dashboard" view="details" />
       </AShareMarketOverviewSection>
     </template>
+    <LimitBoardWorkspace
+      v-else-if="activePage === 'limit-board'"
+      :refresh-key="refreshKey"
+      @ready="ready"
+    />
     <ThemeValuationCrowdingPanel
       v-else-if="activePage === 'themes'"
       :refresh-key="refreshKey"
@@ -54,6 +59,9 @@
 
   const AShareLegacyTerminalSection = defineAsyncComponent(
     () => import('./components/AShareLegacyTerminalSection.vue'),
+  );
+  const LimitBoardWorkspace = defineAsyncComponent(
+    () => import('./components/LimitBoardWorkspace.vue'),
   );
   const ThemeValuationCrowdingPanel = defineAsyncComponent(
     () => import('./components/ThemeValuationCrowdingPanel.vue'),

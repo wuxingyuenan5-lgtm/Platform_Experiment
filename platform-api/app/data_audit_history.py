@@ -19,13 +19,167 @@ from zoneinfo import ZoneInfo
 
 from app.database_connection import database_path
 
-RULE_DATASETS = {"market", "hot_stock", "index", "stock", "macro_fedwatch"}
+RULE_DATASETS = {
+    "market",
+    "hot_stock",
+    "index",
+    "stock",
+    "macro_fedwatch",
+    "theme_amount",
+    "theme_amount_public",
+    "cumulative_volatility",
+    "market_price",
+    "stock_choice_qfq",
+    "stock_tencent_day_native",
+    "stock_tencent_qfq_native",
+    "hot_stocks",
+    "shenwan_history",
+    "crypto_iv_term",
+    "crypto_iv_snapshot",
+    "crypto_etf_flow",
+    "crypto_eth_etf_flow",
+}
 BATCH_SIZE = 500
 FULL_INTERVAL = timedelta(days=7)
 
 
 def audit_directory() -> Path:
     return database_path().parent / "audits"
+
+
+def _official_time(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return stamp.isoformat() if stamp.tzinfo is not None else None
+
+
+def _macro_versions(series, ledger, now):
+    """Record observed versions, never infer a release from a fetch or a period label."""
+    day = series["observationDate"]
+    retrieved = _official_time(series.get("retrievedAt"))
+    if not retrieved or datetime.fromisoformat(retrieved) > now:
+        raise ValueError("invalid macro retrieval time")
+    if ledger and day < max(ledger):
+        raise ValueError("regressed macro endpoint")
+    observed = {}
+    for point in series["observations"]:
+        period = point["date"]
+        if period in observed or datetime.fromisoformat(period).date().isoformat() != period:
+            raise ValueError("duplicate or invalid macro period")
+        if period > day:
+            continue
+        value = point["value"]
+        if value is not None and not Decimal(str(value)).is_finite():
+            raise ValueError("invalid macro value")
+        published = _official_time(point.get("publishedAt") or point.get("releasedAt"))
+        if period == day:
+            published = published or _official_time(
+                series.get("publishedAt") or series.get("releasedAt")
+            )
+        observed[period] = (value, published)
+    if day not in observed or observed[day][0] is None:
+        raise ValueError("no latest observation")
+    if Decimal(str(observed[day][0])) != Decimal(str(series["latestValue"])):
+        raise ValueError("macro endpoint and observation disagree")
+    changed = False
+    for period, (value, published) in observed.items():
+        if published and datetime.fromisoformat(published) > datetime.fromisoformat(retrieved):
+            raise ValueError("release after retrieval")
+        versions = ledger.setdefault(period, [])
+        old = versions[-1] if versions else None
+        identity = {
+            "source": series["source"],
+            "unit": series["unit"],
+            "methodology": series.get("methodologyVersion"),
+        }
+        if old and all(old.get(k) == v for k, v in identity.items()):
+            same = old["value"] == value or (
+                old["value"] is not None
+                and value is not None
+                and Decimal(str(old["value"])) == Decimal(str(value))
+            )
+            if same and (not published or published == old["publishedAt"]):
+                continue
+        if old and datetime.fromisoformat(old["retrievedAt"]) > datetime.fromisoformat(retrieved):
+            raise ValueError("regressed macro retrieval")
+        versions.append(
+            {
+                **identity,
+                "value": None if value is None else str(value),
+                "recordedAt": now.isoformat(),
+                "retrievedAt": retrieved,
+                "publishedAt": published,
+            }
+        )
+        changed = True
+    current = ledger[day]
+    return changed, {
+        "publishedAt": current[-1]["publishedAt"],
+        "retrievedAt": retrieved,
+        "trackedSince": current[0]["recordedAt"],
+        "versionCount": len(current),
+        "revisedPeriods": sum(len(versions) > 1 for versions in ledger.values()),
+    }
+
+
+def track_macro_versions(checks, now):
+    """Write only audit-owned evidence, outside the request path and business DB."""
+    from app.data_audit_quality import CORE_MACRO
+    from app.research_local_data import read_local_json
+    from app.research_provider_errors import ResearchProviderError
+
+    by_key = {c["key"]: c for c in checks}
+    targets = sorted(s for s in CORE_MACRO if "artifact.macro." + s in by_key)
+    if not targets:
+        return []
+    directory = audit_directory()
+    name = "core-macro-vintages.json"
+    path = directory / name
+    try:
+        archive = json.loads(path.read_text("utf-8")) if path.is_file() else {}
+        if not isinstance(archive, dict):
+            raise ValueError("invalid version archive")
+        changed = False
+        failed = sorted(CORE_MACRO.difference(targets))
+        updates = []
+        for sid in targets:
+            evidence = by_key["artifact.macro." + sid]["evidence"]
+            try:
+                series = read_local_json(f"public/v1/macro/series/{sid}.json")
+                if (
+                    series.get("seriesId") != sid
+                    or series.get("observationDate") != evidence.get("sourceDate")
+                    or series.get("source") != evidence.get("source")
+                ):
+                    raise ValueError("dashboard and source series disagree")
+                ledger = {day: list(versions) for day, versions in archive.get(sid, {}).items()}
+                dirty, summary = _macro_versions(series, ledger, now)
+                if dirty:
+                    archive[sid] = ledger
+                    changed = True
+                updates.append((evidence, summary))
+            except (
+                ResearchProviderError,
+                OSError,
+                AttributeError,
+                InvalidOperation,
+                KeyError,
+                TypeError,
+                ValueError,
+            ):
+                failed.append(sid)
+        if changed:
+            _publish(directory, archive, name)
+        for evidence, summary in updates:
+            evidence.update(summary)
+        return failed
+    except (OSError, TypeError, ValueError, KeyError, IndexError, AttributeError):
+        logging.getLogger(__name__).exception("Macro version archive unavailable")
+        return targets
 
 
 def validate_record(dataset, entity, raw):
@@ -36,6 +190,17 @@ def validate_record(dataset, entity, raw):
         if not isinstance(payload, dict):
             return "payload_not_object"
         if not history_row_valid(dataset, entity, payload):
+            if (
+                dataset == "market_price"
+                and entity.startswith("Yahoo Finance:")
+                and entity.endswith("-USD")
+            ):
+                try:
+                    close = Decimal(str(payload.get("close")))
+                    if close.is_finite() and close <= 0:
+                        return "nonpositive_usd_spot_close"
+                except InvalidOperation:
+                    pass
             return "invalid_required_fields"
     except (ValueError, TypeError, AttributeError):
         return "invalid_payload"
@@ -242,10 +407,10 @@ def read_full_report(directory: Path | None = None):
         return None
 
 
-def _publish(directory, report):
+def _publish(directory, report, name="history-full.json"):
     directory.mkdir(parents=True, exist_ok=True)
-    target = directory / "history-full.json"
-    temp = directory / f"history-full-{uuid4().hex}.tmp"
+    target = directory / name
+    temp = directory / f"{name}-{uuid4().hex}.tmp"
     temp.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
     temp.replace(target)
 

@@ -1,5 +1,6 @@
 """Real HTTP denial before orders, reservations or Runtime calls; isolated SQLite."""
 
+import secrets
 from datetime import UTC, datetime
 
 import pytest
@@ -71,7 +72,7 @@ def test_nondefault_instances_cannot_bypass_controlled_entrypoints(
             client.headers.update(auth_headers("admin-token"))
         else:
             user = create_initial_ceo(
-                username="isolated-owner", password="isolated test password 123!"
+                username="isolated-owner", password=secrets.token_urlsafe(24) + "Aa1!"
             )
             with connection() as db:
                 db.execute("UPDATE users SET role_code=? WHERE id=?", (role, user.id))

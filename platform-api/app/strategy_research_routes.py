@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -7,13 +7,18 @@ from pydantic import BaseModel, Field
 
 from app.auth import Principal, require_permission
 from app.config import get_settings
+from app.strategy_inventory_fees import BEIJING, inventory_fee_history
 from app.strategy_research_ingest import LATEST, STATUS
 from app.strategy_research_policy import cross_spread_scenario, scenario
 from app.strategy_research_projection import (
+    DAY_MS,
     FUNDING_RESEARCH_GROUPS,
     FUNDING_RESEARCH_SYMBOLS,
+    HISTORY_WINDOW_DAYS,
+    HOUR_MS,
     cross_spread_history,
     funding_basis_status,
+    funding_board_settlements,
     funding_research_history,
     history_chart,
     history_window_start,
@@ -34,7 +39,9 @@ from app.strategy_research_repository import (
     read_rows,
     save_draft,
 )
+from app.strategy_cross_spread_carry import cross_spread_carry
 from app.strategy_research_responses import (
+    CrossSpreadCarrySummary,
     CrossSpreadHistory,
     CrossSpreadScenarioResult,
     ResearchResponse,
@@ -122,6 +129,24 @@ def borrow_observations(rows, resolution_ms: int = 3_600_000):
     for row in observations:
         deduped[row["at"]] = row
     return [deduped[key] for key in sorted(deduped)]
+
+
+def funding_borrow_totals(hi: int):
+    end = hi // HOUR_MS * HOUR_MS
+    hourly = borrow_observations(
+        read_projection("borrow_profile", "Bybit", end - 90 * DAY_MS, end - 1,
+                        interval_ms=HOUR_MS, close_buckets=False)
+    )
+    readings = [(time_ms(row["at"]), Decimal(row["rate"])) for row in hourly]
+    totals = {}
+    for days in (7, 30, 90):
+        rates = [rate for stamp, rate in readings if stamp >= end - days * DAY_MS]
+        totals[f"{days}d"] = {
+            "total": str(sum(rates)) if rates else None,
+            "observedHours": len(rates),
+            "expectedHours": days * 24,
+        }
+    return totals
 
 
 class ResearchEnvelope(BaseModel):
@@ -303,16 +328,18 @@ def status(principal: Reader):
 @router.get("/funding/analysis", response_model=ResearchResponse)
 def funding_analysis(
     principal: Reader,
-    view: Literal["board", "trend", "basis", "borrow", "oi"] = "board",
+    view: Literal["board", "trend", "basis", "borrow", "oi", "settlements"] = "board",
     symbol: Annotated[str, Query(max_length=24)] = "BTC",
     window: Literal["7d", "30d", "90d", "3y", "all"] = "30d",
-    resolution: Literal["5m", "15m", "1h", "4h", "1d"] = "15m",
+    resolution: Literal["5m", "15m", "1h", "4h", "8h", "1d"] = "15m",
 ):
     symbol = symbol.strip().upper().removesuffix("USDT")
     if symbol not in FUNDING_RESEARCH_SYMBOLS:
         raise HTTPException(422, "Unsupported funding research symbol")
+    hi = int(datetime.now(UTC).timestamp() * 1000)
     if view == "board":
         rates = {row["payload"]["symbol"]: row for row in read_projection("funding_latest")}
+        settlements = funding_board_settlements(hi)
         return envelope(
             {
                 "groups": [
@@ -327,6 +354,7 @@ def funding_analysis(
                                 "nextFundingTime": rate["payload"].get("nextFundingTime"),
                                 "markPrice": rate["payload"].get("markPrice"),
                                 "fundingIntervalHours": rate["payload"].get("fundingIntervalHour"),
+                                **settlements[name],
                             }
                             for name in names
                             for rate in [rates.get(name + "USDT", {"payload": {}})]
@@ -336,11 +364,11 @@ def funding_analysis(
                 ],
             }
         )
-    hi = int(datetime.now(UTC).timestamp() * 1000)
     lo = history_window_start(window, hi)
     data = funding_research_history(symbol, view, resolution, lo, hi)
     if view == "borrow":
         data["borrow"] = borrow_observations(data.pop("borrowRows"), data["bucketMs"])
+        data["totals"] = funding_borrow_totals(hi)
     return envelope(data, method="bybit-funding-analysis.v1")
 
 
@@ -481,9 +509,35 @@ def cross_spread_trend(
     principal: Reader,
     window: Literal["7d", "30d", "90d", "3y", "all"] = "30d",
     resolution: Literal["5m", "15m", "1h", "4h", "1d"] = "15m",
+    mode: Literal["initial", "raw", "filtered"] = "initial",
 ):
     access("cross-gold", principal)
-    return cross_spread_history(window, int(datetime.now(UTC).timestamp() * 1000), resolution)
+    return cross_spread_history(window, int(datetime.now(UTC).timestamp() * 1000), resolution, mode)
+
+
+@router.get("/cross-spread/inventory-fees", response_model=ResearchResponse)
+def cross_spread_inventory_fees(
+    principal: Reader, window: Literal["7d", "30d", "90d", "3y", "all"] = "90d",
+):
+    access("cross-gold", principal)
+    today = datetime.now(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
+    if window == "all":
+        start = 0
+    elif window == "3y":
+        day = 28 if (today.month, today.day) == (2, 29) else today.day
+        start = int(today.replace(year=today.year - 3, day=day).timestamp() * 1000)
+    else:
+        start = int((today - timedelta(days=HISTORY_WINDOW_DAYS[window] - 1)).timestamp() * 1000)
+    return envelope(
+        {"inventoryFees": inventory_fee_history(start)},
+        method="mt5-inventory-fees.daily-observations.v1",
+    )
+
+
+@router.get("/cross-spread/carry-summary", response_model=CrossSpreadCarrySummary)
+def cross_spread_carry_summary(principal: Reader):
+    access("cross-gold", principal)
+    return cross_spread_carry(datetime.now(UTC))
 
 
 @router.post("/cross-spread/scenario", response_model=CrossSpreadScenarioResult)

@@ -1,213 +1,110 @@
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+
+import httpx
+import pytest
 
 from app import research_macro_calendar as calendar
 
 
-class _Response:
-    def __init__(self, payload):
-        self.payload = payload
-
-    def raise_for_status(self):
-        return None
-
-    def json(self):
-        return self.payload
+DAY = date(2026, 12, 10)
+BEIJING = timezone(timedelta(hours=8))
 
 
-def test_macro_calendar_normalizes_baidu_rows_and_paginates(monkeypatch):
+def event(hour=3, **fields):
+    return {
+        "public_date": int(datetime(2026, 12, 10, hour, tzinfo=BEIJING).timestamp()),
+        "title": "FOMC rate decision",
+        "country": "US",
+        "calendar_type": "FD",
+        "importance": 4,
+        "period": "day",
+        "actual": 0,
+        "forecast": "4.25",
+        "previous": "4",
+        "unit": "%",
+        **fields,
+    }
+
+
+@pytest.fixture(autouse=True)
+def reset_cache():
+    calendar._CACHE.clear()
+    yield
+    calendar._CACHE.clear()
+
+
+def test_calendar_uses_beijing_bounds_and_keeps_economic_release_values(monkeypatch):
     calls = []
 
-    def fake_get(url, *, params, timeout, follow_redirects, **kwargs):
+    def get(url, *, params, **kwargs):
         calls.append(params)
-        if params["pn"] == 0:
-            return _Response(
-                {
-                    "ResultCode": "0",
-                    "Result": {
-                        "calendarInfo": [
-                            {
-                                "date": "2026-11-30",
-                                "hasMore": "1",
-                                "list": [
-                                    {
-                                        "time": "08:30",
-                                        "region": "美国",
-                                        "title": "CPI",
-                                        "star": "3",
-                                        "pubVal": "未公布",
-                                        "indicateVal": "3.1",
-                                        "formerVal": "3.0",
-                                    }
-                                ],
-                            }
-                        ]
-                    },
-                }
-            )
-        return _Response(
-            {
-                "ResultCode": "0",
-                "Result": {
-                    "calendarInfo": [
-                        {
-                            "date": "2026-11-30",
-                            "hasMore": "0",
-                            "list": [
-                                {
-                                    "time": "10:00",
-                                    "region": "中国",
-                                    "title": "PMI",
-                                    "star": "2",
-                                    "pubVal": "50.1",
-                                    "indicateVal": None,
-                                    "formerVal": "49.8",
-                                }
-                            ],
-                        }
-                    ]
-                },
-            }
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={"code": 20000, "data": {"items": [
+                event(21, title="CPI", actual="", previous=None),
+                event(calendar_type="FE", title="Conference"),
+                event(deleted_at=1),
+                event(public_date=params["start"] - 1),
+                event(),
+            ]}},
         )
 
-    monkeypatch.setattr(calendar.httpx, "get", fake_get)
-    calendar._CACHE.clear()
-    result = calendar.read_macro_calendar(date(2026, 11, 30), date(2026, 11, 30))
+    monkeypatch.setattr(calendar.httpx, "get", get)
+    result = calendar.read_macro_calendar(DAY, DAY)
 
+    assert calls == [{
+        "start": int(datetime(2026, 12, 10, 0, 0, 0, tzinfo=BEIJING).timestamp()),
+        "end": int(datetime(2026, 12, 10, 23, 59, 59, tzinfo=BEIJING).timestamp()),
+    }]
+    assert result["source"] == calendar._SOURCE
     assert result["status"] == "ready"
-    assert len(result["rows"]) == 2
-    assert result["rows"][0]["event"] == "CPI"
-    assert result["rows"][0]["forecast"] == "3.1"
-    assert [call["pn"] for call in calls] == [0, 1]
-
-
-def test_macro_calendar_cache_avoids_repeated_upstream_calls(monkeypatch):
-    calls = 0
-
-    def fake_get(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return _Response(
-            {
-                "ResultCode": "0",
-                "Result": {
-                    "calendarInfo": [
-                        {"date": "2026-11-29", "total": "0", "list": None},
-                    ]
-                },
-            }
-        )
-
-    monkeypatch.setattr(calendar.httpx, "get", fake_get)
-    calendar._CACHE.clear()
-    args = (date(2026, 11, 29), date(2026, 11, 29))
-    assert calendar.read_macro_calendar(*args)["status"] == "no_data"
-    assert calendar.read_macro_calendar(*args)["status"] == "no_data"
-    assert calls == 1
-
-
-def test_real_empty_list_null_is_valid_and_missing_date_uses_requested_day(monkeypatch):
-    def fake_get(url, *, params, **kwargs):
-        return _Response(
-            {
-                "ResultCode": "0",
-                "Result": {
-                    "calendarInfo": [
-                        {
-                            "date": params["start_date"],
-                            "hasMore": "0",
-                            "total": "1",
-                            "list": [{"title": "event", "pubVal": "未公布"}],
-                        }
-                    ]
-                },
-            }
-        )
-
-    monkeypatch.setattr(calendar.httpx, "get", fake_get)
-    calendar._CACHE.clear()
-    result = calendar.read_macro_calendar(date(2026, 11, 29), date(2026, 11, 29))
-    assert result["status"] == "ready"
-    assert result["rows"][0]["date"] == "2026-11-29"
-    assert result["rows"][0]["actual"] == "未公布"
-
-
-def test_empty_list_null_is_no_data(monkeypatch):
-    monkeypatch.setattr(
-        calendar.httpx,
-        "get",
-        lambda *args, **kwargs: _Response(
-            {
-                "ResultCode": "0",
-                "Result": {"calendarInfo": [{"date": "2026-11-29", "list": None, "total": "0"}]},
-            }
-        ),
+    decision, cpi = result["rows"]
+    assert (decision["date"], decision["time"], decision["region"]) == ("2026-12-10", "03:00", "US")
+    assert (decision["actual"], decision["forecast"], decision["previous"], decision["importance"]) == (
+        "0%", "4.25%", "4%", 4
     )
-    calendar._CACHE.clear()
-    result = calendar.read_macro_calendar(date(2026, 11, 29), date(2026, 11, 29))
-    assert result["status"] == "no_data"
-    assert result["rows"] == []
+    assert cpi["actual"] is None
+    assert cpi["previous"] is None
 
 
-def test_failed_date_is_partial_and_not_cached_when_all_empty(monkeypatch):
-    calls = 0
+def test_successful_empty_window_is_cached(monkeypatch):
+    calls = []
 
-    def fake_get(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        raise ValueError("upstream secret detail")
+    def request(start, end):
+        calls.append((start, end))
+        return []
 
-    monkeypatch.setattr(calendar.httpx, "get", fake_get)
-    calendar._CACHE.clear()
-    result = calendar.read_macro_calendar(date(2026, 11, 28), date(2026, 11, 29))
+    monkeypatch.setattr(calendar, "_request", request)
+    assert calendar.read_macro_calendar(DAY, DAY)["status"] == "no_data"
+    assert calendar.read_macro_calendar(DAY, DAY)["status"] == "no_data"
+    assert calls == [(DAY, DAY)]
+
+
+def test_failed_response_is_not_cached_or_exposed_to_client(monkeypatch):
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        return httpx.Response(403, request=httpx.Request("GET", url), text="upstream secret detail")
+
+    monkeypatch.setattr(calendar.httpx, "get", get)
+    result = calendar.read_macro_calendar(DAY, DAY + timedelta(days=1))
     assert result["status"] == "error"
     assert len(result["errors"]) == 2
     assert "secret" not in str(result)
-    calendar.read_macro_calendar(date(2026, 11, 28), date(2026, 11, 29))
-    assert calls == 2
+    calendar.read_macro_calendar(DAY, DAY + timedelta(days=1))
+    assert len(calls) == 2
 
 
-def test_page_limit_is_partial(monkeypatch):
-    def fake_get(*args, **kwargs):
-        return _Response(
-            {
-                "ResultCode": "0",
-                "Result": {
-                    "calendarInfo": [
-                        {
-                            "date": "2026-11-25",
-                            "hasMore": "1",
-                            "list": [{"title": "x"}],
-                        }
-                    ]
-                },
-            }
-        )
-
-    monkeypatch.setattr(calendar.httpx, "get", fake_get)
-    calendar._CACHE.clear()
-    result = calendar.read_macro_calendar(date(2026, 11, 25), date(2026, 11, 25))
+def test_invalid_event_keeps_valid_events_and_marks_affected_day(monkeypatch):
+    monkeypatch.setattr(calendar, "_request", lambda *_: [event(), event(title=None)])
+    result = calendar.read_macro_calendar(DAY, DAY + timedelta(days=1))
     assert result["status"] == "partial"
-    assert result["errors"][0]["date"] == "2026-11-25"
+    assert len(result["rows"]) == 1
+    assert [err["date"] for err in result["errors"]] == ["2026-12-10"]
 
 
-def test_range_continuation_failure_preserves_zero_and_marks_missing_date(monkeypatch):
-    def request(start, end, page):
-        if page:
-            raise ValueError("bad response")
-        return [
-            {
-                "date": "2026-11-25",
-                "total": "2",
-                "list": [
-                    {"title": "制造业", "pubVal": 0, "indicateVal": None},
-                ],
-            }
-        ]
-
-    monkeypatch.setattr(calendar, "_request", request)
-    calendar._CACHE.clear()
-    result = calendar.read_macro_calendar(date(2026, 11, 25), date(2026, 11, 26))
-    assert result["status"] == "partial"
-    assert result["rows"][0]["actual"] == 0
-    assert result["rows"][0]["forecast"] is None
-    assert {error["date"] for error in result["errors"]} == {"2026-11-25", "2026-11-26"}
+def test_calendar_rejects_unbounded_windows():
+    with pytest.raises(ValueError, match="macro_calendar_window_too_large"):
+        calendar.read_macro_calendar(DAY, DAY + timedelta(days=7))

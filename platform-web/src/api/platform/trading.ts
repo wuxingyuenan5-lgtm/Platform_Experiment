@@ -167,8 +167,10 @@ export async function getExchangeConnectivity(): Promise<ExchangeConnectivityRes
   return strategyData(response);
 }
 
-export async function getCrossSpreadSnapshot(): Promise<CrossSpreadSnapshotResult> {
-  const response = await api.GET('/api/v1/trading/cross-spread/snapshot');
+export async function getCrossSpreadSnapshot(
+  signal?: AbortSignal,
+): Promise<CrossSpreadSnapshotResult> {
+  const response = await api.GET('/api/v1/trading/cross-spread/snapshot', { signal });
   return strategyData(response);
 }
 

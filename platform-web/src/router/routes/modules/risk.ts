@@ -10,7 +10,7 @@ const risk: AppRouteModule = {
   component: LAYOUT,
   redirect: '/risk/detail',
   meta: {
-    title: '风控管理',
+    title: '风险管理',
     icon: 'ant-design:safety-certificate-outlined',
     orderNo: 60,
     roles: internalRoles,
@@ -33,7 +33,7 @@ const risk: AppRouteModule = {
       name: 'DataAudit',
       component: () => import('@/views/risk/data-audit/index.vue'),
       meta: {
-        title: '数据审计',
+        title: '数据质量中心',
         icon: 'ant-design:database-outlined',
         roles: internalRoles,
         permissions: 'risk.read',

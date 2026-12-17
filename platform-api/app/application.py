@@ -26,7 +26,9 @@ from app.live_venue_accounting import router as live_venue_accounting_router
 from app.live_venue_snapshot_sync import router as live_venue_snapshot_sync_router
 from app.member_holding_routes import router as member_holding_router
 from app.operational_metrics import router as operational_metrics_router
+from app.personal_workspace import router as personal_workspace_router
 from app.production_monitoring import router as production_monitoring_router
+from app.request_timing import RequestTimingMiddleware
 from app.research_a_share_refresh import lifespan as research_lifespan
 from app.research_hk_share_refresh import lifespan as research_hk_lifespan
 from app.research_overseas_refresh import lifespan as research_overseas_lifespan
@@ -45,10 +47,9 @@ from app.user_admin_routes import router as user_admin_router
 from app.user_avatar_routes import router as user_avatar_router
 from app.user_cache_control import UserNoStoreMiddleware
 from app.user_routes import router as user_router
-from app.personal_workspace import router as personal_workspace_router
 from app.venue_reconciliation_routes import router as venue_reconciliation_router
 
-PLATFORM_VERSION = "0.11.4"
+PLATFORM_VERSION = "0.12.1"
 
 configure_trade_command_port(create_trade_command)
 
@@ -138,6 +139,7 @@ def create_application() -> FastAPI:
     application.add_middleware(AuthenticationMiddleware)
     application.add_middleware(UserNoStoreMiddleware)
     application.add_middleware(ExecutionTraceMiddleware)
+    application.add_middleware(RequestTimingMiddleware)
     return application
 
 

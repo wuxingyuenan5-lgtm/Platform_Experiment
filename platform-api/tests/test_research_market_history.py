@@ -87,6 +87,65 @@ def test_long_history_fetch_is_explicit_and_preserves_negative_futures_quotes():
     assert points[0][1] == Decimal("-37.63")
 
 
+def test_rounded_usd_spot_closes_remain_gaps_with_raw_evidence():
+    def respond(request):
+        result = {
+            "meta": {"exchangeTimezoneName": "UTC", "currency": "USD"},
+            "timestamp": [1587340800, 1587427200, 1587513600],
+            "indicators": {"quote": [{"close": [0, -1, 0.000001]}]},
+        }
+        return httpx.Response(200, json={"chart": {"result": [result]}})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            provider = MarketDetailProvider(timeout_seconds=5, user_agent="test")
+            return await provider._fetch_yahoo_history(client, "spot", "ABC-USD", full_history=True)
+
+    _, points, _, meta = asyncio.run(run())
+    assert points == [("2020-04-22", Decimal("0.000001"))]
+    assert meta["rejected_spot_closes"] == {"2020-04-20": "0", "2020-04-21": "-1"}
+    assert "nonpositive_usd_spot_close" in meta["quote_quality_flags"]
+
+
+def test_backfill_retains_precise_metadata_and_excluded_spot_evidence(tmp_path, monkeypatch):
+    import json
+
+    from app import research_market_history as history
+
+    initialize_database()
+    (tmp_path / "history").mkdir()
+    monkeypatch.setattr(history, "MARKET_SYMBOLS", {"crypto": {"spot": "ABC-USD"}})
+
+    async def native(self, client, row_id, symbol, *, full_history):
+        assert full_history
+        return (
+            row_id,
+            [("2020-04-21", Decimal("0.000000123"))],
+            "UTC",
+            {
+                "closed_volume": Decimal("123456789.0123456789"),
+                "minute_close_dates": {"2020-04-21"},
+                "rejected_spot_closes": {"2020-04-20": "0.0"},
+                "price_kind": "close",
+                "currency": "USD",
+            },
+        )
+
+    monkeypatch.setattr(history.MarketDetailProvider, "_fetch_yahoo_history", native)
+    result = asyncio.run(history.backfill_market_prices(tmp_path))
+    assert result["failures"] == []
+    (artifact,) = (tmp_path / "raw/research/market_price_history").glob("*.json")
+    data = json.loads(artifact.read_text("utf8"))
+    assert data["metadata"]["closed_volume"] == "123456789.0123456789"
+    assert data["metadata"]["rejected_spot_closes"] == {"2020-04-20": "0.0"}
+    assert data["metadata"]["minute_close_dates"] == ["2020-04-21"]
+    with connection() as db:
+        rows = db.execute(
+            "SELECT observed_at FROM research_a_share_history WHERE dataset='market_price'"
+        ).fetchall()
+    assert [row["observed_at"] for row in rows] == ["2020-04-21"]
+
+
 def test_hong_kong_history_uses_its_native_endpoint(monkeypatch):
     from app.research_provider_a_share import AShareResearchProvider
 

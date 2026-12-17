@@ -9,12 +9,6 @@
   color: var(--funding-ink);
   font-variant-numeric: tabular-nums;
 
-  @media (max-width: 1080px) {
-    .funding-history-grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-
   @media (max-width: 640px) {
     .funding-card {
       padding: 13px 10px;
@@ -70,7 +64,6 @@
   .card-bar,
   .market-filters,
   .history-controls,
-  .funding-research-tabs,
   .budget-context {
     display: flex;
     flex-wrap: wrap;
@@ -166,30 +159,57 @@
     }
   }
 
-  .funding-research-tabs {
-    border-bottom: 1px solid #dbe5f1;
+  .research-symbol {
+    display: inline-flex;
+    align-items: center;
+    font-size: 12px;
+    gap: 8px;
+    white-space: nowrap;
+  }
 
-    button {
-      padding: 9px 5px;
-      border: 0;
-      border-bottom: 2px solid transparent;
-      background: transparent;
-      color: var(--funding-muted);
+  .funding-stat-panel {
+    min-width: 0;
+    padding: 14px;
+    border: 1px solid var(--funding-rule);
+    border-radius: 10px;
 
-      &[aria-pressed='true'] {
-        border-color: #3476a8;
-        color: #21567d;
-        font-weight: 700;
-      }
+    h4 {
+      margin: 0 0 12px;
+      font-size: 14px;
     }
 
-    label {
-      display: flex;
-      align-items: center;
-      margin-left: auto;
-      font-size: 12px;
-      gap: 8px;
+    .funding-metrics {
+      grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
     }
+
+    .basis-quantiles th,
+    .basis-quantiles td {
+      text-align: center;
+    }
+  }
+
+  .funding-sign-bar {
+    display: flex;
+    height: 7px;
+    overflow: hidden;
+    border-radius: 4px;
+
+    .positive {
+      background: #22856b;
+    }
+
+    .zero {
+      background: #7b8798;
+    }
+
+    .negative {
+      background: #cc504f;
+    }
+  }
+
+  .borrow-metrics {
+    max-width: 870px;
+    margin-bottom: 0;
   }
 
   .funding-metrics,
@@ -226,11 +246,79 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
+
+    @media (max-width: 1080px) {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   .history-controls {
     justify-content: space-between;
     margin-bottom: 12px;
+  }
+
+  .basis-indicator {
+    position: relative;
+    z-index: 2;
+    margin-inline-start: auto;
+    font-size: 12px;
+
+    summary {
+      padding: 4px 8px;
+      border: 1px solid var(--strategy-border, #d8e3f0);
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    form {
+      display: grid;
+      position: absolute;
+      top: calc(100% + 5px);
+      width: 220px;
+      padding: 12px;
+      border: 1px solid var(--strategy-border, #d8e3f0);
+      border-radius: 8px;
+      background: var(--strategy-surface, #fff);
+      box-shadow: 0 5px 15px #16274115;
+      inset-inline-end: 0;
+      gap: 10px;
+    }
+
+    .basis-indicator-toggle {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+    }
+
+    .basis-indicator-params {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+
+      input {
+        width: 100%;
+      }
+    }
+
+    button {
+      justify-self: end;
+    }
+  }
+
+  .settlement-pagination {
+    justify-content: flex-end;
+    margin: 8px 0;
+    font-size: 12px;
+  }
+
+  .history-data-toggle,
+  .settlement-pagination button {
+    padding: 5px 9px;
+    border: 1px solid var(--strategy-border, #d8e3f0);
+    border-radius: 6px;
+    background: var(--strategy-surface, #fff);
+    color: inherit;
+    font-size: 12px;
   }
 
   .table-scroll {
@@ -259,6 +347,10 @@
     border-radius: 8px;
     background: #f6f8fb;
     color: var(--funding-muted);
+  }
+
+  .deferred-chart {
+    min-height: 260px;
   }
 
   .funding-budget {

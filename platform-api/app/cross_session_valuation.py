@@ -8,8 +8,8 @@ from decimal import Decimal
 from functools import lru_cache
 
 from app.account_performance import stamp
-from app.config import get_settings
 from app.database import connection
+from app.management_history import history_connection, history_revisions
 from app.pnl_reporting import day_start
 
 
@@ -68,15 +68,17 @@ def load_sessions(instance_id):
     with connection() as db:
         if not is_cross(db, instance_id):
             return None
-    return _load_sessions(get_settings().database_path, instance_id, int(time.monotonic() // 30))
+    path, revisions = history_revisions()
+    days = tuple(sorted(
+        (day, rev) for (owner, day), rev in revisions.items() if owner == instance_id
+    ))
+    return _load_sessions(path, instance_id, int(time.monotonic() // 30), days)
 
 
 @lru_cache(maxsize=8)
-def _load_sessions(database_path, instance_id, bucket):
+def _load_sessions(database_path, instance_id, bucket, revisions=()):
     """Read actual recorded market states, including holidays and broker timezone rules."""
-    with connection() as db:
-        if not is_cross(db, instance_id):
-            return None
+    with history_connection() as db:
         rows = db.execute(
             "SELECT date(observed_at,'+8 hours') day, max(observed_at) latest, count(*) n "
             "FROM market_spread_snapshots WHERE strategy_key='cross_venue_spread' "
@@ -89,9 +91,11 @@ def _load_sessions(database_path, instance_id, bucket):
             ),
         ).fetchall()
     observations, excluded, latest = {}, {}, None
+    day_revisions = dict(revisions)
     for row in rows:
         valid, latest, closed_only = _day_session(
-            database_path, instance_id, row["day"], row["latest"], row["n"]
+            database_path, instance_id, row["day"], row["latest"], row["n"],
+            day_revisions.get(row["day"], 0),
         )
         closed = latest.get("mt5", {}).get("marketStatus") == "closed"
         if valid and (
@@ -111,10 +115,10 @@ def _load_sessions(database_path, instance_id, bucket):
 
 
 @lru_cache(maxsize=512)
-def _day_session(database_path, instance_id, day, latest_at, count):
+def _day_session(database_path, instance_id, day, latest_at, count, revision=0):
     # Historical days reuse their exact archive revision; a backfill changes count.
     start = day_start(date.fromisoformat(day)).isoformat()
-    with connection() as db:
+    with history_connection() as db:
         latest = json.loads(
             db.execute(
                 "SELECT payload_json FROM market_spread_snapshots "
@@ -180,7 +184,7 @@ def historical_snapshots(snapshots, observation, orders):
     """Rebuild only the read projection at a retained two-leg observation."""
     result = []
     at = observation["asOf"]
-    with connection() as db:
+    with history_connection() as db:
         for row in snapshots:
             payload = json.loads(row["payload_json"])
             venue = payload.get("venue")
@@ -251,12 +255,12 @@ def filter_capital_history(instance_id, account_id, points):
     sessions = load_sessions(instance_id)
     if sessions is None or not points:
         return []
-    with connection() as db:
+    with connection() as db, history_connection() as history:
         if not is_cross(db, instance_id):
             return []
 
         def eligible(at):
-            row = db.execute(
+            row = history.execute(
                 "SELECT payload_json FROM market_spread_snapshots "
                 "WHERE strategy_key='cross_venue_spread' AND strategy_instance_id=? "
                 "AND observed_at>=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 1",
@@ -267,7 +271,7 @@ def filter_capital_history(instance_id, account_id, points):
             p = json.loads(row[0])
             return valid_observation(p) or (
                 p.get("mt5", {}).get("marketStatus") is None
-                and legacy_observation(db, instance_id, at.isoformat()) is not None
+                and legacy_observation(history, instance_id, at.isoformat()) is not None
             )
 
         selected = []
@@ -284,8 +288,9 @@ def filter_capital_history(instance_id, account_id, points):
             at = stamp(observation["asOf"])
             if at > stamp(points[-1].as_of):
                 continue
-            row = db.execute(
-                "SELECT * FROM account_risk_snapshots WHERE account_id=? "
+            row = history.execute(
+                "SELECT as_of,equity,currency,asset_scope,total_assets "
+                "FROM account_risk_snapshots WHERE account_id=? "
                 "AND asset_scope=? AND currency=? AND as_of>=? AND as_of<=? "
                 "AND equity IS NOT NULL ORDER BY as_of DESC LIMIT 1",
                 (

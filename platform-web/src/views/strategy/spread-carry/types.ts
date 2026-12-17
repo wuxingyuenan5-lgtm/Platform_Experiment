@@ -1,4 +1,17 @@
+import type {
+  CrossSpreadMode,
+  CrossSpreadWindow,
+  ResearchResolution,
+} from '@/api/platform/strategyResearch';
+
 export type SpreadWorkspaceVariant = 'crossVenue' | 'domesticOverseas';
+
+export interface CrossSpreadHistoryFilters {
+  mode: CrossSpreadMode;
+  window: CrossSpreadWindow;
+  resolution: ResearchResolution;
+  resolutionBeforeAll: ResearchResolution;
+}
 
 export interface SpreadLegMetric {
   label: string;

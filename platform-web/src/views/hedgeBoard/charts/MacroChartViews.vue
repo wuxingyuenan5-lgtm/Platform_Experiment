@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="macro-chart-views-shell">
     <div class="object-tabs macro-chart-views" role="group" :aria-label="label">
       <button
         v-for="view in views"
@@ -14,6 +14,7 @@
     <MacroSeriesChart
       :key="active.groupId"
       :group-id="active.groupId"
+      :data-domain="dataDomain"
       :unit-label="active.unitLabel"
       :load-series="active.loadSeries"
       :presentation="active.presentation"
@@ -35,12 +36,16 @@
     unitLabel?: string;
     caption?: string;
     loadSeries?: () => Promise<MacroDashboardSeries[]>;
-    presentation?: 'treasury-comparison';
+    presentation?: 'treasury-comparison' | 'distribution';
     initiallyHiddenSeriesIds?: string[];
     rightAxisSeriesIds?: string[];
   }
 
-  const props = defineProps<{ label: string; views: [ChartView, ...ChartView[]] }>();
+  const props = defineProps<{
+    label: string;
+    dataDomain?: 'macro' | 'commodity' | 'crypto';
+    views: [ChartView, ...ChartView[]];
+  }>();
   const initial = props.views[0].groupId;
   const selected = useResearchViewState(`macro-chart-views:${initial}`, initial);
   const active = computed(

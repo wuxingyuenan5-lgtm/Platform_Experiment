@@ -7,19 +7,23 @@ export type ResearchExperiment = components['schemas']['Experiment'];
 export type CrossSpreadScenario = components['schemas']['CrossSpreadScenario'];
 export type CrossSpreadScenarioResult = components['schemas']['CrossSpreadScenarioResult'];
 export type CrossSpreadHistory = components['schemas']['CrossSpreadHistory'];
+export type CrossSpreadCarrySummary = components['schemas']['CrossSpreadCarrySummary'];
 export type CrossSpreadWindow = '7d' | '30d' | '90d' | '3y' | 'all';
+export type CrossSpreadMode = 'raw' | 'initial' | 'filtered';
 export type ResearchResolution = '5m' | '15m' | '1h' | '4h' | '1d';
+export type FundingResearchResolution = ResearchResolution | '8h';
 const api = createStrategyApi(30_000);
 const historyApi = createStrategyApi(90_000);
 
 export async function researchCrossSpreadHistory(
   window: CrossSpreadWindow,
   resolution: ResearchResolution,
+  mode: CrossSpreadMode,
   signal: AbortSignal,
 ) {
   return strategyData(
     await historyApi.GET('/api/v1/research/strategies/cross-spread/history', {
-      params: { query: { window, resolution } },
+      params: { query: { window, resolution, mode } },
       signal,
     }),
   );
@@ -31,14 +35,32 @@ export async function researchCrossSpreadScenario(body: CrossSpreadScenario) {
   );
 }
 
-export type FundingAnalysisView = 'board' | 'trend' | 'basis' | 'borrow' | 'oi';
+export async function researchCrossSpreadInventoryFees(
+  window: FundingAnalysisWindow,
+  signal: AbortSignal,
+) {
+  return strategyData(
+    await api.GET('/api/v1/research/strategies/cross-spread/inventory-fees', {
+      params: { query: { window } },
+      signal,
+    }),
+  );
+}
+
+export async function researchCrossSpreadCarrySummary(signal: AbortSignal) {
+  return strategyData(
+    await api.GET('/api/v1/research/strategies/cross-spread/carry-summary', { signal }),
+  );
+}
+
+export type FundingAnalysisView = 'board' | 'trend' | 'basis' | 'borrow' | 'oi' | 'settlements';
 export type FundingAnalysisWindow = '7d' | '30d' | '90d' | '3y' | 'all';
 
 export async function researchFundingAnalysis(
   view: FundingAnalysisView,
   symbol: string,
   window: FundingAnalysisWindow,
-  resolution: ResearchResolution,
+  resolution: FundingResearchResolution,
   signal?: AbortSignal,
 ) {
   return strategyData(

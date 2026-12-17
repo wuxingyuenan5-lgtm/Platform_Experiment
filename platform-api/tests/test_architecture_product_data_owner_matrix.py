@@ -29,6 +29,15 @@ def _write_matrix(tmp_path: Path, mutate) -> Path:
     return target
 
 
+@pytest.mark.parametrize("declared", ["PUT /api/v1/me/{id}", "/api/v1/trading/runtime/status"])
+def test_unregistered_platform_endpoint_or_method_is_rejected(declared: str) -> None:
+    audit = _load_audit_module()
+    paths = {"/api/v1/me/{id}": {"get": {}}}
+    entries = [{"module": "account", "api_endpoints": [declared]}]
+    with pytest.raises(audit.AuditError, match="unregistered Platform API endpoint"):
+        audit._check_registered_platform_endpoints(entries, paths)
+
+
 def test_current_product_data_owner_matrix_is_closed_and_covers_formal_views() -> None:
     audit = _load_audit_module()
     result = audit.audit(MATRIX, require_closed=True)

@@ -3,7 +3,7 @@
     <section class="market-seasonality" :aria-label="title">
       <header>
         <h2>{{ title }}</h2>
-        <label
+        <label v-if="choices.length > 1"
           >分析标的
           <select v-model="asset" :aria-label="title + '标的'"
             ><option v-for="item in choices" :key="item.id" :value="item.id">{{
@@ -12,15 +12,7 @@
           ></label
         >
       </header>
-      <SeasonalityPanel :key="asset" :asset="asset" />
-      <details
-        v-if="asset === 'us-spy'"
-        class="long-history"
-        @toggle="longOpen = ($event.currentTarget as HTMLDetailsElement).open"
-      >
-        <summary>标普500指数历年月收益</summary>
-        <Sp500ResearchPanel v-if="longOpen" section="monthly" />
-      </details>
+      <SeasonalityPanel :key="asset" :asset="asset" :show-drawdown="market !== 'us'" />
     </section>
   </ChartExpand>
 </template>
@@ -29,26 +21,30 @@
   import type { SeasonalAsset } from '@/api/seasonality';
   import ChartExpand from './ChartExpand.vue';
   import SeasonalityPanel from './SeasonalityPanel.vue';
-  import Sp500ResearchPanel from './Sp500ResearchPanel.vue';
 
-  const props = defineProps<{ market: 'us' | 'cn' }>();
-  const title = computed(() => (props.market === 'us' ? '美股月度统计分析' : 'A股月度统计分析'));
-  const choices = computed<Array<{ id: SeasonalAsset; label: string }>>(() =>
-    props.market === 'us'
-      ? [
-          { id: 'us-spy', label: '标普500 ETF · SPY' },
-          { id: 'us-ndx', label: '纳斯达克100指数' },
-          { id: 'us-dow', label: '道琼斯工业指数' },
-        ]
-      : [
-          { id: 'cn-hs300', label: '沪深300' },
-          { id: 'cn-csi1000', label: '中证1000' },
-          { id: 'cn-chinext', label: '创业板指' },
-          { id: 'cn-star50', label: '科创50' },
-        ],
+  type Market = 'us' | 'cn' | 'gold' | 'crypto';
+  const props = defineProps<{ market: Market }>();
+  const title = computed(
+    () => ({ us: '美股', cn: 'A股', gold: '黄金', crypto: 'BTC' }[props.market] + '季节性'),
   );
-  const asset = ref<SeasonalAsset>(choices.value[0].id);
-  const longOpen = ref(false);
+  const marketAssets: Record<Market, { id: SeasonalAsset | 'us-spx'; label: string }[]> = {
+    us: [
+      { id: 'us-spy', label: '标普500 ETF · SPY' },
+      { id: 'us-spx', label: '标普500指数' },
+      { id: 'us-ndx', label: '纳斯达克100指数' },
+      { id: 'us-dow', label: '道琼斯工业指数' },
+    ],
+    cn: [
+      { id: 'cn-hs300', label: '沪深300' },
+      { id: 'cn-csi1000', label: '中证1000' },
+      { id: 'cn-chinext', label: '创业板指' },
+      { id: 'cn-star50', label: '科创50' },
+    ],
+    gold: [{ id: 'gold', label: '黄金现货' }],
+    crypto: [{ id: 'btc', label: 'BTC / USDT' }],
+  };
+  const choices = computed(() => marketAssets[props.market]);
+  const asset = ref(choices.value[0].id);
 </script>
 <style scoped>
   .market-seasonality {
@@ -91,15 +87,5 @@
     background: #fff;
     color: inherit;
     font: inherit;
-  }
-
-  .long-history {
-    margin-top: 14px;
-    color: var(--strategy-text-2, #71869d);
-    font-size: 12px;
-  }
-
-  .long-history summary {
-    cursor: pointer;
   }
 </style>
