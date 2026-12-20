@@ -53,30 +53,69 @@
                   <option :value="6">随后6个月</option>
                 </select>
               </label>
+              <label><input type="checkbox" v-model="entriesOnly" />仅阶段首月</label>
             </div>
-            <div v-if="isEconomicCondition" class="cycle-cards">
+            <div class="cycle-cards">
               <article
                 ><span>最新共同观测月</span
                 ><strong>{{ latestRegime?.month || '—' }}</strong></article
               >
               <article>
-                <span>增长 / 通胀变化</span>
+                <span>{{ selectedCondition.axes.join(' / ') }}变化</span>
                 <strong>{{
                   latestRegime
-                    ? pct(latestRegime.growthDelta, 'pp') +
+                    ? deltaText(latestRegime.growthDelta, selectedCondition.keys[0]) +
                       ' / ' +
-                      pct(latestRegime.inflationDelta, 'pp')
+                      deltaText(latestRegime.inflationDelta, selectedCondition.keys[1])
                     : '—'
                 }}</strong>
-                <small>同比增速较3个月前变化</small>
+                <small>较 3 个月前</small>
               </article>
               <article>
                 <span>当前阶段</span
                 ><strong class="phase">{{
                   latestRegime ? phaseNames[latestRegime.regime] || '边界持平' : '历史不足'
                 }}</strong>
+                <small v-if="history.duration">已连续 {{ history.duration }} 个观测月</small>
               </article>
             </div>
+            <section v-if="latestRegime" class="phase-history">
+              <div class="cycle-controls">
+                <label
+                  >历史对照
+                  <select v-model.number="phase" aria-label="历史对照阶段">
+                    <option :value="-1">跟随当前阶段</option>
+                    <option v-for="(name, i) in phaseNames" :key="name" :value="i">{{
+                      name
+                    }}</option>
+                  </select>
+                </label>
+                <span v-if="focusPhase >= 0">次月去向 · {{ history.transitions }} 组相邻月份</span>
+                <span v-else>当前指标持平，可选择其他阶段对照</span>
+              </div>
+              <div v-if="focusPhase >= 0" class="phase-outcomes">
+                <div
+                  v-for="(n, i) in history.frequencies"
+                  :key="i"
+                  :class="{ current: i === focusPhase }"
+                >
+                  <span>{{ phaseNames[i] }} <small v-if="i === focusPhase">延续</small></span>
+                  <b
+                    >{{
+                      history.transitions ? ((100 * n) / history.transitions).toFixed(1) + '%' : '—'
+                    }}
+                    <small>{{ n }} 次</small></b
+                  >
+                  <i
+                    ><i
+                      :style="{
+                        width: (history.transitions ? (100 * n) / history.transitions : 0) + '%',
+                      }"
+                    ></i
+                  ></i>
+                </div>
+              </div>
+            </section>
             <CycleChart
               v-if="isEconomicCondition"
               :options="economicChart"
@@ -84,6 +123,9 @@
             />
             <div class="cycle-controls phase-heading">
               <h3>阶段收益</h3>
+              <label v-if="focusPhase >= 0"
+                ><input v-model="focusOnly" type="checkbox" />仅看对照阶段</label
+              >
               <button :aria-expanded="showDetails" @click="showDetails = !showDetails">{{
                 showDetails ? '收起明细' : '查看明细'
               }}</button>
@@ -97,7 +139,11 @@
                   </tr></thead
                 >
                 <tbody
-                  ><tr v-for="r in phaseReturns" :key="r.asset + r.name">
+                  ><tr
+                    v-for="r in phaseReturns"
+                    :key="r.asset + r.name"
+                    :class="{ highlight: r.index === focusPhase }"
+                  >
                     <th>{{ r.name }}</th
                     ><td>{{ r.asset }}</td
                     ><td>{{ r.n }}</td> <td>{{ pct(r.median) }}</td
@@ -113,7 +159,7 @@
                 >{{
                   selectedCondition.note
                 }}
-                两项指标各自与3个月前比较，连续四个月齐全才划分阶段，变化为零的月份列为持平。随后3／6个月的收益样本可能重叠，使用当前留存的修订数据。</p
+                两项指标各自与3个月前比较，连续四个月齐全才划分阶段，变化为零的月份列为持平。首月要求前一月有不同的有效阶段。次月去向排除持平与缺月，历史频率仅供回看。随后3／6个月的收益样本可能重叠，使用当前留存的修订数据。</p
               >
             </details>
           </template>
@@ -128,7 +174,7 @@
               ><label
                 >资产
                 <select v-model="policyAsset" aria-label="政策周期资产"
-                  ><option v-for="s in usdAssets" :key="s.id" :value="s.id">{{
+                  ><option v-for="s in comparisonAssets" :key="s.id" :value="s.id">{{
                     s.label
                   }}</option></select
                 ></label
@@ -181,7 +227,7 @@
                 ></label
               ></div
             >
-            <h3>美元口径跨资产轮动 · 截至 {{ rotationData.latest?.month || '—' }}</h3>
+            <h3>跨资产轮动 · 截至 {{ rotationData.latest?.month || '—' }}</h3>
             <div class="cycle-table" tabindex="0" role="region" aria-label="最新跨资产强弱排名"
               ><table
                 ><thead
@@ -197,7 +243,8 @@
             >
             <CycleChart :options="rotationChart" label="跨资产滚动收益与领先切换" />
             <p class="definition"
-              >圆点标记领先资产切换。SPY、GLD使用收盘价，BTC使用跨交易所美元日均价。排名采用共同完整月份的美元价格收益。</p
+              >圆点标记领先资产切换。SPY、GLD 取美元收盘价，BTC/USDT 取币安现货 UTC
+              日收盘价。排名按各自报价计算共同完整月份的收益。</p
             >
           </template>
         </div>
@@ -231,7 +278,7 @@
   </section>
 </template>
 <script setup lang="ts">
-  import { computed, onBeforeUnmount, ref, shallowRef } from 'vue';
+  import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
   import type { EChartsOption } from 'echarts';
   import { readCycleInputs, type CycleInputs } from '@/api/researchCycles';
   import { useDashboardRefresh } from '../useDashboardRefresh';
@@ -245,6 +292,7 @@
     dayNumber,
     economicRegimes,
     monthRange,
+    phaseHistory,
     eventReturn,
     policyTurns,
     rotation,
@@ -285,7 +333,7 @@
       label: '美国增长与通胀',
       keys: ['usGrowth', 'usInflation'],
       axes: ['增长', '通胀'],
-      assets: ['us-spy', 'us-gld', 'btc-usd'],
+      assets: ['us-spy', 'us-gld', 'btc-usdt'],
       note: '增长取美国工业生产同比，通胀取美国CPI同比。',
     },
     cn: {
@@ -313,8 +361,8 @@
       label: '美元净流动性与实际利率',
       keys: ['liquidity', 'realYield'],
       axes: ['美元净流动性', '实际利率'],
-      assets: ['btc-usd'],
-      note: 'BTC收益采用跨交易所美元日均价。',
+      assets: ['btc-usdt'],
+      note: 'BTC/USDT 使用平台归档的币安现货 UTC 日收盘价。',
     },
   };
   const condition = ref<keyof typeof conditions>(props.initialCondition ?? 'us'),
@@ -330,13 +378,13 @@
   const labels: Record<string, string> = {
     'us-spy': '美股 SPY',
     'us-gld': '黄金 ETF · GLD',
-    'btc-usd': 'BTC / USD',
+    'btc-usdt': 'BTC / USDT',
     'cn-hs300': '沪深300',
   };
   const label = (id: string) => labels[id] || id;
   const pct = (v: number | null, unit = '%') => (v == null ? '—' : v.toFixed(2) + unit);
-  const usdAssets = computed(() =>
-    ['us-spy', 'us-gld', 'btc-usd'].map((id) => ({
+  const comparisonAssets = computed(() =>
+    ['us-spy', 'us-gld', 'btc-usdt'].map((id) => ({
       id,
       label: label(id),
       observations: assetPoints(id),
@@ -349,6 +397,23 @@
     return economicRegimes(indicator(first), indicator(second));
   });
   const latestRegime = computed(() => regimes.value.at(-1));
+  const phase = ref(-1),
+    focusOnly = ref(false),
+    entriesOnly = ref(false);
+  watch(condition, () => {
+    phase.value = -1;
+    focusOnly.value = false;
+  });
+  const focusPhase = computed(() =>
+    phase.value >= 0 ? phase.value : latestRegime.value?.regime ?? -1,
+  );
+  const history = computed(() =>
+    phaseHistory(regimes.value, startYear.value, entriesOnly.value, focusPhase.value),
+  );
+  function deltaText(value: number, key: string) {
+    if (key === 'liquidity') return (value / 100).toFixed(1) + ' 亿美元';
+    return pct(value, key === 'dollar' ? ' 点' : ' pp');
+  }
   const visibleRegimes = computed(() =>
     regimes.value.filter((r) => Number(r.month.slice(0, 4)) >= startYear.value),
   );
@@ -363,11 +428,14 @@
   });
   const phaseReturns = computed(() =>
     selectedCondition.value.assets.flatMap((id) =>
-      conditionalReturns(assetPoints(id), visibleRegimes.value, horizon.value).map((r, i) => ({
-        ...r,
-        name: phaseNames.value[i],
-        asset: label(id),
-      })),
+      conditionalReturns(assetPoints(id), history.value.observations, horizon.value)
+        .map((r, i) => ({
+          ...r,
+          index: i,
+          name: phaseNames.value[i],
+          asset: label(id),
+        }))
+        .filter((r) => !focusOnly.value || focusPhase.value < 0 || r.index === focusPhase.value),
     ),
   );
   const policy = computed(() => policyTurns(indicator('policy')));
@@ -381,7 +449,7 @@
           ? '暂停调整≥90日 · '
           : '') + (policy.value.direction > 0 ? '最近方向：加息' : '最近方向：降息'),
   );
-  const rotationData = computed(() => rotation(usdAssets.value, rotationMonths.value));
+  const rotationData = computed(() => rotation(comparisonAssets.value, rotationMonths.value));
   const leaderChanges = computed(() =>
     rotationData.value.history.filter(
       (row, i, history) => i > 0 && row.ranks[0].id !== history[i - 1].ranks[0].id,
@@ -467,7 +535,7 @@
         ...baseChart,
         xAxis: { type: 'category', data: rotationTimeline.value.map((r) => r.month) },
         yAxis: { type: 'value', axisLabel: { formatter: '{value}%' } },
-        series: usdAssets.value.map((s) => ({
+        series: comparisonAssets.value.map((s) => ({
           name: s.label,
           type: 'line',
           showSymbol: false,
@@ -510,7 +578,14 @@
       ...Object.entries(data.value?.assets || {}),
     ].map(([id, s]) => {
       const points = cleanPoints(s.observations || [], false);
-      return { ...s, id, start: points[0]?.date, end: points.at(-1)?.date };
+      return {
+        ...s,
+        id,
+        label: labels[id] || s.label,
+        source: s.source === 'binance_public_api' ? '币安现货 · UTC 日收盘' : s.source,
+        start: points[0]?.date,
+        end: points.at(-1)?.date,
+      };
     }),
   );
   const sourceWarnings = computed(() => {
@@ -519,7 +594,7 @@
         ? [...selectedCondition.value.keys, ...selectedCondition.value.assets]
         : view.value === 'policy'
         ? ['policy', policyAsset.value]
-        : ['us-spy', 'us-gld', 'btc-usd'];
+        : ['us-spy', 'us-gld', 'btc-usdt'];
     return sourceRows.value
       .filter((s) => ids.includes(s.id) && (s.status !== 'ready' || s.isStale))
       .map(
@@ -535,6 +610,62 @@
 
   .phase-heading {
     justify-content: space-between;
+  }
+
+  .phase-history {
+    margin: 12px 0 18px;
+  }
+
+  .phase-outcomes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+    gap: 12px;
+    font-size: 12px;
+  }
+
+  .phase-outcomes div {
+    display: grid;
+    gap: 5px;
+  }
+
+  .phase-outcomes .current {
+    color: var(--strategy-accent);
+  }
+
+  .phase-outcomes b {
+    font-size: 16px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .phase-outcomes small {
+    color: var(--strategy-text-3);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  .phase-outcomes i {
+    display: block;
+    height: 4px;
+    border-radius: 4px;
+    background: var(--strategy-border);
+  }
+
+  .phase-outcomes i i {
+    background: var(--strategy-accent);
+  }
+
+  .highlight {
+    background: var(--strategy-accent-soft);
+  }
+
+  .cycle-controls label,
+  .cycle-controls select {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .cycle-controls label {
+    flex-wrap: wrap;
   }
 
   .rotation-tabs {

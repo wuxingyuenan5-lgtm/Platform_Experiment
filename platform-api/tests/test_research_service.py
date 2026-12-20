@@ -90,6 +90,8 @@ def test_stock_snapshot_isolates_individual_module_failure(
         return [_membership("601234")]
 
     monkeypatch.setattr(service, "_PROVIDER", _StockProvider())
+    monkeypatch.setattr(service.research_stock_archive, "stock_quote", lambda _: None)
+    monkeypatch.setattr(service.research_stock_archive, "stock_industry", lambda _: None)
     monkeypatch.setattr(service, "_memberships", memberships)
 
     result = asyncio.run(service.get_stock_snapshot("601234"))

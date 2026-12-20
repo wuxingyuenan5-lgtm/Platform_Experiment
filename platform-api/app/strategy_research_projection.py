@@ -32,7 +32,7 @@ FUNDING_BASIS_SYMBOLS = ("XAUT", "BTC", "ETH", "CRCL", "MSTR")
 # The v0.18.0 research universe is distinct from execution-eligible pairs.
 FUNDING_RESEARCH_GROUPS = (
     ("crypto", "主流加密", ("BTC", "ETH", "SOL", "DOGE")),
-    ("commodity", "商品", ("XAU", "XAUT", "XAG")),
+    ("commodity", "商品", ("XAU", "XAUT", "PAXG", "XAG")),
     ("us_equity", "美股及ETF", ("NVDA", "SPCX", "QQQ", "MSTR", "CRCL")),
     ("cn_related", "A股相关", ("KSTR", "UNITREE", "ZHONGJI", "CXMT")),
 )
@@ -301,7 +301,7 @@ def funding_board_settlements(hi):
                 "lastSettledRate": latest[1] if latest else None,
             }
             for days in (7, 30, 90):
-                rates = [rate for stamp, rate in recent if stamp >= hi - days * DAY_MS]
+                rates = [rate for stamp, rate in recent if stamp > hi - days * DAY_MS]
                 summary[f"total{days}d"] = str(sum(rates)) if rates else None
             stats[symbol] = summary
     return stats
@@ -376,7 +376,7 @@ def funding_research_history(symbol, view, resolution, lo, hi):
         recent = [
             Decimal(r["payload"]["fundingRate"])
             for r in settlements
-            if int(r["payload"]["fundingRateTimestamp"]) >= hi - 30 * DAY_MS
+            if int(r["payload"]["fundingRateTimestamp"]) > hi - 30 * DAY_MS
         ]
         positive = sorted((rate for rate in recent if rate > 0), reverse=True)
         top_count = (len(recent) + 9) // 10
@@ -570,6 +570,50 @@ def project_candle_next():
     return True
 
 
+def usable_indication(row):
+    """An expired tick at settlement cannot displace a fresh reading for the next period."""
+    payload = row.get("payload", {})
+    try:
+        if not Decimal(str(payload["fundingRate"])).is_finite():
+            return False
+        observed = time_ms(row["receivedAt"])
+        due = payload.get("nextFundingTime")
+        return due in (None, "") or int(due) > observed
+    except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError):
+        return False
+
+
+def scan_minute(event, item):
+    """Use an actual same-minute public scan only for the two indication series."""
+    if item.get("symbol") not in {"BTCUSDT", "XAUTUSDT"}:
+        return None
+    tickers = event["payload"]["linearTickers"]
+    try:
+        venue = int(tickers["time"])
+        received = time_ms(event["runtimeReceivedAt"])
+        due = int(item["nextFundingTime"])
+        rate = Decimal(str(item["fundingRate"]))
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return None
+    if (
+        not rate.is_finite()
+        or not 0 < venue < due
+        or received >= due
+        or tickers.get("retCode", 0) != 0
+        or event.get("quality")
+    ):
+        return None
+    return {
+        "kind": "funding_scan",
+        "sourceResolution": "60s_scan",
+        "quoteScope": "public",
+        "receivedAt": event["runtimeReceivedAt"],
+        "sourceTimeMs": str(venue),
+        "eventId": event["eventId"] + ":" + item["symbol"],
+        "payload": item,
+    }
+
+
 def project_next():
     with connection() as db:
         checkpoint = db.execute(
@@ -619,9 +663,18 @@ def project_next():
                 inventory_rows.append(observation)
     # The original raw scan includes perpetuals without a spot listing too.
     # Reuse that evidence for the funding catalog (never invent a paired market).
+    minute_scans = {}
     for event in market_scan_rows:
         for item in event["payload"].get("linearTickers", {}).get("result", {}).get("list", []):
             if item.get("fundingRate") not in (None, ""):
+                scan = scan_minute(event, item)
+                if scan is not None:
+                    observed = time_ms(scan["receivedAt"])
+                    key = (item["symbol"], observed // 60000 * 60000)
+                    if key not in minute_scans or observed >= time_ms(
+                        minute_scans[key]["receivedAt"]
+                    ):
+                        minute_scans[key] = scan
                 rows.append(
                     {
                         "kind": "funding_scan",
@@ -635,6 +688,10 @@ def project_next():
 
     def put(kind, entity, stamp, payload):
         updates[(kind, entity, int(stamp))] = json.dumps(payload, separators=(",", ":"))
+
+    # A WS observation takes priority both within this shard and across shards.
+    for (symbol, minute), scan in minute_scans.items():
+        put("funding_minute", symbol, minute, scan)
 
     spreads = {}
     rows.sort(key=lambda r: time_ms(r["receivedAt"]))
@@ -673,6 +730,8 @@ def project_next():
         elif kind == "funding_open_interest":
             put("funding_research_oi", r["symbol"], r["timestamp"], r)
         elif kind in ("funding_scan", "funding_indication"):
+            if not usable_indication(r):
+                continue
             symbol = r["payload"]["symbol"]
             put("funding_latest", symbol, 0, r)
             # Rates do not need tick frequency; retain last observed value per minute.
@@ -775,9 +834,15 @@ def project_next():
             db.executemany(
                 "INSERT INTO research_strategy_projection VALUES(?,?,?,?) "
                 "ON CONFLICT(kind,entity,at_ms) DO UPDATE SET payload_json=excluded.payload_json "
-                "WHERE excluded.kind<>'funding_latest' OR "
+                "WHERE CASE WHEN excluded.kind='funding_minute' THEN "
+                "(json_extract(excluded.payload_json,'$.kind')='funding_indication',"
+                " json_extract(excluded.payload_json,'$.receivedAt')) >= "
+                "(COALESCE(json_extract(research_strategy_projection.payload_json,'$.kind')="
+                "'funding_indication',1), "
+                "json_extract(research_strategy_projection.payload_json,'$.receivedAt')) "
+                "WHEN excluded.kind='funding_latest' THEN "
                 "json_extract(excluded.payload_json,'$.receivedAt') >= "
-                "json_extract(research_strategy_projection.payload_json,'$.receivedAt')",
+                "json_extract(research_strategy_projection.payload_json,'$.receivedAt') ELSE 1 END",
                 values[offset : offset + 500],
             )
     with connection() as db:

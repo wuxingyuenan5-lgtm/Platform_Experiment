@@ -3,8 +3,11 @@
 import json
 import os
 import time
+from decimal import Decimal, InvalidOperation
 
 INTERVAL_MS = 60 * 1000
+# REST may still return a provisional close after the nominal boundary.
+CLOSE_GRACE_MS = 5_000
 DAILY_SPOT_STREAMS = (("spot", "BTCUSDT", "trade"), ("spot", "ETHUSDT", "trade"))
 # ETF history starts in 2024; daily resolution avoids extending minute backfills.
 DAILY_HISTORY_DAYS = 1200
@@ -17,6 +20,7 @@ FUNDING_RESEARCH_SYMBOLS = tuple(
         "DOGE",
         "XAU",
         "XAUT",
+        "PAXG",
         "XAG",
         "NVDA",
         "SPCX",
@@ -61,6 +65,14 @@ def durable(spool, sequence):
         time.sleep(0.02)
 
 
+def _valid_bar(row):
+    try:
+        op, high, low, close = (Decimal(str(x)) for x in row[1:5])
+        return high.is_finite() and 0 < low <= min(op, close) <= max(op, close) <= high
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+
+
 def capture_prices(client, spool, category, symbol, price_type, days=30, *, interval="1"):
     interval_ms = {"1": INTERVAL_MS, "5": 300000, "60": 3600000, "D": 86400000}[interval]
     resolution = {"1": "1m", "5": "5m", "60": "1h", "D": "1d"}[interval]
@@ -71,7 +83,7 @@ def capture_prices(client, spool, category, symbol, price_type, days=30, *, inte
     if server.get("retCode") != 0:
         raise ValueError("history clock unavailable")
     now_ms = int(server["result"]["timeNano"]) // 1000000
-    last_closed = now_ms // interval_ms * interval_ms - interval_ms
+    last_closed = (now_ms - CLOSE_GRACE_MS) // interval_ms * interval_ms - interval_ms
     requested_floor = last_closed - days * 86400000 + interval_ms
     floor = int(state.get("floor", requested_floor))
     if requested_floor < floor:
@@ -93,7 +105,9 @@ def capture_prices(client, spool, category, symbol, price_type, days=30, *, inte
             "lastCheckedAtMs": str(time.time_ns() // 1000000),
             "expectedClosedThroughMs": last_closed,
         }
-    start = after + interval_ms
+    # Re-read the previous edge in the same request, without polling unchanged streams.
+    recheck = bool(state.get("complete")) and after >= floor
+    start = after if recheck else after + interval_ms
     end = min(last_closed, start + 999 * interval_ms)
     method = getattr(
         client,
@@ -110,9 +124,18 @@ def capture_prices(client, spool, category, symbol, price_type, days=30, *, inte
         raise ValueError("historical prices rejected")
     rows = response.get("result", {}).get("list", [])
     try:
-        outside_window = any(not start <= int(row[0]) <= end for row in rows)
+        stamps = [int(row[0]) for row in rows]
+        outside_window = any(not start <= stamp <= end for stamp in stamps)
     except (ValueError, TypeError, IndexError):
-        outside_window = True
+        outside_window, stamps = True, []
+    result = response.get("result", {})
+    invalid_window = (
+        outside_window
+        or result.get("symbol", symbol) != symbol
+        or result.get("category", category) != category
+        or sorted(stamps) != list(range(start, end + interval_ms, interval_ms))
+        or any(not _valid_bar(row) for row in rows)
+    )
     sequence = spool.capture(
         "price_history",
         f"bybit:{category}:{symbol}:{price_type}:{resolution}",
@@ -124,23 +147,26 @@ def capture_prices(client, spool, category, symbol, price_type, days=30, *, inte
             "intervalMs": str(interval_ms),
             "requestedFromMs": str(start),
             "requestedThroughMs": str(end),
+            **({"recheckThroughMs": str(after)} if recheck else {}),
             "response": response,
         },
         mode="backfill",
         source_layer="rest_closed_candle",
-        quality=["source_window_invalid"] if outside_window else [],
+        quality=["source_window_invalid"] if invalid_window else [],
     )
     durable(spool, sequence)
     if outside_window:
         # Retain the rejected source payload; retry this window without advancing.
         raise ValueError("history returned outside requested closed interval")
+    if invalid_window:
+        raise ValueError("incomplete or mismatched closed price window")
     state = {
         "floor": floor,
         "through": end,
         "complete": end >= last_closed,
         "returnedRows": len(rows),
         "intervalMs": interval_ms,
-        "totalRows": state.get("totalRows", 0) + len(rows),
+        "totalRows": state.get("totalRows", 0) + len(rows) - int(recheck),
         "emptyWindows": state.get("emptyWindows", 0) + (not rows),
         "lastReceivedAtMs": str(time.time_ns() // 1000000),
     }

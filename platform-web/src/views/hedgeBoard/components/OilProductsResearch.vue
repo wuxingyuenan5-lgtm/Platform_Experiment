@@ -181,13 +181,20 @@
     const previous = read(id, `${year - 1}${date.slice(4)}`);
     return current === undefined || !previous ? null : (current / previous - 1) * 100;
   }
+  const missingEnergyCpiBase = '2025-10-01';
   const inflation = computed<FinanceRow[]>(() =>
     datesFor(ids.ppi, ids.cpi)
-      .map((date) => ({
-        date,
-        ppi: yoy(ids.ppi, date),
-        cpi: yoy(ids.cpi, date),
-      }))
+      .map((date) => {
+        const cpi = yoy(ids.cpi, date);
+        const missingBase = cpi === null && read(ids.cpi, missingEnergyCpiBase) === undefined;
+        const qualityNote =
+          missingBase && date === missingEnergyCpiBase
+            ? '美国政府停摆期间，BLS 未公布当月能源 CPI。'
+            : missingBase && date === '2026-10-01'
+            ? '缺少 2025 年 10 月基数，能源 CPI 同比无法计算。'
+            : undefined;
+        return { date, ppi: yoy(ids.ppi, date), cpi, qualityNote };
+      })
       .filter((row) => row.ppi !== null || row.cpi !== null),
   );
 
@@ -268,7 +275,9 @@
       sourceUrl: 'https://fred.stlouisfed.org/series/WPU057',
       stale: stale(ids.ppi, ids.cpi),
       initialRange: 1095,
-      note: '月度、未季调。同比分别与上年同月比较。',
+      note: inflation.value.some((row) => row.qualityNote)
+        ? '月度、未季调。BLS 未公布 2025 年 10 月能源 CPI，导致当月和 2026 年 10 月的同比缺失。'
+        : '月度、未季调。同比分别与上年同月比较。',
     },
   ]);
 </script>

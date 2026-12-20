@@ -25,6 +25,10 @@ export interface CalendarEvent {
 }
 export interface SeriesInfo {
   seriesId?: string;
+  firstDate?: string | null;
+  observationCount?: number;
+  windowKind?: 'series' | 'dashboard';
+  preferredId?: string;
   isStale?: boolean;
   qualityFlags?: string[];
   retrievedAt?: string | null;

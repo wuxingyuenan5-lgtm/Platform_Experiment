@@ -106,9 +106,10 @@ def test_refresh_publishes_read_model_from_shared_strategy_archive(monkeypatch) 
 
     def fake_shared(asset: str, _start: datetime, _end: datetime) -> list[tuple[datetime, object]]:
         close = 100 if asset == "btc" else 200
+        first = (_end - timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
         return [
-            (datetime(2026, 9, 10, 15, 0, tzinfo=UTC), close),
-            (datetime(2026, 9, 10, 15, 15, tzinfo=UTC), close + 1),
+            (first, close),
+            (first + timedelta(minutes=15), close + 1),
         ]
 
     monkeypatch.setattr(cumulative, "_shared_bybit_bars", fake_shared)

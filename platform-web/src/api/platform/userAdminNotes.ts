@@ -1,9 +1,5 @@
-import axios, { AxiosError, type AxiosInstance, type AxiosRequestConfig } from 'axios';
-import {
-  UserSystemApiError,
-  clearUserSystemSessionMemory,
-  getUserSystemCsrfToken,
-} from './userSystem';
+import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios';
+import { getUserSystemCsrfToken, requestSessionData } from './userSystem';
 
 export interface UserAdminNote {
   userId: string;
@@ -11,17 +7,6 @@ export interface UserAdminNote {
   rowVersion: number;
   updatedAt: string;
 }
-
-const SESSION_INVALIDATION_CODES = new Set([
-  'invalid_session',
-  'human_session_required',
-  'csrf_required',
-  'csrf_invalid',
-  'account_inactive',
-  'account_temporarily_locked',
-  'browser_sessions_disabled',
-  'session_timestamp_invalid',
-]);
 
 const client: AxiosInstance = axios.create({
   baseURL: '/api/v1',
@@ -38,31 +23,8 @@ client.interceptors.request.use((config) => {
   return config;
 });
 
-client.interceptors.response.use(
-  (response) => response,
-  (error: AxiosError) => {
-    const payload = error.response?.data as
-      | { detail?: { code?: string; message?: string } | string; message?: string }
-      | undefined;
-    const detail = payload?.detail;
-    const body = typeof detail === 'object' && detail ? detail : undefined;
-    const status = error.response?.status;
-    const message =
-      body?.message ||
-      (typeof detail === 'string' ? detail : undefined) ||
-      payload?.message ||
-      error.message ||
-      '运营备注请求失败';
-    if (status === 401 || SESSION_INVALIDATION_CODES.has(body?.code || '')) {
-      clearUserSystemSessionMemory();
-    }
-    return Promise.reject(new UserSystemApiError(message, status, body?.code));
-  },
-);
-
-async function request<T>(config: AxiosRequestConfig): Promise<T> {
-  const response = await client.request<T>(config);
-  return response.data;
+function request<T>(config: AxiosRequestConfig): Promise<T> {
+  return requestSessionData<T>(client, config, '运营备注请求失败');
 }
 
 export async function getUserAdminNote(userId: string): Promise<UserAdminNote> {

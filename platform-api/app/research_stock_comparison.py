@@ -4,6 +4,7 @@ import json
 from collections import defaultdict
 
 from app.data_audit_calendar import calendar_snapshot
+from app.research_a_share_repository import read_industry_comparison_inputs
 from app.research_equity_metrics import number
 
 
@@ -15,13 +16,12 @@ def add_industry_comparisons(db, stocks, end):
     if len(days) != 6 or days[-1] != end:
         return
     codes = {row.get("code") for row in stocks if row.get("history_date") == end}
-    membership = db.execute(
-        "SELECT payload_json FROM research_a_share_dataset_snapshots WHERE dataset='memberships'"
-    ).fetchone()
-    if not codes or not membership:
+    inputs = read_industry_comparison_inputs(db, days[0], end) if codes else None
+    if inputs is None:
         return
+    members, industry_rows, stock_rows = inputs
     assigned = defaultdict(list)
-    for item in json.loads(membership[0]):
+    for item in members:
         if (
             item["securityCode"] in codes
             and item["effectiveFrom"] <= days[0]
@@ -29,21 +29,10 @@ def add_industry_comparisons(db, stocks, end):
         ):
             assigned[item["securityCode"]].append(item)
     benchmarks = defaultdict(lambda: defaultdict(set))
-    for row in db.execute(
-        """SELECT instrument_code,trade_date,close,quality_status
-           FROM research_a_share_price_history
-           WHERE instrument_code LIKE '%.SWI' AND trade_date BETWEEN ? AND ?""",
-        (days[0], end),
-    ):
+    for row in industry_rows:
         benchmarks[row[0]][row[1]].add(number(row[2]) if row[3] == "ready" else None)
-    if not benchmarks:
-        return
     prices = defaultdict(dict)
-    for code, day, payload in db.execute(
-        """SELECT entity_code,observed_at,payload_json FROM research_a_share_history
-           WHERE dataset='stock' AND observed_at BETWEEN ? AND ?""",
-        (days[0], end),
-    ):
+    for code, day, payload in stock_rows:
         if code in assigned:
             prices[code][day] = number(json.loads(payload).get("close"))
     for stock in stocks:

@@ -1,12 +1,123 @@
 """Read the producer's compact ETF evidence, without fetching or scanning history."""
 
+import re
 from datetime import datetime, time
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from app.research_etf_cumulative import MINUTES, YI, day_curve
+from app.research_local_data import read_local_json
+from app.research_provider_errors import ResearchProviderError
 
-def broad_etf_checks(document, now, sessions):
+_CHINA = ZoneInfo("Asia/Shanghai")
+_SLOTS = frozenset(MINUTES)
+_REQUIRED = _SLOTS - {"14:58", "14:59"}
+
+
+def _closed_amount(minutes, symbol, day):
+    """Check the actual archived slots, including the optional auction minutes."""
+    coverage = minutes["minuteCoverage"][symbol]
+    rows = minutes["data"]["klines"][symbol]
+    if (
+        coverage["date"] != day
+        or coverage["through"] != "15:00"
+        or coverage["missingTimes"] != []
+        or coverage["covered"] != coverage["expected"]
+        or coverage["expected"] != len(_REQUIRED)
+        or not coverage["sourceUrl"]
+        or not rows
+        or rows[-1]["day"] != day + " 15:00:00"
+    ):
+        return None
+    slots = {
+        row["day"][11:16] for row in rows if row["day"] == day + " " + row["day"][11:16] + ":00"
+    }
+    if len(slots) != len(rows) or not _REQUIRED <= slots <= _SLOTS:
+        return None
+    curve = day_curve(rows, day, 1)
+    return curve[-1] * YI if curve else None
+
+
+def _alternate_close_checks(members, minutes, expected, now):
+    """Verify one original quote receipt against the already loaded minute basket."""
+    from app.research_etf_native import (
+        _QUOTE_LINES,
+        DAILY_MARKET,
+        TENCENT_DAILY_QUOTE,
+        _tencent_close,
+    )
+    from app.research_etf_observation import LIVE_SYMBOLS
+
+    if not minutes or not expected or minutes.get("observationTime") != expected + " 15:00:00":
+        return {}
+    stamp = minutes.get("retrievedAt")
+    url = TENCENT_DAILY_QUOTE + ",".join(LIVE_SYMBOLS)
+    candidates = {
+        m["code"]: m["sourceSha256"]
+        for m in members
+        if m.get("sourceError")
+        and m.get("primarySourceUrl") == DAILY_MARKET
+        and m.get("sourceUrl") == url
+        and m.get("sourceRetrievedAt") == stamp
+        and re.fullmatch("[0-9a-f]{64}", str(m.get("sourceSha256")))
+    }
+    if len(set(candidates.values())) != 1:
+        return {}
+    digest = next(iter(candidates.values()))
+    try:
+        receipt = read_local_json(f"raw/research/etf-observation/quotes/{digest}.json")
+        retrieved = datetime.fromisoformat(stamp)
+        lines = _QUOTE_LINES.findall(receipt["body"])
+        if (
+            minutes.get("status") not in {"ready", "stale", "partial"}
+            or minutes.get("observationDate") != expected
+            or minutes.get("quoteSha256", digest) != digest
+            or receipt["sourceUrl"] != url
+            or receipt["observedAt"] != stamp
+            or receipt["sha256"] != digest
+            or receipt["encoding"] != "gbk"
+            or sha256(receipt["body"].encode("gbk")).hexdigest() != digest
+            or retrieved.tzinfo is None
+            or retrieved > now
+            or len(lines) != len(LIVE_SYMBOLS)
+            or {s for s, _ in lines} != set(LIVE_SYMBOLS)
+        ):
+            return {}
+    except (ResearchProviderError, KeyError, TypeError, ValueError):
+        return {}
+    checked = {}
+    for symbol, raw in lines:
+        code = symbol[2:]
+        if code not in candidates or symbol not in LIVE_SYMBOLS[1:]:
+            continue
+        quote = _tencent_close(symbol, raw, expected)
+        if not quote or datetime.fromisoformat(quote["quoteObservedAt"]) > retrieved:
+            continue
+        try:
+            total = _closed_amount(minutes, symbol, expected)
+            daily = Decimal(quote["amount"])
+            if total is None or daily <= 0:
+                continue
+            close = minutes["data"]["klines"][symbol][-1]["close"]
+            if Decimal(str(close)) != Decimal(quote["close"]):
+                continue
+            difference = abs(total - daily) / daily
+        except (InvalidOperation, KeyError, TypeError, ValueError):
+            continue
+        checked[code] = {
+            "reason": "verified_alternate_close"
+            if difference <= Decimal("0.001")
+            else "daily_minute_turnover_mismatch",
+            "dailyAmountYuan": str(daily),
+            "minuteAmountYuan": format(total.normalize(), "f"),
+            "relativeDifference": str(difference),
+        }
+    return checked
+
+
+def broad_etf_checks(document, now, sessions, *, minutes=None):
     from app.data_audit import check, freshness
 
     group = "ETF数据"
@@ -42,6 +153,11 @@ def broad_etf_checks(document, now, sessions):
         result[0].update(status="error", message="宽基目录与成员证据不一致或为空")
     elif expected is None:
         result[0].update(status="warning", message="交易日历不可用，无法验证ETF应更新日期")
+    verified = (
+        _alternate_close_checks(members, minutes, expected, now)
+        if valid_catalog and document.get("sourceDate") == expected
+        else {}
+    )
     for member in members:
         source_error = member.get("sourceError")
         cached = (
@@ -68,10 +184,21 @@ def broad_etf_checks(document, now, sessions):
                 lastSuccessAt=member.get("sourceRetrievedAt"),
             )
         )
-        host = urlsplit(member.get("sourceUrl") or "").hostname
+        comparison = verified.get(member["code"])
+        if cached and comparison:
+            result[-1]["evidence"].update(comparison)
+            if comparison["reason"] == "verified_alternate_close":
+                result[-1].update(
+                    status="info", message="东方财富请求失败，腾讯收盘与同日分钟成交额核对通过"
+                )
+            else:
+                result[-1]["message"] = "腾讯收盘与新浪同日分钟成交额差异超过千分之一"
+        host = urlsplit(member.get("primarySourceUrl") or member.get("sourceUrl") or "").hostname
         if host:
             result[-1]["evidence"].setdefault("source", host)
-            if source_error and cached:
+            if source_error and cached and (
+                not comparison or comparison["reason"] == "verified_alternate_close"
+            ):
                 signature = sha256(f"{host}|{source_error}|{expected}".encode()).hexdigest()[:16]
                 result[-1]["evidence"].update(
                     issueKey="etf.quotes." + signature,
@@ -93,6 +220,36 @@ def broad_etf_checks(document, now, sessions):
         )
     )
     return result
+
+
+def _verified_closed_minutes(document, expected, local, sessions, symbols):
+    if document.get("observationTime") != expected + " 15:00:00" or document.get("error") not in {
+        "RemoteProtocolError",
+        "ReadTimeout",
+        "ConnectTimeout",
+        "ReadError",
+        "ConnectError",
+    }:
+        return False
+
+    def after_close(stamp):
+        day = stamp.date().isoformat()
+        if day == expected:
+            return stamp.time() > time(15, 10)
+        return day not in sessions and (stamp.weekday() >= 5 or day <= max(sessions))
+
+    try:
+        retrieved = datetime.fromisoformat(document["retrievedAt"])
+        attempted = datetime.fromisoformat(document["attemptedAt"])
+        close = datetime.fromisoformat(document["observationTime"]).replace(tzinfo=_CHINA)
+        return (
+            close <= retrieved < attempted <= local
+            and after_close(attempted.astimezone(_CHINA))
+            and after_close(local)
+            and all(_closed_amount(document, s, expected) is not None for s in symbols)
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def minute_etf_check(document, now, sessions):
@@ -139,17 +296,25 @@ def minute_etf_check(document, now, sessions):
             c.get("date") == expected and c.get("through") == "15:00" for c in coverage.values()
         )
     )
+    verified = retained_complete and _verified_closed_minutes(
+        document, expected, local, sessions, LIVE_SYMBOLS
+    )
     return check(
         "etf.minutes",
         "25只ETF分钟与累计成交额",
         "ETF数据",
-        "healthy" if ready else "warning",
+        "healthy" if ready else "info" if verified else "warning",
         "分钟输入齐备"
         if ready
+        else "收盘分钟完整，休市期间请求失败，保留原始记录"
+        if verified
         else "最近收盘分钟完整，最新请求未成功"
         if retained_complete
         else "分钟输入有缺口、日期滞后或采集异常",
         retainedComplete=retained_complete,
+        **({"reason": "verified_closed_minutes"} if verified else {}),
+        lastAttemptAt=document.get("attemptedAt"),
+        sourceError=document.get("error"),
         sourceDate=document.get("observationDate"),
         expectedDate=expected,
         lastSuccessAt=document.get("retrievedAt"),

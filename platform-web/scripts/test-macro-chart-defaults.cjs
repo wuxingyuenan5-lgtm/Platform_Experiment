@@ -16,12 +16,13 @@ test('US employment and consumption requirements remain visible in the economy c
     'macro-us-unemployment',
     'macro-us-consumption',
     'macro-us-real-retail',
-    'macro-us-consumption-momentum',
     'macro-us-profit-expectations',
     'macro-cn-retail',
   ])
     assert.equal(keys.filter((k) => k === key).length, 1, key);
-  assert.ok(keys.indexOf('macro-us-consumption-momentum') < keys.indexOf('macro-us-employment'));
+  assert.ok(!keys.includes('macro-us-consumption-momentum'));
+  assert.ok(keys.indexOf('macro-us-consumption') < keys.indexOf('macro-us-real-retail'));
+  assert.ok(keys.indexOf('macro-us-real-retail') < keys.indexOf('macro-us-employment'));
   assert.ok(keys.indexOf('macro-us-employment') < keys.indexOf('macro-us-unemployment'));
 });
 

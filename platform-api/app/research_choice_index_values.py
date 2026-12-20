@@ -27,6 +27,7 @@ import json,sys
 from datetime import date,datetime,timedelta,timezone
 import pandas as pd
 from EmQuantAPI import c
+from choice_usage import measured
 
 cfg=json.loads(sys.argv[1])
 result={"batches":[],"failures":{}}
@@ -51,7 +52,7 @@ try:
                 for i in range(0,len(symbols),45):
                     codes=symbols[i:i+45]
                     opts="TradeDate="+day+","+cfg['options']
-                    frame=c.css(",".join(codes),",".join(cfg['fields']),opts)
+                    frame=measured(c, "css", "global.indices", ",".join(codes),",".join(cfg['fields']),opts)
                     if not isinstance(frame,pd.DataFrame):
                         for code in codes: result['failures'][code]=str(frame.ErrorCode)
                         if frame.ErrorCode==10001029: raise RuntimeError(str(frame.ErrorCode))
@@ -160,7 +161,7 @@ def collect_choice_css_indices():
             continue
         if attempted:
             time = datetime.fromisoformat(attempted).astimezone(SHANGHAI)
-            if "10001029" in (old.get("error") or "") and time.date() == now.date():
+            if "10001029" in (old.get("error") or "") and time.date().isocalendar()[:2] == now.date().isocalendar()[:2]:
                 continue
             if now - time < timedelta(minutes=30):
                 continue

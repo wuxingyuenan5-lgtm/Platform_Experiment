@@ -22,13 +22,14 @@ import json, sys
 from decimal import Decimal
 import pandas as pd
 from EmQuantAPI import c
+from choice_usage import measured
 code, day = sys.argv[1], sys.argv[2]
 try:
     login = c.start()
     if getattr(login, "ErrorCode", -1) != 0:
         print(json.dumps({"ok": False, "error": "login_failed"}))
     else:
-        result = c.css(
+        result = measured(c, "css", "global.close",
             code, "CLOSE",
             "TradeDate=" + day + ",Ispandas=1,RECVtimeout=60",
         )

@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+import csv
 import math
 import re
 import ssl
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -26,6 +28,7 @@ import httpx
 import truststore
 
 from app.research_provider_errors import ResearchProviderError
+from app.research_publication_calendar import effr_dates as _effr_dates
 
 _TIMEOUT_SECONDS = 20.0
 
@@ -111,19 +114,83 @@ def _recent_business_day(d: date) -> date:
     return d
 
 
-def _fetch_fred_series(series_id: str) -> float:
-    end = date.today()
-    start = end - timedelta(days=15)
+def _effr_value(value: Any) -> float:
+    try:
+        rate = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise ResearchProviderError("invalid_fred_effr") from exc
+    if not rate.is_finite() or rate < 0 or not math.isfinite(float(rate)):
+        raise ResearchProviderError("invalid_fred_effr")
+    return float(rate)
+
+
+def _fetch_effr(now: datetime) -> tuple[float, dict[str, str]]:
+    """Reuse the macro producer's exact FRED release before requesting it again."""
+    from app.research_local_data import read_local_json
+
+    expected, release = _effr_dates(now)
+    stamp = expected.isoformat()
+    meta = {"source": "fred", "sourceSeriesId": "EFFR", "unit": "percent", "observationDate": stamp}
+    try:
+        local = read_local_json("public/v1/macro/series/effr.json")
+    except ResearchProviderError as exc:
+        if not str(exc).startswith("local_data_not_found:"):
+            raise
+        local = None
+    if local is not None:
+        observations = local.get("observations")
+        last = observations[-1] if isinstance(observations, list) and observations else None
+        if (
+            local.get("seriesId") != "effr"
+            or local.get("source") != "fred"
+            or local.get("sourceSeriesId") != "EFFR"
+            or local.get("unit") != "percent"
+            or local.get("frequency") != "daily_business_day"
+            or local.get("timezone") != "America/New_York"
+            or not isinstance(last, dict)
+            or last.get("date") != local.get("observationDate")
+            or last.get("value") != local.get("latestValue")
+        ):
+            raise ResearchProviderError("invalid_macro_effr_series")
+        try:
+            observed = date.fromisoformat(local["observationDate"])
+            retrieved = datetime.fromisoformat(local["retrievedAt"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ResearchProviderError("invalid_macro_effr_dates") from exc
+        if not retrieved.tzinfo or retrieved > now or observed > expected:
+            raise ResearchProviderError("invalid_macro_effr_dates")
+        if (
+            observed == expected
+            and retrieved.astimezone(ZoneInfo("America/New_York")).date() >= release
+            and local.get("status") == "ready"
+            and local.get("isStale") is False
+            and not local.get("qualityFlags")
+        ):
+            return _effr_value(last["value"]), {
+                **meta,
+                "via": "macro_series",
+                "retrievedAt": local["retrievedAt"],
+            }
+
+    # The hourly worker may run before the macro producer publishes a new day.
+    # Keep the original FRED transport and reject older or ambiguous observations.
+    end = now.astimezone(ZoneInfo("America/New_York")).date()
     resp = _get(
         _FRED_CSV_URL,
-        params={"id": series_id, "cosd": start.isoformat(), "coed": end.isoformat()},
+        params={"id": "EFFR", "cosd": stamp, "coed": end.isoformat()},
     )
     resp.raise_for_status()
-    for line in reversed(resp.text.strip().split("\n")[1:]):
-        parts = line.split(",")
-        if len(parts) == 2 and parts[1] not in (".", ""):
-            return float(parts[1])
-    raise ResearchProviderError(f"fred_series_empty:{series_id}")
+    rows = csv.reader(resp.text.lstrip("\ufeff").splitlines())
+    if next(rows, None) not in (["observation_date", "EFFR"], ["DATE", "EFFR"]):
+        raise ResearchProviderError("invalid_fred_effr_header")
+    values = [row for row in rows if row and not (len(row) == 2 and row[1] in ("", "."))]
+    if len(values) != 1 or len(values[0]) != 2 or values[0][0] != stamp:
+        raise ResearchProviderError(f"missing_or_ambiguous_fred_effr:{stamp}")
+    return _effr_value(values[0][1]), {
+        **meta,
+        "via": "fred_csv",
+        "retrievedAt": datetime.now(UTC).isoformat(),
+    }
 
 
 def _fetch_cme_settlements() -> tuple[dict[str, float], dict[str, Any]]:
@@ -321,7 +388,7 @@ def fetch_fedwatch() -> dict[str, Any]:
     from app.research_local_data import write_local_json
 
     settle_map, settlement_source, pricing_meta = _fetch_fed_fund_settlements()
-    effr = _fetch_fred_series("EFFR")
+    effr, effr_input = _fetch_effr(datetime.now(UTC))
     meetings_all = [m for m in _FOMC_MEETINGS if m >= _fedwatch_today()]
     meetings_probs = _improved_fedwatch(settle_map, meetings_all, effr)
 
@@ -347,6 +414,7 @@ def fetch_fedwatch() -> dict[str, Any]:
             settlementSource=settlement_source,
             prices=settle_map,
             effr=effr,
+            effrInput=effr_input,
             meetings=[day.isoformat() for day in meetings_all],
             pricing=pricing_meta,
         ),
@@ -367,6 +435,7 @@ def fetch_fedwatch() -> dict[str, Any]:
 
     return {
         "effr": effr,
+        "effrInput": effr_input,
         "currentTarget": _current_target_range(effr),
         "observedAt": _recent_business_day(_fedwatch_today()).isoformat(),
         "methodology": METHODOLOGY,
@@ -418,7 +487,9 @@ def _parse_farside_btc(html: str) -> tuple[list[str], list[list[str]]]:
     表头 ticker 行的「Total」列 label 为空，据数据行列数自动补齐。
     """
     tickers: list[str] = []
-    head_row = re.search(r"<tr[^>]*>((?:(?!</tr>).)*\b(?:IBIT|ETHA)\b(?:(?!</tr>).)*)</tr>", html, re.S)
+    head_row = re.search(
+        r"<tr[^>]*>((?:(?!</tr>).)*\b(?:IBIT|ETHA)\b(?:(?!</tr>).)*)</tr>", html, re.S
+    )
     if head_row:
         for cell in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", head_row.group(1), re.S):
             text = _clean_cell(cell)
@@ -636,113 +707,23 @@ def _major_tenor_label(days: int) -> str | None:
     return None
 
 
-def fetch_deribit_iv() -> dict[str, Any]:
-    """抓取 Deribit BTC 期权 ATM IV 标准期限结构。
-
-    用 get_index_price 拿现货指数价，用 get_book_summary_by_currency 一次性取
-    全量期权 mark_iv，对每个到期日取「行权价最接近指数价」的 ATM 合约，
-    对该行权价的 call/put mark_iv 取均值；按 tenor 桶（1W/2W/1M/2M/3M/6M/9M）
-    各自取最近一个到期日，避免短端堆点。
-
-    返回 {"index": float, "term": [{expiry, daysToExpiry, tenor, iv}, ...]}。
-    """
-    index = float(
-        _deribit_get("get_index_price", {"index_name": "btc_usd"})["result"]["index_price"]
-    )
-    book = _deribit_get(
-        "get_book_summary_by_currency", {"currency": "BTC", "kind": "option"}
-    )["result"]
-
-    # 按到期日聚合 ATM 附近的 mark_iv
-    atm: dict[date, dict[str, Any]] = {}
-    for inst in book:
-        name = inst.get("instrument_name", "")
-        m = _INSTRUMENT_RE.match(name)
-        if not m or inst.get("mark_iv") is None:
-            continue
-        day, mon, yy, strike, otype = (
-            int(m.group(1)),
-            m.group(2),
-            int(m.group(3)),
-            int(m.group(4)),
-            m.group(5),
-        )
-        if mon not in _DERIBIT_MONTH:
-            continue
-        expiry = date(2000 + yy, _DERIBIT_MONTH[mon], day)
-        strike = int(strike)
-        iv = float(inst["mark_iv"])
-        dist = abs(strike - index)
-        slot = atm.setdefault(expiry, {"dist": 1e18, "calls": [], "puts": []})
-        slot["dist"] = min(slot["dist"], dist)
-        if otype == "C":
-            slot["calls"].append((dist, iv))
-        else:
-            slot["puts"].append((dist, iv))
-
-    term: list[dict[str, Any]] = []
-    for expiry in sorted(atm):
-        slot = atm[expiry]
-        calls = [iv for d, iv in slot["calls"] if abs(d - slot["dist"]) < 1e-6]
-        puts = [iv for d, iv in slot["puts"] if abs(d - slot["dist"]) < 1e-6]
-        ivs = calls + puts
-        if not ivs:
-            continue
-        iv = sum(ivs) / len(ivs)
-        days_to_expiry = (expiry - date.today()).days
-        if days_to_expiry < 0:
-            continue
-        term.append({
-            "expiry": expiry.isoformat(),
-            "daysToExpiry": days_to_expiry,
-            "tenor": _tenor_label(days_to_expiry),
-            "iv": round(iv, 2),
-        })
-
-    # 按 daysToExpiry 升序，同一 tenor 只保留最早一个（最近的合约）
-    term.sort(key=lambda t: t["daysToExpiry"])
-    seen_tenors: set[str] = set()
-    deduped: list[dict[str, Any]] = []
-    for t in term:
-        if t["tenor"] in seen_tenors:
-            continue
-        seen_tenors.add(t["tenor"])
-        deduped.append(t)
-
-    if not deduped:
-        raise ResearchProviderError("deribit_iv_empty")
-    return {"index": index, "term": deduped}
-
-
 def fetch_btc_iv_snapshot() -> dict[str, Any]:
-    """抓取 BTC 期权 ATM IV 主要时段（1M/3M/6M/1Y）快照。
+    """Use today's paired native capture. A missing day never inherits yesterday's IV."""
+    from app.research_deribit_iv_archive import iter_iv_archive
 
-    按 dte 范围取最近合约作为该时段代表，返回：
-    {
-      "index": float,        # BTC 指数价
-      "dvol": float,         # Deribit Volatility Index（最新）
-      "observedAt": "YYYY-MM-DD",
-      "tenors": [
-        {"tenor":"1M","expiry":"...","daysToExpiry":21,"iv":36.70,"strike":...}, ...
-      ]
-    }
-    缺失时段（无合适合约）从 tenors 中省略，由前端显示 "—"。
-    """
-    index = float(
-        _deribit_get("get_index_price", {"index_name": "btc_usd"})["result"]["index_price"]
-    )
-    book = _deribit_get(
-        "get_book_summary_by_currency", {"currency": "BTC", "kind": "option"}
-    )["result"]
-
-    observed_day = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-    snapshot = build_btc_iv_snapshot(index, book, observed_day)
-    # DVOL is optional and independent of the four tenor observations.
-    try:
-        snapshot["dvol"] = fetch_deribit_dvol(7)["latest"]
-    except Exception:
-        snapshot["dvol"] = None
+    day = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    pair = next(iter_iv_archive(day), None)
+    if pair is None:
+        raise ResearchProviderError("deribit_paired_capture_unavailable")
+    snapshot, captured, book, index = pair
+    snapshot.update(capturedAt=captured, archive={"book": book, "indexFile": index})
     return snapshot
+
+
+def fetch_deribit_iv() -> dict[str, Any]:
+    """The term curve and four tenors use the same measured option book."""
+    snapshot = fetch_btc_iv_snapshot()
+    return {"index": snapshot["index"], "term": snapshot["term"]}
 
 
 def build_btc_iv_snapshot(
@@ -757,12 +738,11 @@ def build_btc_iv_snapshot(
         m = _INSTRUMENT_RE.match(name)
         if not m or inst.get("mark_iv") is None:
             continue
-        day, mon, yy, strike, otype = (
+        day, mon, yy, strike = (
             int(m.group(1)),
             m.group(2),
             int(m.group(3)),
             int(m.group(4)),
-            m.group(5),
         )
         if mon not in _DERIBIT_MONTH:
             continue

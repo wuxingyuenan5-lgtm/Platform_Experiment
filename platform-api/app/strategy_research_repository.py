@@ -36,6 +36,8 @@ from app.strategy_research_series import (
 )
 
 SCHEMA = "strategy-research.parquet.v2"
+MT5_CANDLE_KIND = "mt5_research_candle"
+MT5_M5_ENTITY = "XAUUSD+:M5"
 _CAPTURE_STATUS_CACHE: tuple[tuple[Path, Path], float, dict] | None = None
 _CAPTURE_STATUS_LOCK = threading.Lock()
 _CAPTURE_STATUS_TTL_SECONDS = 30.0
@@ -74,6 +76,89 @@ def assert_sqlite_safe(db):
         raise RuntimeError("SQLite WAL-reset fix required before research ingest")
     if db.execute("PRAGMA synchronous").fetchone()[0] < 2:
         raise RuntimeError("research requires existing FULL-or-stronger durability")
+
+
+def latest_mt5_close_ms():
+    with read_only_connection() as db:
+        row = db.execute(
+            "SELECT at_ms FROM research_strategy_projection WHERE kind=? AND entity=? "
+            "ORDER BY at_ms DESC LIMIT 1",
+            (MT5_CANDLE_KIND, MT5_M5_ENTITY),
+        ).fetchone()
+    return row[0] if row else None
+
+
+def mt5_candle_payloads(start, end):
+    with read_only_connection() as db:
+        return db.execute(
+            "SELECT at_ms,payload_json FROM research_strategy_projection "
+            "WHERE kind=? AND entity=? AND at_ms BETWEEN ? AND ?",
+            (MT5_CANDLE_KIND, MT5_M5_ENTITY, start, end),
+        ).fetchall()
+
+
+def insert_unseen_mt5_candles(bars):
+    with connection() as db:
+        assert_sqlite_safe(db)
+        db.executemany(
+            "INSERT INTO research_strategy_projection VALUES (?,?,?,?) "
+            "ON CONFLICT(kind,entity,at_ms) DO NOTHING",
+            [(k, e, t, json.dumps(p, separators=(",", ":"))) for k, e, t, p in bars],
+        )
+        return db.total_changes
+
+
+def mt5_session_days(db, start, end):
+    return db.execute(
+        """
+        WITH bars AS (
+            SELECT at_ms, json_extract(payload_json,'$.nativeOpenTime') AS native
+            FROM research_strategy_projection
+            WHERE kind=? AND entity=? AND at_ms BETWEEN ? AND ?
+        )
+        SELECT native/86400 AS day, MIN(native), MAX(native), MIN(at_ms), MAX(at_ms), COUNT(*)
+        FROM bars WHERE typeof(native)='integer' GROUP BY day ORDER BY day
+        """,
+        (MT5_CANDLE_KIND, MT5_M5_ENTITY, start, end),
+    ).fetchall()
+
+
+def mt5_positive_close(db, at_ms):
+    row = db.execute(
+        "SELECT json_extract(payload_json,'$.close') FROM research_strategy_projection "
+        "WHERE kind=? AND entity=? AND at_ms=? "
+        "AND CAST(json_extract(payload_json,'$.close') AS REAL)>0",
+        (MT5_CANDLE_KIND, MT5_M5_ENTITY, at_ms),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def upsert_inventory_fees(db, kind, symbol, observations):
+    """Write on the projection worker's transaction so fees and its cursor commit together."""
+    db.executemany(
+        "INSERT INTO research_strategy_projection VALUES(?,?,?,?) "
+        "ON CONFLICT(kind,entity,at_ms) DO UPDATE SET payload_json=excluded.payload_json "
+        "WHERE json_extract(excluded.payload_json,'$.observedAt') > "
+        "json_extract(research_strategy_projection.payload_json,'$.observedAt') "
+        "OR (json_extract(excluded.payload_json,'$.observedAt') = "
+        "json_extract(research_strategy_projection.payload_json,'$.observedAt') "
+        "AND json_type(excluded.payload_json,'$.settlesAt')='integer' "
+        "AND json_type(research_strategy_projection.payload_json,'$.settlesAt') IS NULL)",
+        [
+            (kind, symbol, stamp, json.dumps(row, separators=(",", ":")))
+            for stamp, row in observations
+        ],
+    )
+
+
+def list_inventory_fees(kind, symbol, since):
+    with read_only_connection() as db:
+        rows = db.execute(
+            "SELECT payload_json FROM research_strategy_projection "
+            "WHERE kind=? AND entity=? AND at_ms>=? ORDER BY at_ms DESC",
+            (kind, symbol, since),
+        )
+        return [json.loads(payload) for (payload,) in rows]
 
 
 def publish(batch):

@@ -12,17 +12,24 @@
     >
     <p v-if="error" role="alert">{{ error }} <button @click="load">重新载入</button></p
     ><p v-if="notice" role="status">{{ notice }}</p>
+    <template v-if="adding || draft">
+      <p v-if="catalogRequest" role="status">正在读取指标目录…</p>
+      <p v-else-if="catalogFailed" role="alert"
+        >指标目录读取失败 <button type="button" @click="loadCatalog">重试</button></p
+      >
+    </template>
     <form v-if="adding === 'module'" class="editor" @submit.prevent="addModule"
       ><h3>选择小组件</h3
       ><input
         v-model="search"
         aria-label="搜索小组件"
         placeholder="搜索指标或图表名称，如净流动性、沪深300"
-      /><select v-model="selectedPath" required aria-label="选择小组件"
+      /><select v-model="selectedPath" required aria-label="选择小组件" :title="moduleChoice?.label"
         ><option disabled value="">请选择</option
         ><option v-for="m in filteredModules" :key="m.path" :value="m.path">{{
-          m.title
+          m.series ? choices.get(m.series.id)?.label : m.title
         }}</option></select
+      ><small v-if="moduleChoice?.detail" class="choice-detail">{{ moduleChoice.detail }}</small
       ><label v-if="selectedPath.startsWith('series:')"
         >展示形式<select v-model="componentDisplay" aria-label="小组件展示形式"
           ><option value="chart">图表</option
@@ -36,19 +43,29 @@
       ><label>标题<input v-model.trim="draft.title" required maxlength="100" /></label
       ><input v-model="seriesSearch" aria-label="搜索数据库指标" placeholder="搜索数据库指标" />
       <label
-        >数据A<select v-model="draft.seriesA" required
+        >数据A<select v-model="draft.seriesA" required :title="choices.get(draft.seriesA)?.label"
           ><option disabled value="">选择指标</option
-          ><option v-for="s in filteredSeries" :key="s.id" :value="s.id"
-            >{{ seriesGroup(s.group) }} · {{ s.name }} ({{ s.unit }})</option
-          ></select
+          ><option v-for="s in filteredSeries" :key="s.id" :value="s.id">{{
+            choices.get(s.id)?.label
+          }}</option></select
+        ><small
+          v-if="choices.get(draft.seriesA)?.detail"
+          class="choice-detail"
+          aria-hidden="true"
+          >{{ choices.get(draft.seriesA)?.detail }}</small
         ></label
       >
       <label
-        >数据B<select v-model="draft.seriesB"
+        >数据B<select v-model="draft.seriesB" :title="choices.get(draft.seriesB)?.label"
           ><option value="">不叠加</option
-          ><option v-for="s in filteredSeries" :key="s.id" :value="s.id"
-            >{{ seriesGroup(s.group) }} · {{ s.name }} ({{ s.unit }})</option
-          ></select
+          ><option v-for="s in filteredSeries" :key="s.id" :value="s.id">{{
+            choices.get(s.id)?.label
+          }}</option></select
+        ><small
+          v-if="choices.get(draft.seriesB)?.detail"
+          class="choice-detail"
+          aria-hidden="true"
+          >{{ choices.get(draft.seriesB)?.detail }}</small
         ></label
       >
       <label
@@ -79,11 +96,7 @@
           >取消</button
         ></div
       >
-      <SeriesComparison
-        v-if="preview && draft.seriesA"
-        :key="JSON.stringify(draft)"
-        :card="draft"
-      />
+      <SeriesComparison v-if="preview && draft.seriesA" :card="draft" />
     </form>
     <p v-if="loading">正在加载个人布局…</p
     ><p v-else-if="!visibleCards.length && !draft" class="empty"
@@ -155,7 +168,7 @@
     type SeriesInfo,
   } from '@/api/workspace';
   import { moduleCatalog } from './moduleCatalog';
-  import { seriesGroup } from './seriesQuality';
+  import { pickerSeries, seriesChoices, seriesGroup } from './seriesQuality';
   import { useRouter } from 'vue-router';
   import { canAccessMatchedRoute } from '@/access/routeAccess';
   import WidgetViewport from './WidgetViewport.vue';
@@ -179,6 +192,8 @@
     selectedPath = ref(''),
     seriesSearch = ref(''),
     catalog = shallowRef<SeriesInfo[]>([]),
+    catalogRequest = shallowRef<Promise<SeriesInfo[]>>(),
+    catalogFailed = ref(false),
     draft = ref<WorkspaceCard | null>(null),
     editingId = ref(''),
     preview = ref(false),
@@ -188,21 +203,48 @@
     generation = 0;
   onBeforeUnmount(() => {
     generation++;
+    catalogRequest.value = undefined;
   });
-  const modules = computed(() => moduleCatalog(permissions.value, catalog.value));
-  const filteredModules = computed(() =>
-    modules.value.filter((m) => m.title.toLowerCase().includes(search.value.toLowerCase())),
+  const available = computed(() =>
+    pickerSeries(catalog.value, [draft.value?.seriesA, draft.value?.seriesB]),
   );
-  const filteredSeries = computed(() =>
-    catalog.value.filter(
+  const modules = computed(() => moduleCatalog(permissions.value, available.value));
+  const choices = computed(() => seriesChoices(available.value));
+  const moduleChoice = computed(() =>
+    selectedPath.value.startsWith('series:')
+      ? choices.value.get(selectedPath.value.slice('series:'.length))
+      : undefined,
+  );
+  const searchText = computed(
+    () =>
+      new Map(
+        available.value.map((s) => [
+          s.id,
+          [choices.value.get(s.id)?.label, s.group, s.seriesId, s.source, s.id]
+            .join(' ')
+            .toLowerCase(),
+        ]),
+      ),
+  );
+  const filteredModules = computed(() => {
+    const keyword = search.value.trim().toLowerCase();
+    if (!keyword) return modules.value;
+    return modules.value.filter((m) =>
+      m.series
+        ? searchText.value.get(m.series.id)?.includes(keyword)
+        : m.title.toLowerCase().includes(keyword),
+    );
+  });
+  const filteredSeries = computed(() => {
+    const keyword = seriesSearch.value.trim().toLowerCase();
+    if (!keyword) return available.value;
+    return available.value.filter(
       (s) =>
-        (s.name + s.group + seriesGroup(s.group) + s.id)
-          .toLowerCase()
-          .includes(seriesSearch.value.toLowerCase()) ||
+        searchText.value.get(s.id)?.includes(keyword) ||
         s.id === draft.value?.seriesA ||
         s.id === draft.value?.seriesB,
-    ),
-  );
+    );
+  });
   const visibleCards = computed(() =>
     cards.value.filter((c) =>
       c.type === 'chart' ? canResearch.value : isWidget(c) || canAccessSavedPage(c),
@@ -215,18 +257,27 @@
     const matched = router.resolve(card.path).matched;
     return matched.length > 0 && canAccessMatchedRoute(matched, permissions.value);
   }
-  async function chooseWidget(id = '') {
+  async function loadCatalog() {
+    if (!canResearch.value || catalog.value.length || catalogRequest.value) return;
+    catalogFailed.value = false;
+    const request = loadSeriesCatalog();
+    catalogRequest.value = request;
+    try {
+      const items = await request;
+      if (request === catalogRequest.value && canResearch.value) catalog.value = items;
+    } catch {
+      if (request === catalogRequest.value) catalogFailed.value = true;
+    } finally {
+      if (request === catalogRequest.value) catalogRequest.value = undefined;
+    }
+  }
+  function chooseWidget(id = '') {
     replacingId.value = id;
     adding.value = 'module';
     selectedPath.value = '';
     search.value = '';
     draft.value = null;
-    if (canResearch.value && !catalog.value.length)
-      try {
-        catalog.value = await loadSeriesCatalog();
-      } catch {
-        error.value = '指标目录读取失败，请重试';
-      }
+    return loadCatalog();
   }
   async function load() {
     const active = ++generation;
@@ -300,7 +351,17 @@
       return;
     }
     const card: WorkspaceCard = m.series
-      ? { ...blank(), title: m.title, seriesA: m.series.id, display: componentDisplay.value }
+      ? {
+          ...blank(),
+          title: [
+            seriesGroup(m.series.group),
+            choices.value.get(m.series.id)?.title || m.series.name,
+          ]
+            .join(' · ')
+            .slice(0, 100),
+          seriesA: m.series.id,
+          display: componentDisplay.value,
+        }
       : { ...blank(), type: 'module', title: m.title, path: m.path };
     if (replacingId.value) {
       card.id = replacingId.value;
@@ -312,18 +373,14 @@
     adding.value = null;
     notice.value = '小组件已添加，点击保存布局以保留';
   }
-  async function openChart(card?: WorkspaceCard) {
+  function openChart(card?: WorkspaceCard) {
     editingId.value = card?.id || '';
     draft.value = card ? { ...card } : blank();
     preview.value = false;
     adding.value = null;
+    seriesSearch.value = '';
     error.value = '';
-    if (!catalog.value.length)
-      try {
-        catalog.value = await loadSeriesCatalog();
-      } catch (e) {
-        error.value = String(e);
-      }
+    return loadCatalog();
   }
   function commitChart() {
     if (!draft.value?.seriesA) return;
@@ -358,13 +415,26 @@
     next.has(id) ? next.delete(id) : next.add(id);
     opened.value = next;
   }
+  function closePickers() {
+    catalogRequest.value = undefined;
+    catalogFailed.value = false;
+    catalog.value = [];
+    draft.value = null;
+    adding.value = null;
+    preview.value = false;
+    componentDisplay.value = 'chart';
+  }
+  watch(canResearch, (allowed) => {
+    if (!allowed) closePickers();
+  });
   watch(
     () => user.getUserInfo.userId,
     () => {
       cards.value = [];
       opened.value = new Set();
-      catalog.value = [];
-      draft.value = null;
+      savedLayout = '';
+      version = 0;
+      closePickers();
       void load();
     },
   );
@@ -501,7 +571,22 @@
 
   .editor label {
     display: grid;
+    min-width: 0;
     gap: 5px;
+  }
+
+  .choice-detail {
+    display: none;
+    color: var(--body, #36516a);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 1100px) {
+    .choice-detail {
+      display: block;
+      grid-column: 1 / -1;
+    }
   }
 
   .editor > select {
@@ -531,7 +616,7 @@
     }
 
     .editor {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
 
     .module-body {

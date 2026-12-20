@@ -14,6 +14,43 @@ from app.research_provider_normalization import frame_records as _records
 AkshareLoader = Callable[[], Any]
 
 
+def forecast_metrics(forecasts: list[dict[str, Any]], price: Decimal | None) -> dict[str, Any]:
+    """Reprice a previously fetched EPS consensus against the current local quote."""
+    valid = [item for item in forecasts if item["meanEps"] and item["meanEps"] > 0]
+    forward_pe = None
+    growth_pct = None
+    peg = None
+    digest_years = None
+    if price is not None and valid:
+        forward_pe = price / valid[0]["meanEps"]
+        if len(valid) >= 2:
+            growth = valid[1]["meanEps"] / valid[0]["meanEps"] - Decimal("1")
+            growth_pct = growth * Decimal("100")
+            if growth > 0:
+                peg = forward_pe / growth_pct
+                target_pe = Decimal("30")
+                if forward_pe <= target_pe:
+                    digest_years = Decimal("0")
+                else:
+                    digest_years = Decimal(
+                        str(
+                            math.log(float(forward_pe / target_pe))
+                            / math.log(float(1 + growth))
+                        )
+                    )
+    return {
+        "forecasts": forecasts,
+        "forwardPe": forward_pe,
+        "growthPct": growth_pct,
+        "peg": peg,
+        "digestYears": digest_years,
+        "analystCount": max(
+            (item["institutionCount"] for item in forecasts),
+            default=0,
+        ),
+    }
+
+
 class StockAkshareResearchProvider:
     def __init__(self, *, akshare_loader: AkshareLoader) -> None:
         self._akshare = akshare_loader
@@ -61,39 +98,7 @@ class StockAkshareResearchProvider:
                         "institutionCount": _integer(_pick(row, "预测机构数")),
                     }
                 )
-            valid = [item for item in forecasts if item["meanEps"] and item["meanEps"] > 0]
-            forward_pe = None
-            growth_pct = None
-            peg = None
-            digest_years = None
-            if price is not None and valid:
-                forward_pe = price / valid[0]["meanEps"]
-                if len(valid) >= 2:
-                    growth = valid[1]["meanEps"] / valid[0]["meanEps"] - Decimal("1")
-                    growth_pct = growth * Decimal("100")
-                    if growth > 0:
-                        peg = forward_pe / growth_pct
-                        target_pe = Decimal("30")
-                        if forward_pe <= target_pe:
-                            digest_years = Decimal("0")
-                        else:
-                            digest_years = Decimal(
-                                str(
-                                    math.log(float(forward_pe / target_pe))
-                                    / math.log(float(1 + growth))
-                                )
-                            )
-            return {
-                "forecasts": forecasts,
-                "forwardPe": forward_pe,
-                "growthPct": growth_pct,
-                "peg": peg,
-                "digestYears": digest_years,
-                "analystCount": max(
-                    (item["institutionCount"] for item in forecasts),
-                    default=0,
-                ),
-            }
+            return forecast_metrics(forecasts, price)
 
         return await asyncio.to_thread(load)
 

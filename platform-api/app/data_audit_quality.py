@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 CORE_MACRO = {
@@ -27,6 +28,72 @@ ARCHIVE_REASONS = {
     "historical_archive",
     "fixed_rate_series_ended",
 }
+
+
+def group_choice_quota(checks, now):
+    """Show the scope of one quota incident, keeping each individual warning."""
+    producers = {c["key"]: c for c in checks if c["key"].startswith("research.producer.")}
+    key = "research.producer.choice-edb-refresh"
+    state = producers.get(key, {})
+    ev = state.get("evidence", {})
+    if state.get("status") != "warning" or ev.get("errorCode") != "10001029":
+        return
+    try:
+        beijing = now.astimezone(UTC) + timedelta(hours=8)
+        stopped = datetime.fromisoformat(ev["quotaStopDay"]).date()
+        reset = ev.get("quotaResetDate")
+        expected = stopped + timedelta(days=7 - stopped.weekday() if reset else 1)
+        checked = datetime.fromisoformat(ev["checkedAt"])
+        if (reset and reset != expected.isoformat()) or not (
+            stopped <= beijing.date() < expected and checked <= now
+            and (checked.astimezone(UTC) + timedelta(hours=8)).date() == stopped
+        ):
+            return
+    except (ValueError, TypeError, KeyError):
+        return
+    jobs = set()
+    affected = [state]
+    for name, producer in producers.items():
+        if name == key or producer["status"] != "warning":
+            continue
+        failed = producer["evidence"].get("failedSources") or []
+        limited = {
+            row.get("source")
+            for row in failed
+            if "Choice EDB 10001029" in str(row.get("error", ""))
+        }
+        jobs.update(limited)
+        if limited and len(limited) == len(failed):
+            affected.append(producer)
+    for item in checks:
+        info = item["evidence"]
+        if (
+            not item["key"].startswith("artifact.macro.")
+            or item["status"] != "warning"
+            or not info.get("upstreamFailed")
+            or info.get("valueConflict")
+            or info.get("dateConflict")
+        ):
+            continue
+        job = info.get("collectionJob")
+        if info.get("collector") == "refresh-china-macro":
+            job = "choice_macro"
+        if (
+            job in jobs
+            and job in {"choice_macro", "article_choice", "us_ism_pmi"}
+            and info.get("source") in {"Choice EDB", "ISM / Jin10 / Choice EDB"}
+        ):
+            affected.append(item)
+    for item in affected:
+        item["evidence"].update(
+            sourceLimit="10001029",
+            issueKey="choice.edb.limit." + ev["quotaStopDay"],
+            issueName="Choice EDB · 数据额度受限",
+            quotaStopDay=ev["quotaStopDay"],
+        )
+        item["message"] = f"Choice EDB 额度受限，受影响批次预计北京时间 {expected} 恢复尝试"
+        if day := item["evidence"].get("sourceDate"):
+            item["message"] += f"，保留原观测 {day}"
 
 
 def data_priority(item):
@@ -80,6 +147,8 @@ def triage(item, priority):
     ):
         return "impact"
     if key.startswith("etf.broad.member."):
+        if ev.get("reason") == "daily_minute_turnover_mismatch":
+            return "impact"
         if (
             ev.get("sourceError")
             and ev.get("flowReady")

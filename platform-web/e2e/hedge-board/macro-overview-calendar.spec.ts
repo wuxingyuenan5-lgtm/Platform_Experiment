@@ -91,7 +91,7 @@ test('calendar week and month show multiple dates; viewpoints use workspace scro
   await expect(page.locator('#macro-market')).toBeVisible();
   const events = page.locator('.event-calendar');
   const calendar = page.locator('.macro-calendar-panel');
-  await expect(events).toHaveCount(1);
+  await expect(events).toHaveCount(0);
   await expect(calendar).toHaveCount(1);
   await expect(page.getByRole('heading', { name: '宏观日历', exact: true })).toHaveCount(1);
   await expect(
@@ -109,10 +109,6 @@ test('calendar week and month show multiple dates; viewpoints use workspace scro
         ),
     ),
   ).toBe(true);
-  await expect(events.getByRole('heading', { name: /事件日历.*待开发/ })).toBeVisible();
-  await events.getByRole('button', { name: '添加事件', exact: true }).click();
-  await expect(events.getByLabel('事件', { exact: true })).toBeVisible();
-  await events.getByRole('button', { name: '取消', exact: true }).click();
   const china = calendar.getByRole('row', { name: /官方制造业PMI/ });
   await expect(china.getByRole('cell', { name: '0', exact: true })).toBeVisible();
   await expect(china.getByRole('cell', { name: '—', exact: true })).toBeVisible();

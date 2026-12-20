@@ -4,44 +4,68 @@
       <section class="hero"
         ><div
           ><p class="eyebrow">RESEARCH INTELLIGENCE</p><h2>资讯雷达</h2
-          ><p
-            >事件概率、自选股公告、个股新闻与十二赛道公开资讯，统一保留原始来源和 AI 研判链路。</p
-          ></div
+          ><p>{{
+            loaded
+              ? '汇总时间 · ' + generatedAt + '（北京时间）'
+              : '点击刷新全部，读取公开资讯、事件概率和自选股动态。'
+          }}</p></div
         ><div class="actions"
-          ><button class="quiet" :disabled="loading" @click="loadAll(true)">{{
+          ><button class="quiet" :disabled="loading || aiLoading" @click="loadAll(true)">{{
             loading ? '更新中…' : '刷新全部'
           }}</button
           ><button v-if="aiLoading" class="danger" @click="cancelAi">停止提炼</button
-          ><button v-else class="primary" :disabled="!currentContext.length" @click="summarize"
-            >AI 批量提炼</button
+          ><button
+            v-else
+            class="primary"
+            :disabled="loading || !currentContext.length"
+            @click="summarize"
+            >提炼当前列表</button
           ><button
             v-if="tab === 'investment-news'"
             class="quiet"
-            :disabled="bulk.running || loading || !industries.some((item) => item.items.length)"
+            :disabled="
+              aiLoading || bulk.running || loading || !industries.some((item) => item.items.length)
+            "
             @click="summarizeAllIndustries"
-            >{{ bulk.running ? `提炼中 ${bulk.done}/${bulk.total}` : '一键提炼全部赛道' }}</button
+            >{{
+              bulk.running ? `提炼中 ${bulk.done}/${bulk.total}` : `全部赛道 · ${targetCount} 次`
+            }}</button
           ></div
         ></section
       >
+      <ResearchRecords ref="records" kind="news" />
       <nav class="main-tabs"
         ><button
           v-for="item in tabs"
           :key="item.key"
           :class="{ active: tab === item.key }"
+          :disabled="aiLoading"
           @click="tab = item.key"
           >{{ item.name }}<small>{{ item.count }}</small></button
         ></nav
       >
+      <div v-if="loaded && tab !== 'investment-news'" class="filters">
+        <input
+          v-model.trim="search"
+          type="search"
+          :disabled="aiLoading"
+          aria-label="搜索标题"
+          placeholder="搜索标题、个股或来源"
+        />
+        <span v-if="currentContext.length > 80">AI 使用最近的 80 条记录</span>
+      </div>
       <section v-if="error" class="notice error">{{ error }}</section>
       <section v-if="partialFailures.length" class="notice warning"
-        >{{ partialFailures.length }} 个公开来源本次加载失败：{{
-          partialFailures.map((item) => item.source).join('、')
-        }}。其他来源结果仍可用。</section
+        >{{ partialFailures.length }} 个来源未能加载 ·
+        {{ partialFailures.map((item) => item.source).join('、') }}。</section
       >
+      <section v-if="aiLoading && !aiResult" class="notice" role="status">{{ progress }}</section>
       <section v-if="aiResult || aiError" class="card ai-summary"
         ><header
           ><div><p class="eyebrow">AI DIGEST</p><h3>AI 情报提炼（待复核）</h3></div
-          ><button class="quiet" @click="saveNote">保存为研究笔记</button></header
+          ><button class="quiet" :disabled="aiLoading || !aiResult || !!aiError" @click="saveNote"
+            >保存为研究笔记</button
+          ></header
         ><p v-if="aiError" class="error">{{ aiError }}</p
         ><pre v-else>{{ aiResult }}</pre>
       </section>
@@ -51,31 +75,42 @@
           ><div><p class="eyebrow">EVENT PROBABILITY</p><h3>关键事件概率</h3></div
           ><span>{{ macroStatus }}</span></header
         ><div class="event-grid"
-          ><article v-for="item in events" :key="item.id"
+          ><article v-for="item in visibleEvents" :key="item.id"
             ><span>{{ categoryName(item.category) }}</span
             ><b>{{ item.label }}</b
             ><strong>{{ Number(item.probability).toFixed(1) }}%</strong
-            ><small>更新 {{ formatDate(item.history.at(-1)?.observedAt) }}</small></article
-          ><p v-if="!events.length" class="empty">当前没有可用的事件概率数据。</p></div
+            ><small
+              >观察于 {{ formatDate(item.history.at(-1)?.observedAt) }} · 到期
+              {{ formatDate(item.expiryAt) }}</small
+            ><a
+              v-if="safeUrl(item.sourceUrl)"
+              :href="safeUrl(item.sourceUrl)"
+              target="_blank"
+              rel="noreferrer"
+              >Polymarket ↗</a
+            ></article
+          ><p v-if="!visibleEvents.length" class="empty">{{
+            loading ? '正在读取事件…' : loaded ? '没有匹配的事件。' : '刷新后可查看关键事件。'
+          }}</p></div
         ></section
       >
 
       <template v-else-if="tab === 'filings' || tab === 'stock-news'">
         <section class="filters"
           ><label
-            >自选分组<select v-model="groupFilter"
+            >自选分组<select :disabled="aiLoading" v-model="groupFilter"
               ><option value="">全部分组</option
               ><option v-for="item in groups" :key="item" :value="item">{{ item }}</option></select
             ></label
           ><label
-            >个股<select v-model="stockFilter"
+            >个股<select :disabled="aiLoading" v-model="stockFilter"
               ><option value="">全部个股</option
               ><option v-for="item in filteredWatchlist" :key="item.code" :value="item.code"
                 >{{ item.name }} {{ item.code }}</option
               ></select
             ></label
           ><label
-            >时间范围<select v-model.number="days"
+            >时间范围<select :disabled="aiLoading" v-model.number="days"
               ><option :value="1">近1日</option
               ><option :value="3">近3日</option
               ><option :value="7">近7日</option
@@ -83,7 +118,11 @@
               ><option :value="0">全部日期</option></select
             ></label
           ><label v-if="tab === 'filings'" class="check"
-            ><input v-model="earningsOnly" type="checkbox" />仅财报/业绩</label
+            ><input
+              v-model="earningsOnly"
+              :disabled="aiLoading"
+              type="checkbox"
+            />仅财报/业绩</label
           ><button v-if="tab === 'filings'" class="quiet" @click="halfYearOpen = true"
             >半年报追踪</button
           ></section
@@ -97,7 +136,8 @@
           ><a
             v-for="item in visibleWatchItems"
             :key="item.id"
-            :href="item.url || undefined"
+            :href="safeUrl(item.url)"
+            rel="noreferrer"
             :target="item.url ? '_blank' : undefined"
             class="feed-row"
             ><time>{{ formatDate(item.date) }}</time
@@ -116,6 +156,7 @@
             v-for="item in industries"
             :key="item.key"
             :class="{ active: item.key === industryKey }"
+            :disabled="aiLoading"
             @click="industryKey = item.key"
             ><i :style="{ background: item.accent }"></i>{{ item.name
             }}<small>{{ item.items.length }}</small></button
@@ -127,10 +168,10 @@
               ><p class="eyebrow">INVESTMENT NEWS</p
               ><h3>{{ activeIndustry?.name || '公开资讯' }}</h3></div
             ><div class="industry-actions"
-              ><span>来源直达 · {{ generatedAt }}</span
+              ><span>{{ activeIndustry?.items.length || 0 }} 条 · 仅根据标题与来源提炼</span
               ><button
                 class="quiet"
-                :disabled="aiLoading || !activeIndustry?.items.length"
+                :disabled="loading || aiLoading || !activeIndustry?.items.length"
                 @click="summarizeIndustry(activeIndustry)"
                 >{{
                   industryDigests[activeIndustry?.key || ''] ? '重新提炼' : '提炼本赛道'
@@ -139,21 +180,28 @@
             ></header
           ><article v-if="industryDigests[activeIndustry?.key || '']" class="industry-digest"
             ><div
-              ><p class="eyebrow">AI TODAY DIGEST</p><b>{{ activeIndustry?.name }} 今日要点</b></div
-            ><button class="quiet" @click="saveIndustryNote(activeIndustry)">保存为研究笔记</button
+              ><p class="eyebrow">AI DIGEST</p><b>{{ activeIndustry?.name }} 近期要点</b></div
+            ><button class="quiet" :disabled="aiLoading" @click="saveIndustryNote(activeIndustry)"
+              >保存为研究笔记</button
             ><pre>{{ industryDigests[activeIndustry?.key || ''] }}</pre></article
           ><a
             v-for="item in activeIndustry?.items"
             :key="`${item.source}-${item.title}`"
-            :href="item.url"
+            :href="safeUrl(item.url)"
             target="_blank"
             rel="noreferrer"
             class="feed-row"
-            ><time>{{ item.publishedAt }}</time
+            ><time>{{ formatDate(item.publishedAt) }}</time
             ><span>{{ item.source }}</span
             ><strong>{{ item.title }}</strong
-            ><em>原文 ↗</em></a
-          ><p v-if="!activeIndustry?.items.length" class="empty">该赛道暂无可用资讯。</p></section
+            ><em>{{ safeUrl(item.url) ? '原文 ↗' : '缺少链接' }}</em></a
+          ><p v-if="!activeIndustry?.items.length" class="empty">{{
+            loading
+              ? '正在汇总来源…'
+              : loaded
+              ? '该赛道暂无可用资讯。'
+              : '刷新后可查看十二个赛道的公开资讯。'
+          }}</p></section
         >
       </template>
       <div v-if="halfYearOpen" class="modal-mask" @click.self="halfYearOpen = false">
@@ -177,7 +225,8 @@
               ><a
                 v-for="item in halfYearDetails"
                 :key="item.id"
-                :href="item.url || undefined"
+                :href="safeUrl(item.url)"
+                rel="noreferrer"
                 target="_blank"
                 ><b>{{ item.stockName }} · {{ item.stockCode }}</b
                 ><span>{{ item.title }}</span
@@ -186,9 +235,9 @@
                   ><div
                     ><dt>报告期</dt><dd>{{ item.financials.period || '—' }}</dd></div
                   ><div
-                    ><dt>归母净利润</dt><dd>{{ item.financials.netProfit || '—' }}</dd></div
+                    ><dt>归母净利润</dt><dd>{{ item.financials.netProfit ?? '—' }}</dd></div
                   ><div
-                    ><dt>同比</dt><dd>{{ item.financials.netProfitYoy || '—' }}</dd></div
+                    ><dt>同比</dt><dd>{{ item.financials.netProfitYoy ?? '—' }}</dd></div
                   ><div
                     ><dt>机构覆盖</dt><dd>{{ item.analystCount ?? '—' }}</dd></div
                   ></dl
@@ -209,7 +258,9 @@
   </PageWrapper>
 </template>
 <script setup lang="ts">
-  import { computed, ref } from 'vue';
+  import { computed, ref, watch, onBeforeUnmount } from 'vue';
+  import ResearchRecords from './components/ResearchRecords.vue';
+  import { eventFacts, knownNumber } from './researchInput';
   import { PageWrapper } from '@/components/Page';
   import {
     getMacroExpectations,
@@ -238,6 +289,10 @@
     source: string;
     url: string;
   }
+  const records = ref<InstanceType<typeof ResearchRecords>>();
+  const loaded = ref(false),
+    progress = ref(''),
+    search = ref('');
   const tab = ref('investment-news'),
     industries = ref<RadarIndustry[]>([]),
     industryKey = ref('macro'),
@@ -270,16 +325,40 @@
   const filteredWatchlist = computed(() =>
     watchlist.value.filter((i) => !groupFilter.value || i.group === groupFilter.value),
   );
+  function safeUrl(url?: string | null) {
+    return url && /^https?:\/\//i.test(url) ? url : undefined;
+  }
+  const matches = (text: string) => text.toLowerCase().includes(search.value.toLowerCase());
+  const visibleEvents = computed(() =>
+    events.value.filter(
+      (e) => knownNumber(e.probability) && matches(e.label + ' ' + (e.originalLabel || '')),
+    ),
+  );
+  const targetCount = computed(() => industries.value.filter((i) => i.items.length).length);
+  function newsTime(value: string) {
+    const local = value.replace(' ', 'T');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(local)) return Date.parse(local + 'T00:00:00+08:00');
+    if (/^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(local)) return Date.parse(local + '+08:00');
+    return Date.parse(value);
+  }
+  function since(n: number) {
+    return Math.floor((Date.now() + 8 * 36e5) / 864e5) * 864e5 - 8 * 36e5 - (n - 1) * 864e5;
+  }
   const visibleWatchItems = computed(() => {
     const base = tab.value === 'filings' ? filings.value : stockNews.value;
-    const cutoff = days.value ? Date.now() - days.value * 864e5 : 0;
-    return base.filter(
-      (i) =>
-        (!groupFilter.value || i.group === groupFilter.value) &&
-        (!stockFilter.value || i.stockCode === stockFilter.value) &&
-        (!earningsOnly.value || /业绩|年报|季报|半年报|财报|预告/.test(i.title)) &&
-        (!days.value || !i.date || new Date(i.date).getTime() >= cutoff),
-    );
+    const cutoff = since(days.value);
+    return base
+      .filter(
+        (i) =>
+          (!groupFilter.value || i.group === groupFilter.value) &&
+          (!stockFilter.value || i.stockCode === stockFilter.value) &&
+          matches([i.title, i.stockCode, i.stockName, i.source].join(' ')) &&
+          (tab.value !== 'filings' ||
+            !earningsOnly.value ||
+            /业绩|年报|年度报告|季度报告|季报|半年报|财报|预告/.test(i.title)) &&
+          (!days.value || newsTime(i.date) >= cutoff),
+      )
+      .sort((a, b) => (newsTime(b.date) || 0) - (newsTime(a.date) || 0));
   });
   const tabs = computed(() => [
     { key: 'events', name: '事件概率', count: events.value.length },
@@ -287,23 +366,40 @@
     { key: 'stock-news', name: '公开新闻', count: stockNews.value.length },
     {
       key: 'investment-news',
-      name: 'Investment News',
+      name: '赛道资讯',
       count: industries.value.reduce((n, i) => n + i.items.length, 0),
     },
   ]);
-  const currentContext = computed<any[]>(() =>
+  const currentContext = computed(() =>
     tab.value === 'events'
-      ? events.value
+      ? visibleEvents.value.map(eventFacts)
       : tab.value === 'filings' || tab.value === 'stock-news'
-      ? visibleWatchItems.value
-      : activeIndustry.value?.items || [],
+      ? visibleWatchItems.value.map(({ stockName, stockCode, date, title, source }) => ({
+          stockName,
+          stockCode,
+          date,
+          title,
+          source,
+        }))
+      : (activeIndustry.value?.items || []).map(({ title, source, publishedAt }) => ({
+          title,
+          source,
+          publishedAt,
+        })),
   );
+  watch(groupFilter, () => {
+    stockFilter.value = '';
+  });
+  watch(tab, () => {
+    search.value = '';
+  });
+  watch([tab, industryKey, groupFilter, stockFilter, days, earningsOnly, search], () => {
+    aiResult.value = aiError.value = '';
+  });
   const halfYearRows = computed(() => {
-    const cutoff = Date.now() - halfYearDays.value * 864e5;
+    const cutoff = since(halfYearDays.value);
     return filings.value.filter(
-      (item) =>
-        /半年度报告|半年报|中期报告/.test(item.title) &&
-        (!item.date || new Date(item.date).getTime() >= cutoff),
+      (item) => /半年度报告|半年报|中期报告/.test(item.title) && newsTime(item.date) >= cutoff,
     );
   });
   const halfYearDetails = computed(() =>
@@ -342,152 +438,209 @@
           title: String(
             item.title || item.notice_title || item.news_title || item.公告标题 || '未命名信息',
           ),
-          date: String(item.date || item.notice_date || item.publish_time || item.公告日期 || ''),
+          date: String(
+            item.date ||
+              item.publishedAt ||
+              item.notice_date ||
+              item.publish_time ||
+              item.公告日期 ||
+              '',
+          ),
           source: String(item.source || item.media_name || item.文章来源 || kind),
           url: String(item.url || item.notice_url || item.article_url || ''),
         };
       });
   }
   async function loadAll(force = false) {
+    if (loading.value || aiLoading.value) return;
     loading.value = true;
-    error.value = '';
+    aiResult.value = aiError.value = error.value = '';
+    industryDigests.value = {};
+    groupFilter.value = stockFilter.value = '';
     try {
-      const [radar, macro, account] = await Promise.all([
+      const [radar, macro, account] = await Promise.allSettled([
         getNewsRadar(force),
         getMacroExpectations(),
         getAccountResearchWatchlist(),
       ]);
-      industries.value = radar.industries;
-      generatedAt.value = radar.generatedAt.replace('T', ' ').slice(0, 16);
-      partialFailures.value = radar.partialFailures || [];
-      events.value = macro.events;
-      macroStatus.value = macro.status;
-      watchlist.value = account.items;
+      const feed = radar.status === 'fulfilled' ? radar.value : null;
+      const predictions = macro.status === 'fulfilled' ? macro.value : null;
+      industries.value = feed?.industries || [];
+      generatedAt.value = formatDate(feed?.generatedAt);
+      partialFailures.value = [...(feed?.partialFailures || [])];
+      if (!feed) failed('赛道资讯');
+      events.value = predictions?.events || [];
+      macroStatus.value = predictions
+        ? {
+            ready: '已更新',
+            stale: '快照过期',
+            no_data: '无数据',
+            not_configured: '未配置',
+            error: '读取失败',
+          }[predictions.status] +
+          ' · ' +
+          formatDate(predictions.updatedAt)
+        : '读取失败';
+      if (!predictions || predictions.status === 'error') failed('Polymarket');
+      if (account.status === 'rejected') failed('账号自选股');
+      watchlist.value = account.status === 'fulfilled' ? account.value.items : [];
+      if (watchlist.value.length > 20) error.value = '当前仅加载自选列表前 20 只证券。';
       filings.value = [];
       stockNews.value = [];
       stockSnapshots.value = {};
-      void hydrateWatchlist(account.items);
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : '资讯雷达暂不可用';
+      loaded.value = true;
+      await hydrateWatchlist(watchlist.value.slice(0, 20));
     } finally {
       loading.value = false;
     }
   }
-  async function hydrateWatchlist(items: AccountResearchWatchlistItem[]) {
-    if (!items.length) return;
-    try {
-      const snapshots = await Promise.allSettled(
-        items.slice(0, 20).map((i) => getStockSnapshot(i.code)),
-      );
-      snapshots.forEach((result, index) => {
-        if (result.status !== 'fulfilled') return;
-        const stock = items[index];
-        stockSnapshots.value[stock.code] = result.value;
-        filings.value.push(...mapFeed(result.value.modules.announcements?.data, stock, '公告'));
-        stockNews.value.push(...mapFeed(result.value.modules.news?.data, stock, '新闻'));
-      });
-    } catch {
-      // Watchlist enrichment is best-effort; the main radar remains available.
-    }
+  function failed(source: string) {
+    partialFailures.value.push({ group: tab.value, source, message: '读取失败' });
   }
+  async function hydrateWatchlist(items: AccountResearchWatchlistItem[]) {
+    const snapshots = await Promise.allSettled(items.map((i) => getStockSnapshot(i.code, 'news')));
+    snapshots.forEach((result, index) => {
+      const stock = items[index];
+      if (result.status !== 'fulfilled') {
+        failed(stock.name || stock.code);
+        return;
+      }
+      stockSnapshots.value[stock.code] = result.value;
+      const { announcements, news } = result.value.modules;
+      if (!announcements || announcements.meta.status === 'error') failed(stock.code + ' 公告');
+      if (!news || news.meta.status === 'error') failed(stock.code + ' 新闻');
+      filings.value.push(...mapFeed(announcements?.data, stock, '公告'));
+      stockNews.value.push(...mapFeed(news?.data, stock, '新闻'));
+    });
+  }
+  const contextTitle = computed(() =>
+    tab.value === 'investment-news'
+      ? activeIndustry.value?.name
+      : tabs.value.find((i) => i.key === tab.value)?.name,
+  );
   async function summarize() {
-    if (!currentContext.value.length) return;
+    if (aiLoading.value || loading.value || !currentContext.value.length) return;
     controller = new AbortController();
     aiLoading.value = true;
-    aiResult.value = '';
-    aiError.value = '';
+    aiResult.value = aiError.value = '';
+    progress.value = '正在提炼' + contextTitle.value + '…';
     try {
       await streamFinancialAi(
-        `请对当前“${
-          tabs.value.find((i) => i.key === tab.value)?.name
-        }”内容批量提炼：去重合并事件，给出时间线、影响路径、受影响行业或公司、反方证据、信息缺口和后续验证点。逐条区分事实与推断，不给交易建议。`,
+        `请对“${contextTitle.value}”去重归纳，逐项列出日期、来源、影响路径、反方证据、信息缺口和后续验证点。区分事实与推断。标题不等于正文，不补造细节，事件概率仅代表市场定价，不给交易建议。`,
         currentContext.value.slice(0, 80),
-        (t) => (aiResult.value += t),
+        (text) => (aiResult.value += text),
         controller.signal,
       );
-    } catch (e) {
-      if ((e as Error).name !== 'AbortError')
-        aiError.value = e instanceof Error ? e.message : 'AI提炼失败';
+    } catch (reason) {
+      aiResult.value = '';
+      aiError.value = controller.signal.aborted
+        ? '已停止提炼。'
+        : reason instanceof Error
+        ? reason.message
+        : '提炼失败。';
     } finally {
       aiLoading.value = false;
       controller = null;
     }
   }
-  async function summarizeIndustry(industry: RadarIndustry | undefined) {
-    if (!industry?.items.length) return;
+  async function summarizeIndustry(industry?: RadarIndustry) {
+    if (aiLoading.value || loading.value || !industry?.items.length) return false;
     controller = new AbortController();
     aiLoading.value = true;
-    aiError.value = '';
+    aiResult.value = aiError.value = '';
+    progress.value = '正在提炼 ' + industry.name + '…';
     let result = '';
     try {
       await streamFinancialAi(
-        `提炼“${industry.name}”赛道今日要点3-5条。先去重同一事件，每条不超过50字，并补充影响路径、反方证据和下一验证点。只根据给定标题和来源判断，不补造正文或事实，不给交易建议。`,
-        industry.items.slice(0, 30),
+        `提炼“${industry.name}”近期要点，合并同一事件，列明日期、来源、影响路径、反方证据和下一验证点。只根据给定标题和来源判断，不补造正文或事实，不给交易建议。`,
+        industry.items
+          .slice(0, 30)
+          .map(({ title, source, publishedAt }) => ({ title, source, publishedAt })),
         (text) => {
           result += text;
-          industryDigests.value = { ...industryDigests.value, [industry.key]: result };
         },
         controller.signal,
       );
-    } catch (e) {
-      if ((e as Error).name !== 'AbortError')
-        aiError.value = e instanceof Error ? e.message : '赛道提炼失败';
+      industryDigests.value[industry.key] = result;
+      return true;
+    } catch (reason) {
+      aiError.value = controller.signal.aborted
+        ? '已停止提炼。'
+        : industry.name + ' · ' + (reason instanceof Error ? reason.message : '提炼失败。');
+      return false;
     } finally {
       aiLoading.value = false;
       controller = null;
     }
   }
   async function summarizeAllIndustries() {
-    const targets = industries.value.filter((item) => item.items.length);
+    if (bulk.value.running || aiLoading.value || loading.value) return;
+    const targets = industries.value.filter((i) => i.items.length);
     bulk.value = { running: true, done: 0, total: targets.length };
     for (const industry of targets) {
-      if (!bulk.value.running) break;
-      await summarizeIndustry(industry);
-      bulk.value = { ...bulk.value, done: bulk.value.done + 1 };
+      if (!bulk.value.running || !(await summarizeIndustry(industry))) break;
+      bulk.value.done++;
     }
-    bulk.value = { ...bulk.value, running: false };
+    bulk.value.running = false;
   }
   function cancelAi() {
+    bulk.value.running = false;
     controller?.abort();
-    bulk.value = { ...bulk.value, running: false };
+  }
+  onBeforeUnmount(cancelAi);
+  function sourceText(industry?: RadarIndustry) {
+    if (industry)
+      return industry.items
+        .map((i) =>
+          [formatDate(i.publishedAt), i.source, i.title, safeUrl(i.url)]
+            .filter(Boolean)
+            .join(' · '),
+        )
+        .join('\n');
+    if (tab.value === 'events')
+      return visibleEvents.value
+        .slice(0, 80)
+        .map((i) =>
+          [i.label, formatDate(i.history.at(-1)?.observedAt), safeUrl(i.sourceUrl)].join(' · '),
+        )
+        .join('\n');
+    return visibleWatchItems.value
+      .slice(0, 80)
+      .map((i) => [i.date, i.stockName, i.title, i.source, safeUrl(i.url)].join(' · '))
+      .join('\n');
   }
   function saveNote() {
-    localStorage.setItem(
-      `vg-radar-note-${Date.now()}`,
-      JSON.stringify({
-        tab: tab.value,
-        industry: industryKey.value,
-        text: aiResult.value,
-        savedAt: new Date().toISOString(),
-      }),
-    );
+    if (aiLoading.value || !aiResult.value) return;
+    records.value?.save({
+      title: contextTitle.value + ' · 资讯提炼',
+      text: aiResult.value,
+      sources: sourceText(tab.value === 'investment-news' ? activeIndustry.value : undefined),
+    });
   }
-  function saveIndustryNote(industry: RadarIndustry | undefined) {
-    if (!industry) return;
-    const text = industryDigests.value[industry.key];
-    if (!text) return;
-    localStorage.setItem(
-      `vg-radar-note-${Date.now()}`,
-      JSON.stringify({
-        tab: 'investment-news',
-        industry: industry.key,
-        title: `${industry.name} 今日要点`,
-        text,
-        savedAt: new Date().toISOString(),
-      }),
-    );
+  function saveIndustryNote(industry?: RadarIndustry) {
+    if (!industry || aiLoading.value) return;
+    records.value?.save({
+      title: industry.name + ' · 赛道要点',
+      text: industryDigests.value[industry.key],
+      sources: sourceText(industry),
+    });
   }
   function formatDate(v: unknown) {
     if (!v) return '—';
-    const d = new Date(String(v));
-    return Number.isNaN(d.getTime())
-      ? String(v).slice(0, 16)
-      : d.toLocaleString('zh-CN', {
+    const value = String(v);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+    const t = newsTime(value);
+    return Number.isFinite(t)
+      ? new Date(t).toLocaleString('zh-CN', {
+          timeZone: 'Asia/Shanghai',
+          year: 'numeric',
           month: '2-digit',
           day: '2-digit',
           hour: '2-digit',
           minute: '2-digit',
-        });
+          hour12: false,
+        })
+      : '—';
   }
   function categoryName(v: string) {
     return (
@@ -548,8 +701,29 @@
     line-height: 1.6;
   }
 
+  .page > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .filters input[type='search'] {
+    width: min(320px, 100%);
+    min-width: 0;
+    padding: 7px 10px;
+    border: 1px solid var(--hair);
+    border-radius: 6px;
+    background: var(--paper);
+    color: var(--ink);
+  }
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
   .actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
   }
 
@@ -884,6 +1058,11 @@
     .filters {
       flex-direction: column;
       align-items: stretch;
+    }
+
+    .main-tabs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .event-grid {

@@ -169,3 +169,86 @@ def test_legacy_adapter_uses_only_configured_feed_events(
     assert len(events) == 1
     assert events[0].event_id == "negative-gdp-growth-2026"
     assert events[0].current_probability_pct == Decimal("4")
+
+
+def test_event_only_http_read_skips_meeting_archive_and_preserves_full_contract(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app import research_routes
+    from app.auth import Principal, require_principal
+
+    calls = []
+    document = {
+        "schemaVersion": "1.0",
+        "status": "ready",
+        "source": "platform-data",
+        "updatedAt": "2026-12-18T16:00:00Z",
+        "events": [{"id": "one", "label": "Event", "category": "macro", "probability": 0}],
+    }
+
+    def read(path):
+        calls.append(path)
+        if path.endswith("fomc-meetings.json"):
+            return {"status": "stale", "meetings": []}
+        return document
+
+    monkeypatch.setattr(macro, "read_local_json", read)
+    monkeypatch.setattr(
+        research_routes,
+        "_macro_expectation_provider",
+        MacroResearchProvider(timeout_seconds=1, user_agent="test"),
+    )
+    app = FastAPI()
+    app.include_router(research_routes.router)
+    app.dependency_overrides[require_principal] = lambda: Principal("alice", ("ceo",), "session")
+    url = "/api/v1/research/macro/expectations"
+    with TestClient(app) as client:
+        small = client.get(url, params={"include_fomc": "false"})
+        assert small.status_code == 200
+        assert calls == ["public/v1/macro/expectations.json"]
+        assert "fomcStatus" not in small.json() and "fomcMeetings" not in small.json()
+        assert small.json()["events"][0]["history"] == []
+        assert small.json()["events"][0]["probability"] == 0
+        assert small.json()["updatedAt"] == document["updatedAt"]
+        full = client.get(url)
+        assert full.status_code == 200 and calls[-1].endswith("fomc-meetings.json")
+        assert full.json()["fomcStatus"] == "stale" and full.json()["fomcMeetings"] == []
+        assert full.json()["events"] == small.json()["events"]
+        assert full.headers["cache-control"] == small.headers["cache-control"]
+        assert "private" in small.headers["cache-control"]
+        document["schemaVersion"] = "invalid"
+        calls.clear()
+        previous = client.get(url, params={"include_fomc": "false"}).json()
+        assert previous["status"] == "stale" and previous["events"] == small.json()["events"]
+        assert calls == ["public/v1/macro/expectations.json"] and "fomcStatus" not in previous
+        assert client.get(url, params={"include_fomc": "maybe"}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("local_data_not_found:meetings", "not_configured"),
+        ("local_data_unavailable:meetings", "error"),
+        ("unexpected_status", "error"),
+    ],
+)
+def test_meeting_errors_are_distinct_from_an_absent_archive(monkeypatch, failure, expected):
+    def read(path):
+        if path.endswith("fomc-meetings.json"):
+            if failure == "unexpected_status":
+                return {"status": "invalid", "meetings": []}
+            raise ResearchProviderError(failure)
+        return {
+            "schemaVersion": "1.0",
+            "status": "ready",
+            "source": "platform-data",
+            "updatedAt": "2026-12-18T12:00:00Z",
+            "events": [{"id": "one", "label": "Event", "category": "macro", "probability": 50}],
+        }
+
+    monkeypatch.setattr(macro, "read_local_json", read)
+    provider = MacroResearchProvider(timeout_seconds=1, user_agent="test")
+    result = asyncio.run(provider.macro_expectation_contract())
+    assert result.status == "ready" and result.events[0].probability == 50
+    assert result.fomc_status == expected and result.fomc_meetings == []

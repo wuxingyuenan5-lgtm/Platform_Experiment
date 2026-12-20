@@ -85,7 +85,7 @@
     { label: '对冲基金看板', path: '/hedge-board/macro' },
     { label: '策略', path: '/strategy/index' },
     { label: '风险管理', path: '/risk/detail' },
-    { label: '金融AI分析 · 待开发', path: '/financial-ai/index' },
+    { label: '金融AI分析', path: '/financial-ai/index' },
   ];
 
   const entryItems: LandingItem[] = [
@@ -108,7 +108,7 @@
       icon: DeploymentUnitOutlined,
     },
     {
-      label: '金融AI分析 · 待开发',
+      label: '金融AI分析',
       path: '/financial-ai/index',
 
       icon: ClusterOutlined,

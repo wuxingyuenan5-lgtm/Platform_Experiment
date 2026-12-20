@@ -167,7 +167,6 @@ export const marketDetailCatalog: Record<CatalogMarketId, CatalogGroup[]> = {
         { id: 'crypto-humausd', name: 'HUMA', symbol: 'HUMAUSD', tvSymbol: 'CRYPTO:HUMAUSD' },
         { id: 'crypto-ondousd', name: 'ONDO', symbol: 'ONDOUSD', tvSymbol: 'COINBASE:ONDOUSD' },
         { id: 'crypto-plumeusd', name: 'PLUME', symbol: 'PLUMEUSD', tvSymbol: 'COINBASE:PLUMEUSD' },
-        { id: 'crypto-pepeusd', name: 'PEPE', symbol: 'PEPEUSD', tvSymbol: 'COINBASE:PEPEUSD' },
         { id: 'crypto-suiusd', name: 'SUI', symbol: 'SUIUSD', tvSymbol: 'COINBASE:SUIUSD' },
         { id: 'crypto-nearusd', name: 'NEAR', symbol: 'NEARUSD', tvSymbol: 'COINBASE:NEARUSD' },
       ],

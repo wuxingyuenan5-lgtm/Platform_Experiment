@@ -653,6 +653,100 @@ def test_hot_history_all_dates_keeps_ninety_day_totals(research_db):
     assert len(repository.read_hot_stock_history()["dates"]) == 10
 
 
+def test_layout_backfill_rolls_back_history_if_snapshot_fails(research_db, monkeypatch):
+    from app.research_data_schemas import AShareIndexHistoryPoint, AShareIndexSnapshot
+
+    run = "market-layout-fixture"
+    repository.start_refresh(run, "2026-09-07")
+    original = [{"code": "000300", "close": "4200.00"}]
+    repository.write_dataset(
+        "market_detail", original, source="fixture", run_id=run, observed_at="2026-09-07"
+    )
+    row = AShareIndexSnapshot(
+        code="000001.SZ",
+        name="000001",
+        source_symbol="sz000001",
+        history=[
+            AShareIndexHistoryPoint(
+                observed_at=datetime(2026, 9, 7).date(), close=Decimal("12.123456789")
+            )
+        ],
+    )
+
+    def fail_snapshot(*args, db, **kwargs):
+        assert db.in_transaction
+        assert db.execute(
+            "SELECT count(*) FROM research_a_share_history WHERE entity_code=?", (row.code,)
+        ).fetchone()[0] == 1
+        raise RuntimeError("snapshot failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repository, "write_dataset", fail_snapshot)
+        with pytest.raises(RuntimeError, match="snapshot failure"):
+            repository.publish_new_market_rows(run, [row])
+    assert repository.read_dataset("market_detail") == original
+    assert repository.read_index_history(row.code) == []
+    repository.publish_new_market_rows(run, [row, row])
+    assert len(repository.read_dataset("market_detail")) == 2
+    assert repository.read_index_history(row.code)[0]["close"] == "12.123456789"
+
+
+def test_choice_uses_confirmed_close_window_even_when_forced(research_db, monkeypatch):
+    # Fixture quotes are real datetime instances, even while refresh.now is controlled.
+    class Meta(type):
+        def __instancecheck__(cls, value):
+            return isinstance(value, datetime)
+
+    class Clock(datetime, metaclass=Meta):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 9, 7, 8, minute, tzinfo=UTC).astimezone(tz)
+
+    calls = []
+
+    def choice_close(day, **kwargs):
+        calls.append(day)
+        return Decimal("5393.98")
+
+    monkeypatch.setattr(refresh, "datetime", Clock)
+    monkeypatch.setattr(get_settings(), "choice_csd_enabled", True)
+    monkeypatch.setattr(refresh, "choice_daily_close", choice_close)
+    minute = 14
+    assert asyncio.run(refresh.refresh_a_share_research(force=True)) == "partial"
+    assert calls == []
+    message = repository.read_refresh_status()["message"]
+    assert "16:15" in message and "未取得801102" not in message
+    minute = 15
+    asyncio.run(refresh.refresh_a_share_research(force=True))
+    assert calls == ["2026-09-07"]
+    with connection() as db:
+        row = db.execute(
+            "SELECT close FROM research_a_share_price_history WHERE instrument_code='801102.SWI'"
+        ).fetchone()
+    assert row["close"] == "5393.98"
+
+
+def test_conflicting_full_a_limit_down_is_a_gap_without_discarding_zero(research_db):
+    asyncio.run(refresh.refresh_a_share_research(force=True))
+    for day, count in (("2030-01-02", 68), ("2030-01-03", 0)):
+        row = dict(
+            universe_key="all_a", trade_date=day, up=3000, down=2000, limit_up=23,
+            limit_down=count, source_name="fixture", definition_version="fixture",
+        )
+        repository.write_market_archive(row)
+        repository.write_market_archive({**row, "universe_key": "sh_sz_a", "limit_down": None})
+        different = {"limit_down": 0} if count else {"flat": 100}
+        assert repository.write_market_archive({**row, **different}) == "conflict"
+    result = repository.read_dashboard().market_history[-2:]
+    assert [r.all_a_limit_down for r in result] == [None, 0]
+    assert [r.all_a_limit_up for r in result] == [23, 23]
+    with connection() as db:
+        assert db.execute(
+            "SELECT limit_down FROM research_a_share_market_archive "
+            "WHERE universe_key='all_a' AND trade_date='2030-01-02'"
+        ).fetchone()[0] == 68
+
+
 def test_chart_projects_full_a_limits_independently_of_sh_sz_counts(research_db):
     asyncio.run(refresh.refresh_a_share_research(force=True))
     for universe, up, down, limit_up, limit_down in [

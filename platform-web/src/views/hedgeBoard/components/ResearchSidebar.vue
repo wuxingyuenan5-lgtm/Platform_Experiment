@@ -1,5 +1,5 @@
 <template>
-  <nav class="research-sidebar" :aria-label="`${label}专题`">
+  <nav ref="nav" class="research-sidebar" :aria-label="`${label}专题`">
     <button
       type="button"
       class="sidebar-toggle"
@@ -43,9 +43,11 @@
   </nav>
 </template>
 <script setup lang="ts">
+  import { ref, watch } from 'vue';
   import { useRoute, RouterLink } from 'vue-router';
+  import { useResizeObserver } from '@vueuse/core';
 
-  withDefaults(
+  const props = withDefaults(
     defineProps<{
       items: Array<{
         key: string;
@@ -62,6 +64,19 @@
   );
   const emit = defineEmits<{ toggle: [] }>();
   const route = useRoute();
+  const nav = ref<HTMLElement>();
+  function revealActive() {
+    const bar = nav.value;
+    if (!bar || bar.scrollWidth <= bar.clientWidth) return;
+    const active = bar.querySelector('[aria-current="page"]')?.getBoundingClientRect();
+    if (!active) return;
+    const bounds = bar.getBoundingClientRect();
+    if (active.left < bounds.left || active.right > bounds.right) {
+      bar.scrollLeft += active.left - bounds.left - (bar.clientWidth - active.width) / 2;
+    }
+  }
+  useResizeObserver(nav, revealActive);
+  watch(() => props.active, revealActive, { flush: 'post' });
 </script>
 <style scoped>
   .research-sidebar {

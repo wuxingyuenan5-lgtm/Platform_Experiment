@@ -1,6 +1,11 @@
 <template>
   <LayoutLockPage />
-  <BackTop v-if="getUseOpenBackTop" :target="getTarget" />
+  <BackTop
+    v-if="getUseOpenBackTop"
+    class="layout-back-top"
+    aria-label="返回顶部"
+    :target="getTarget"
+  />
   <SettingDrawer
     v-if="getIsFixedSettingDrawer && (!getShowMultipleTab || getFullContent)"
     :class="prefixCls"
@@ -54,6 +59,12 @@
 </script>
 <style lang="less">
   @prefix-cls: ~'@{namespace}-setting-drawer-feature';
+
+  @media (max-width: 540px) {
+    #app:has(.home-dashboard .series-table) .layout-back-top {
+      inset-inline-end: 4px;
+    }
+  }
 
   .@{prefix-cls} {
     display: flex;

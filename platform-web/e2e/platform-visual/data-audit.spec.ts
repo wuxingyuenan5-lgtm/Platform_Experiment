@@ -23,10 +23,8 @@ test('data audit reads persisted backend evidence, filters and reports read fail
   await expect(page.getByRole('dialog')).toBeHidden();
   await page.screenshot({ path: test.info().outputPath('data-audit-desktop.png') });
   await page.setViewportSize({ width: 390, height: 844 });
-  const mobileMenuClose = page.locator('.ant-drawer-close');
-  await expect(mobileMenuClose).toBeVisible();
-  await mobileMenuClose.click();
-  await expect(mobileMenuClose).not.toBeVisible();
+  await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
+  await expect(page.locator('.ant-drawer-mask')).toBeHidden();
   await expect(page.getByRole('button', { name: '刷新结果' })).toBeVisible();
   await expect(page.getByText('检查项与证据', { exact: true })).toBeVisible();
   for (const stat of await page.locator('.audit-stat').all())
@@ -152,6 +150,20 @@ test('shared source drilldown, comparison and favorite retain both series', asyn
   await expect(page.getByRole('button', { name: '查看证据' })).toHaveCount(3);
   await page.getByRole('button', { name: '合并同源问题' }).click();
   const search = page.getByPlaceholder('搜索数据集、模块或问题');
+  await search.fill('数字资产价格');
+  await expect(page.getByText('fixture1', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /^图\s*表$/ }).click();
+  const directChart = page.getByRole('dialog').filter({ hasText: '指标详情' });
+  await expect(directChart.locator('footer')).toContainText('数字资产价格');
+  await directChart.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(directChart).toBeHidden();
+  await page.getByLabel('数据优先级').selectOption('P2');
+  await expect(page.getByRole('button', { name: /暂时观察\s*0/ })).toBeVisible();
+  await expect(page.getByText('没有符合筛选条件的检查项')).toBeVisible();
+  await page.getByRole('button', { name: '清空筛选' }).click();
+  await expect(search).toHaveValue('');
+  await expect(page.getByLabel('数据优先级')).toHaveValue('');
+  await expect(page.getByText('同源报价', { exact: true })).toBeVisible();
   await search.fill('backfill_btc_treasury_history');
   await page.getByRole('button', { name: '查看证据', exact: true }).click();
   const imported = page.locator('.audit-evidence .lineage');
@@ -200,4 +212,76 @@ test('shared source drilldown, comparison and favorite retain both series', asyn
   await expect(page.locator('.workspace')).toContainText('宏观利率 / 数字资产价格');
   await expect(page.locator('.workspace footer')).toContainText('最新观测 2026-12-11');
   expect(errors).toEqual([]);
+});
+
+test('audit pagination retains page size and an open check follows its own refreshed evidence', async ({
+  page,
+}) => {
+  const checkedAt = '2026-12-13T04:00:00Z';
+  const checks = Array.from({ length: 42 }, (_, i) => ({
+    key:
+      i >= 40
+        ? 'artifact.crypto.btc_treasury_coinstats_sample' + (i === 41 ? '_cost' : '')
+        : 'check.' + i,
+    name: i >= 40 ? '同一公司' : '报价复核 ' + i,
+    group: '宏观',
+    status: 'healthy',
+    checkedAt,
+    message: '初次核对',
+    evidence: { rows: i, frequency: i >= 40 ? 'collected_disclosure_snapshot' : 'daily' },
+  }));
+  const report = {
+    checkedAt,
+    checks,
+    summary: { healthy: checks.length },
+    issueCount: 0,
+    alerts: [],
+  };
+  await page.route('**/api/v1/risk/data-audit', (route) => route.fulfill({ json: report }));
+  await page.goto('/#/login');
+  await page.getByPlaceholder('请输入账号').fill('e2e_ceo');
+  await page.getByPlaceholder('请输入密码').fill(process.env.E2E_SHARED_PASSWORD!);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(page).not.toHaveURL(/\/login(?:\?|$)/);
+  await page.goto('/#/risk/data-audit');
+  const panel = page.locator('.audit-panel').first();
+  const details = panel.getByRole('button', { name: '查看证据' });
+  await expect(details).toHaveCount(15);
+  await panel.locator('.ant-pagination-options-size-changer .ant-select-selector').click();
+  await panel.locator('.ant-select-item-option').filter({ hasText: /^20\D/ }).click();
+  await expect(details).toHaveCount(20);
+  await panel.locator('.ant-pagination-item-2').click();
+  await expect(panel.getByText('check.20', { exact: true })).toBeVisible();
+  await panel.getByPlaceholder('搜索数据集、模块或问题').fill('报价复核');
+  await expect(panel.getByText('check.0', { exact: true })).toBeVisible();
+  await expect(details).toHaveCount(20);
+
+  // Let a pending refresh complete after the evidence dialog is opened.
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/v1/risk/data-audit', async (route) => {
+    await ready;
+    await route.fulfill({
+      json: {
+        ...report,
+        checks: [...checks.slice(1), { ...checks[0], message: '原检查项已更新' }],
+      },
+    });
+  });
+  await page.getByRole('button', { name: '刷新结果' }).click();
+  await details.first().click();
+  const evidence = page.locator('.audit-evidence');
+  await expect(evidence).toContainText('初次核对');
+  release();
+  await expect(evidence).toContainText('原检查项已更新');
+  await expect(evidence).toContainText('报价复核 0');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await panel.getByPlaceholder('搜索数据集、模块或问题').fill('同一公司');
+  await expect(panel.getByText('同一公司 · BTC 持仓量', { exact: true })).toBeVisible();
+  await expect(panel.getByText('同一公司 · BTC 平均成本', { exact: true })).toBeVisible();
+  await panel.getByPlaceholder('搜索数据集、模块或问题').fill('平均成本');
+  await expect(details).toHaveCount(1);
+  await details.click();
+  await expect(evidence).toContainText('同一公司 · BTC 平均成本');
+  await expect(evidence).toContainText('历史记录 41 条');
 });

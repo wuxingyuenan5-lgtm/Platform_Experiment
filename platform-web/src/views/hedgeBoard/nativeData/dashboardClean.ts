@@ -361,17 +361,11 @@ export const marketCycleWidgets = {
   crypto: [
     localChart(
       'Bitcoin 减半周期表现',
-      'Blockchain.com · 四次减半日价格归一为 100',
+      '平台历史行情 · 各轮减半日归一为 100',
       'crypto-halving-cycles',
       {
         height: 480,
         sourceUrl: 'https://www.coinglass.com/pro/i/bitcoin-price-performance-since-halving',
-        referenceLinks: [
-          {
-            label: '价格数据',
-            href: 'https://www.blockchain.com/explorer/charts/market-price',
-          },
-        ],
       },
     ),
   ],
@@ -762,7 +756,7 @@ export const researchModules: ResearchModule[] = [
         widgets: [
           withReferenceLinks(
             {
-              ...localChart('VIX 波动率', 'Cboe VIX via FRED', 'macro-vix', {
+              ...localChart('VIX 波动率', 'Cboe Global Indices', 'macro-vix', {
                 height: 360,
               }),
               sourceUrl: undefined,

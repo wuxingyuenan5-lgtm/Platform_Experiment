@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -140,3 +142,102 @@ def test_completion_url_matches_reference_compatible_endpoint_logic(
 ) -> None:
     parsed = TypeAdapter(HttpUrl).validate_python(base_url)
     assert _completion_url(parsed) == expected
+
+
+@pytest.mark.parametrize(
+    ("chunks", "event"),
+    [
+        (["content", "[DONE]"], "done"),
+        (["content"], "error"),
+        (["[DONE]"], "error"),
+        (["content", "bad-json", "[DONE]"], "error"),
+        (["content", '{"error":{"message":"upstream private"}}', "[DONE]"], "error"),
+        (["content", '{"choices":[{"finish_reason":"length"}]}', "[DONE]"], "error"),
+    ],
+)
+def test_stream_requires_nonempty_complete_reply(monkeypatch, chunks, event):
+    deploy = (HttpUrl("https://example.com"), "test", "demo")
+    monkeypatch.setattr(financial_ai_routes, "_deployment_configuration", lambda: deploy)
+
+    def respond(request):
+        assert request.url.host == "example.com"
+        lines = [
+            '{"choices":[{"delta":{"content":"ok"}}]}' if raw == "content" else raw
+            for raw in chunks
+        ]
+        return httpx.Response(200, text="".join("data: " + line + "\n\n" for line in lines))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    payload = financial_ai_routes.AiChatRequest(
+        connection=AiConnection(), prompt="check", context="{}"
+    )
+
+    async def collect():
+        return [json.loads(raw) async for raw in financial_ai_routes._chat_stream(payload)]
+
+    result = asyncio.run(collect())
+    assert result[-1]["type"] == event
+    assert "upstream private" not in str(result)
+    assert all(chunk["type"] == "delta" for chunk in result[:-1])
+
+
+@pytest.mark.parametrize("period", ["60m", "week", "month", "day"])
+def test_stock_time_and_daily_change_do_not_mix_bar_periods(monkeypatch, period):
+    def respond(request):
+        assert request.url.path.endswith("600000.SS")
+        quote = {field: [9, 10] for field in ("open", "high", "low", "close", "volume")}
+        return httpx.Response(
+            200,
+            json={
+                "chart": {
+                    "result": [
+                        {
+                            "meta": {
+                                "regularMarketPrice": 10,
+                                "regularMarketTime": 1767229200,
+                                "chartPreviousClose": 1,
+                            },
+                            "timestamp": [1767225600, 1767229200],
+                            "indicators": {"quote": [quote]},
+                        }
+                    ]
+                }
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    result = asyncio.run(financial_ai_routes.global_stock("600000", period))
+    assert result["quotedAt"] == "2026-01-01T01:00:00+00:00"
+    if period == "60m":
+        assert result["chart"][0]["time"] != result["chart"][1]["time"]
+    if period == "day":
+        assert result["previousClose"] == 9
+    else:
+        assert result["previousClose"] is None and result["changePct"] is None
+        assert result["dayHigh"] is None and result["open"] is None
+
+
+def test_radar_atom_and_rss_dates_links_and_unknown_times():
+    doc = """<feed>
+    <entry><title>First</title><updated>2026-01-01T08:00:00+08:00</updated>
+    <link rel="alternate" href="/first"/><link rel="self" href="ignored" /></entry>
+    <item><title>Second</title><pubDate>Thu, 01 Jan 2026 00:00:00 GMT</pubDate>
+    <link>https://example.org/second</link></item>
+    <item><title>Third</title><link>javascript:void(0)</link></item>
+    </feed>"""
+
+    async def load():
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, text=doc))
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await financial_ai_routes._feed(
+                client, "macro", "source", "https://example.org/feed"
+            )
+
+    _, items, error = asyncio.run(load())
+    assert error is None
+    assert items[0]["publishedAt"] == items[1]["publishedAt"] == "2026-01-01T00:00:00+00:00"
+    assert items[0]["url"] == "https://example.org/first"
+    assert items[1]["url"] == "https://example.org/second"
+    assert items[2]["publishedAt"] == "—" and not items[2]["url"]

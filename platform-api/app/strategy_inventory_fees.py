@@ -1,11 +1,10 @@
 """Daily observations of the archived XAUUSD+ contract specification."""
 
-import json
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
+from app import strategy_research_repository as repository
 from app.strategy_cross_spread_sessions import utc_open
-from app.strategy_research_database import read_only_connection
 
 SYMBOL = "XAUUSD+"
 KIND = "mt5_inventory_fee"
@@ -87,23 +86,8 @@ def rollover_basis(event, observed):
 
 
 def write_inventory_fees(db, observations):
-    db.executemany(
-        "INSERT INTO research_strategy_projection VALUES(?,?,?,?) "
-        "ON CONFLICT(kind,entity,at_ms) DO UPDATE SET payload_json=excluded.payload_json "
-        "WHERE json_extract(excluded.payload_json,'$.observedAt') > "
-        "json_extract(research_strategy_projection.payload_json,'$.observedAt') "
-        "OR (json_extract(excluded.payload_json,'$.observedAt') = "
-        "json_extract(research_strategy_projection.payload_json,'$.observedAt') "
-        "AND json_type(excluded.payload_json,'$.settlesAt')='integer' "
-        "AND json_type(research_strategy_projection.payload_json,'$.settlesAt') IS NULL)",
-        [(KIND, SYMBOL, stamp, json.dumps(row, separators=(",", ":"))) for stamp, row in observations],
-    )
+    repository.upsert_inventory_fees(db, KIND, SYMBOL, observations)
 
 
 def inventory_fee_history(since=0):
-    with read_only_connection() as db:
-        return [json.loads(payload) for (payload,) in db.execute(
-            "SELECT payload_json FROM research_strategy_projection "
-            "WHERE kind=? AND entity=? AND at_ms>=? ORDER BY at_ms DESC",
-            (KIND, SYMBOL, since),
-        )]
+    return repository.list_inventory_fees(KIND, SYMBOL, since)

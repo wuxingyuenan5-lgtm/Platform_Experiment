@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal
@@ -66,6 +67,18 @@ class FomcMeeting(ResearchApiModel):
     source_url: str
     outcomes: list[FomcOutcome]
 
+    @field_validator("expiry_at", "updated_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("FOMC timestamps must include a timezone")
+        return value
+
+
+class _FomcArchive(ResearchApiModel):
+    status: MacroExpectationFeedStatus
+    meetings: list[FomcMeeting]
+
 
 class MacroExpectationFeedResponse(ResearchApiModel):
     status: MacroExpectationFeedStatus
@@ -99,15 +112,27 @@ class MacroResearchProvider:
     def _with_fomc(self, contract: MacroExpectationFeedResponse) -> MacroExpectationFeedResponse:
         try:
             document = read_local_json("public/v1/macro/fomc-meetings.json")
-            contract.fomc_meetings = [FomcMeeting.model_validate(item) for item in document.get("meetings", [])]
-            contract.fomc_status = document.get("status", "not_configured")
-        except ResearchProviderError:
-            contract.fomc_status = "not_configured"
+            archive = _FomcArchive.model_validate(document)
+            contract.fomc_meetings = archive.meetings
+            contract.fomc_status = archive.status
+        except ResearchProviderError as exc:
+            contract.fomc_status = (
+                "not_configured" if str(exc).startswith("local_data_not_found:") else "error"
+            )
         except (ValueError, TypeError):
             contract.fomc_status = "error"
         return contract
 
-    async def macro_expectation_contract(self) -> MacroExpectationFeedResponse:
+    async def macro_expectation_contract(
+        self, *, include_fomc: bool = True
+    ) -> MacroExpectationFeedResponse:
+        contract = self._read_events()
+        if not include_fomc:
+            return contract
+        # The independent meeting archive can contain hundreds of thousands of points.
+        return await asyncio.to_thread(self._with_fomc, contract)
+
+    def _read_events(self) -> MacroExpectationFeedResponse:
         try:
             document = read_local_json("public/v1/macro/expectations.json")
             if str(document.get("schemaVersion") or "") != "1.0":
@@ -118,22 +143,22 @@ class MacroResearchProvider:
                 raise ResearchProviderError("macro_expectation_feed_ready_without_events")
             if contract.status in {"ready", "stale"} and contract.events:
                 self._last_known_good = contract.model_copy(deep=True)
-            return self._with_fomc(contract)
+            return contract
         except Exception as exc:
             if self._last_known_good is not None:
                 stale = self._last_known_good.model_copy(deep=True)
                 stale.status = "stale"
-                return self._with_fomc(stale)
+                return stale
             if isinstance(exc, ResearchProviderError) and str(exc).startswith(
                 "local_data_not_found:"
             ):
-                return self._with_fomc(MacroExpectationFeedResponse(
+                return MacroExpectationFeedResponse(
                     status="not_configured",
                     source="local macro expectation feed",
                     updated_at=datetime.now(UTC),
                     source_url="https://polymarket.com/markets",
                     events=[],
-                ))
+                )
             if isinstance(exc, ResearchProviderError):
                 raise
             raise ResearchProviderError(
@@ -146,7 +171,7 @@ class MacroResearchProvider:
     ) -> list[MacroExpectationEvent]:
         """Compatibility adapter for the pre-Phase-1A research service."""
 
-        contract = await self.macro_expectation_contract()
+        contract = await self.macro_expectation_contract(include_fomc=False)
         if contract.status not in {"ready", "stale"}:
             return []
 

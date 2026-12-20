@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import re
 
-from app.database_connection import read_only_connection
+from app.research_market_layout_repository import read_ashare_collection_rows
 from app.research_provider_a_share import MARKET_DETAIL_DEFINITIONS
 
 _BUILTIN = {row[0]: row for row in MARKET_DETAIL_DEFINITIONS}
@@ -58,13 +57,7 @@ def resolve_layout_instrument(row: dict) -> tuple[str, str, str] | None:
 
 def market_detail_definitions() -> tuple[tuple[str, str, str], ...]:
     definitions = dict(_BUILTIN)
-    with read_only_connection() as db:
-        layouts = db.execute(
-            "SELECT DISTINCT groups_json FROM user_research_market_layouts WHERE market_id='aShare'"
-        ).fetchall()
-    for layout in layouts:
-        for group in json.loads(layout["groups_json"] or "null") or []:
-            for row in group.get("rows", []):
-                if instrument := resolve_layout_instrument(row):
-                    definitions.setdefault(instrument[0], instrument)
+    for row in read_ashare_collection_rows():
+        if instrument := resolve_layout_instrument(row):
+            definitions.setdefault(instrument[0], instrument)
     return tuple(definitions.values())

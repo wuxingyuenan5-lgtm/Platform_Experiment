@@ -22,8 +22,9 @@
         }}</button>
       </div>
       <p class="halving-note"
-        >减半日 = 100 · UTC 日度价格（多交易所均价） · Blockchain.com · 资料截至 {{ cutoff
-        }}{{ stale ? ' · 待更新' : '' }}</p
+        >减半日 = 100 · 截至 {{ cutoff }}{{ stale ? ' · 待更新' : '' }}<br />
+        2020、2024 周期采用平台归档的币安 BTC/USDT 现货 UTC 日收盘价。2012、2016
+        周期保留历史美元均价，各轮独立计算。</p
       >
       <div class="halving-layout">
         <div ref="plotHost" class="halving-main">
@@ -133,13 +134,9 @@
                 v-show="!hiddenCycles.has(cycle.seriesId)"
               >
                 <td
-                  ><a
-                    :href="cycle.blockUrl"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    :style="{ color: colors[index] }"
-                    >{{ cycle.label }}</a
-                  ></td
+                  ><span :title="cycle.blockLabel" :style="{ color: colors[index] }">{{
+                    cycle.label
+                  }}</span></td
                 >
                 <td data-label="对应日期">{{ pointAt(cycle)?.date ?? '—' }}</td>
                 <td data-label="累计涨跌">{{
@@ -178,7 +175,7 @@
   interface Cycle extends MacroDashboardSeries {
     points: CyclePoint[];
     byDay: Map<number, CyclePoint>;
-    blockUrl: string;
+    blockLabel: string;
   }
   const plotHost = ref<HTMLElement | null>(null);
   const { width } = useElementSize(plotHost);
@@ -259,19 +256,13 @@
     () => void reveal(cycles.value.reduce((sum, cycle) => sum + cycle.points.length, 0)),
     { flush: 'post' },
   );
-  const cutoff = computed(
-    () =>
-      cycles.value
-        .map((c) => c.asOf ?? '')
-        .sort()
-        .at(-1) || '—',
-  );
   const stale = computed(() => cycles.value.some((c) => c.isStale));
   const ongoingPoint = computed(() =>
     cycles.value
       .find((cycle) => cycle.seriesId === 'btc_halving_2024')
       ?.points.findLast(({ value }) => value != null),
   );
+  const cutoff = computed(() => ongoingPoint.value?.date || '—');
   function compareOngoing() {
     const point = ongoingPoint.value;
     if (!point) return;
@@ -455,7 +446,7 @@
           label: `${baseDate?.slice(0, 4)} 周期`,
           points,
           byDay: new Map(points.map((point) => [point.day, point])),
-          blockUrl: `https://www.blockchain.com/explorer/blocks/btc/${height}`,
+          blockLabel: `减半区块 ${height} · ${baseDate} UTC`,
         };
       });
       if (firstLoad && ongoingPoint.value) {
@@ -569,6 +560,7 @@
     position: absolute;
     inset: 0;
     z-index: 1;
+    width: 100%;
     height: 100%;
     stroke: #a2b9dc;
     pointer-events: none;

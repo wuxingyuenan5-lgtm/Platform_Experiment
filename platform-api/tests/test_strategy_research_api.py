@@ -135,7 +135,8 @@ def test_funding_analysis_windows_pair_only_matching_prices_and_keep_borrow_miss
     url = "/api/v1/research/strategies/funding/analysis"
     groups = client.get(url).json()["data"]["groups"]
     assert [group["label"] for group in groups] == ["主流加密", "商品", "美股及ETF", "A股相关"]
-    assert sum(len(group["symbols"]) for group in groups) == 16
+    assert sum(len(group["symbols"]) for group in groups) == 17
+    assert "PAXG" in {row["symbol"] for row in groups[1]["symbols"]}
     assert client.get(url, params={"symbol": "UNKNOWN"}).status_code == 422
     stamp = (int(datetime.now(UTC).timestamp() * 1000) // DAY_MS - 1) * DAY_MS
     with connection() as db:
@@ -313,6 +314,80 @@ def test_get_does_not_migrate_or_backfill(client, monkeypatch):
     for url in ["catalog", "data-status", "funding/board", "pairs/funding-btc/latest"]:
         assert client.get("/api/v1/research/strategies/" + url).status_code == 200
     assert client.get("/api/v1/research/strategies/funding/board?venue=OKX").status_code == 422
+
+
+def test_price_revision_requires_a_verified_overlap():
+    from app.strategy_research_series import Deriver
+
+    d = Deriver()
+    bar = ["60000", "100", "105", "99", "102"]
+    payload = dict(symbol="BTCUSDT", category="spot", priceType="trade", intervalMs="60000",
+                   requestedFromMs="60000", response=dict(retCode=0, time=120100, result=dict(
+                       list=[bar], symbol="BTCUSDT", category="spot")))
+    event = dict(kind="price_history", stream="bybit:spot:BTCUSDT:trade:1m",
+                 runtimeReceivedAt="2026-12-19T00:01:00+00:00", eventId="p:1", payload=payload)
+    first = d.consume(event)[0]
+    bar[4] = "104"
+    assert d.consume(event)[0]["quality"] == ["history_revision"]
+    payload["recheckThroughMs"] = "60000"
+    assert d.consume(event)[0]["quality"] == ["history_revision"]
+    payload["response"]["time"] = 180050
+    assert d.consume(dict(event, quality=["source_window_invalid"]))[0]["quality"]
+    fixed = d.consume(event)[0]
+    assert not fixed["quality"] and fixed["replacesRevision"] == first["revision"]
+    assert d.consume(event) == []
+
+
+def test_observed_scan_only_fills_absent_indication(client):
+    from app.strategy_research_projection import read_projection
+    from app.strategy_research_routes import aggregate_funding_indications
+
+    t = datetime.now(UTC).replace(second=0, microsecond=0)
+    stamp = int(t.timestamp() * 1000)
+    item = dict(symbol="BTCUSDT", fundingRate="0", nextFundingTime=str(stamp + 60000))
+    scan = dict(kind="market_scan", stream="bybit:scan", eventId="c:1", quoteScope="public",
+                runtimeReceivedAt=t.isoformat(), payload=dict(linearTickers={
+                    "time": stamp, "retCode": 0, "result": {"list": [item]}}))
+    ws = dict(kind="bybit_message", stream="bybit:linear:tickers.BTCUSDT", eventId="c:2",
+              quoteScope="public", runtimeReceivedAt=(t + timedelta(seconds=1)).isoformat(),
+              payload=dict(type="snapshot", topic="tickers.BTCUSDT",
+                           data=dict(item, fundingRate=".01")))
+    after = None
+    for i, e in enumerate([scan, ws, dict(scan, eventId="c:3",
+            runtimeReceivedAt=(t + timedelta(seconds=5)).isoformat()),
+            dict(scan, eventId="c:4", runtimeReceivedAt=(t + timedelta(seconds=61)).isoformat())]):
+        publish(dict(schemaVersion="market-events.v1", after=after, nextCursor=e["eventId"],
+                     events=[e], capture={}))
+        after = e["eventId"]
+        points = aggregate_funding_indications(read_projection("funding_minute","BTCUSDT"), 60000)
+        assert len(points) == 1
+        assert points[0]["rate"] == ("0" if i == 0 else ".01")
+        expected = "bybit_funding_scan" if i == 0 else "bybit_funding_indication"
+        assert points[0]["source"] == expected
+
+
+def test_expired_ws_at_settlement_does_not_hide_current_scan(client):
+    from app.strategy_research_projection import read_projection
+    from app.strategy_research_routes import aggregate_funding_indications
+
+    t = datetime.now(UTC).replace(second=0, microsecond=0)
+    stamp = int(t.timestamp() * 1000)
+    current = dict(symbol="BTCUSDT", fundingRate="0", nextFundingTime=str(stamp + 60000))
+    previous = dict(current, fundingRate=".001", nextFundingTime=str(stamp))
+    scan = dict(kind="market_scan", stream="bybit:scan", eventId="q:1", quoteScope="public",
+                runtimeReceivedAt=t.isoformat(), payload=dict(linearTickers={
+                    "time": stamp, "retCode": 0, "result": {"list": [current]}}))
+    expired = dict(kind="bybit_message", stream="bybit:linear:tickers.BTCUSDT", eventId="q:2",
+                   quoteScope="public", runtimeReceivedAt=(t + timedelta(seconds=1)).isoformat(),
+                   payload=dict(type="snapshot", topic="tickers.BTCUSDT", data=previous))
+    publish(dict(schemaVersion="market-events.v1", after=None, nextCursor="q:2",
+                 events=[scan, expired], capture={}))
+    for kind in ("funding_minute", "funding_latest"):
+        rows = read_projection(kind, "BTCUSDT")
+        points = aggregate_funding_indications(rows, 60000)
+        assert len(points) == 1
+        assert points[0]["source"] == "bybit_funding_scan"
+        assert points[0]["rate"] == "0"
 
 
 def test_native_funding_settlement_revision_and_ticker_delta(client):

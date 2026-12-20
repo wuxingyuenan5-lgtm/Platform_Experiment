@@ -80,7 +80,7 @@
     { key: 'capital', label: '资金面', short: '资金' },
     { key: 'derivatives', label: '衍生品', short: '衍生品' },
     { key: 'limit-board', label: '打板信息', short: '打板' },
-    { key: 'timing-radar', label: '择时雷达', short: '择时', pending: true },
+    { key: 'timing-radar', label: '择时雷达', short: '择时' },
     { key: 'stocks', label: '股票池', short: '股票' },
     { key: 'hk', label: '港股观察', short: '港股' },
   ];

@@ -54,7 +54,7 @@
     type SeriesInfo,
   } from '@/api/workspace';
   import SeriesComparison from './SeriesComparison.vue';
-  import { seriesGroup } from './seriesQuality';
+  import { pickerSeries, seriesChoices } from './seriesQuality';
 
   const props = defineProps<{
     chartId?: string;
@@ -81,18 +81,21 @@
     { value: 'index', label: '基期 100' },
     { value: 'return', label: '环比变化' },
   ];
-  const option = (s: SeriesInfo) => ({
-    value: s.id,
-    label: seriesGroup(s.group) + ' · ' + s.name + (s.unit ? ' (' + s.unit + ')' : ''),
-  });
+  const primaryOptions = computed(() => seriesChoices(localSeries.value));
   const choices = computed(() =>
     (props.keys || []).flatMap((key) => {
       const s = localSeries.value.find((item) => item.seriesId === key);
-      return s ? [option(s)] : [];
+      return s ? [{ value: s.id, label: primaryOptions.value.get(s.id)?.label || s.name }] : [];
     }),
   );
+  const catalogOptions = computed(() => seriesChoices(pickerSeries(catalog.value)));
+  const primaryHistory = computed(
+    () => catalog.value.find((item) => item.id === primary.value)?.preferredId || primary.value,
+  );
   const comparisons = computed(() =>
-    catalog.value.filter((s) => s.id !== primary.value).map(option),
+    Array.from(catalogOptions.value, ([value, item]) => ({ value, label: item.label })).filter(
+      (s) => s.value !== primaryHistory.value,
+    ),
   );
   const card = computed<WorkspaceCard>(() => ({
     id: 'preview',
@@ -103,8 +106,8 @@
     end: null,
     display: 'chart',
     title: [
-      localSeries.value.find((s) => s.id === primary.value)?.name || props.title,
-      catalog.value.find((s) => s.id === secondary.value)?.name,
+      primaryOptions.value.get(primary.value)?.title || props.title,
+      secondary.value && catalogOptions.value.get(secondary.value)?.title,
     ]
       .filter(Boolean)
       .join(' / ')
@@ -121,13 +124,9 @@
     loading.value = true;
     error.value = '';
     try {
-      const byKey = new Map<string, SeriesInfo>();
-      for (const s of await loadSeriesCatalog(domain)) {
-        const key = s.seriesId ? s.group + '/' + s.seriesId : s.id;
-        if (byKey.get(key)?.id !== primary.value) byKey.set(key, s);
-      }
-      if (domain) localSeries.value = Array.from(byKey.values());
-      else catalog.value = Array.from(byKey.values());
+      const options = await loadSeriesCatalog(domain);
+      if (domain) localSeries.value = options;
+      else catalog.value = options;
       if (!primary.value) primary.value = choices.value[0]?.value || '';
       if (!primary.value) error.value = '该图表暂无可收藏的共享指标。';
     } catch {

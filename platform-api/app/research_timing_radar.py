@@ -104,7 +104,7 @@ FACTORS = (
         0,
         "倍",
         "中证 800 市净率取负，近六年标准化，以 ±1.5 截断映射到 ±1。",
-        "中证 800 PB MRQ",
+        "中证 800 PB MRQ · 平台指数估值库",
     ),
     (
         "aiae",
@@ -223,7 +223,6 @@ DAILY = {
     "turnover": series("timing_csi800_turnover", "equity"),
     "pe": series("timing_csi800_pe", "equity"),
     "pb": ("public/v1/equity/sources/choice_index_000906.json", "rows", "pb"),
-    "pbChoice": series("timing_csi800_pb"),
     "etf50": ("public/v1/etf-native/market/sh510050.json", "rows", "close"),
     "omo": series("cn_omo_7d"),
     "dr007": series("cn_dr007"),
@@ -317,7 +316,6 @@ def _read(revisions):
     monthly = {key: load(source) for key, source in MONTHLY.items()}
     monthly["cpiLevel"] = chain_price_level(monthly.pop("cpiMom"))
     calendar = sorted(daily["benchmark"].keys() | daily["price"].keys())
-    daily["pb"].update(daily.pop("pbChoice"))
     for key in ("chinaCds", "citiRai"):
         daily[key] = next_session_values(calendar, daily[key])
     # Historical quarter publication vintages are absent. Keep a six-month

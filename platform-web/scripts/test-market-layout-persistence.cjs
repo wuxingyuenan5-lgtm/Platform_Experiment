@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const ts = require('typescript');
+const axios = require('axios');
 const vue = require('vue');
 const createLoader = require('./load-strategy-module.cjs');
 const { parse, compileScript } = require('vue/compiler-sfc');
@@ -15,8 +16,9 @@ function mountPanel(api) {
   const user = vue.reactive({ getUserInfo: { userId: 'alice' } });
   const cleanups = [];
   const mocks = {
-    vue: { ...vue, inject: () => null, onMounted() {}, onBeforeUnmount(fn) { cleanups.push(fn); } },
+    vue: { ...vue, inject: () => null, onMounted() {}, onDeactivated() {}, onBeforeUnmount(fn) { cleanups.push(fn); } },
     '@/api/hedgeResearch': api,
+    '@/hooks/web/chartMotion': { useChartReveal: () => () => {} },
     '@/store/modules/user': { useUserStore: () => user },
   };
   const load = createLoader(mocks);
@@ -101,29 +103,32 @@ test('version conflict reloads the account list and never retries a stale replac
 
 
 test('research writes restore missing in-memory CSRF after reload and fail closed', async () => {
-  const source = fs.readFileSync(path.resolve(__dirname, '../src/api/hedgeResearch.ts'), 'utf8');
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  let interceptor, token = '', refreshes = 0, fail = false;
-  const client = { interceptors: { request: { use(fn) { interceptor = fn; } }, response: { use() {} } } };
-  const module = { exports: {} };
-  new Function('require', 'module', 'exports', code)((name) => {
-    if (name === 'axios') return { default: { create: () => client } };
-    if (name === '@/api/platform/userSystem') return {
-      getUserSystemCsrfToken: () => token,
-      async getCurrentAuthentication() { refreshes++; if (fail) throw new Error('session expired'); token = 'current-csrf'; },
-      clearUserSystemSessionMemory() { token = ''; }, UserSystemApiError: Error,
-    };
-    if (name === './dashboardSnapshotCache') return createLoader()('src/api/dashboardSnapshotCache.ts');
-    return require(name);
-  }, module, module.exports);
-  const headers = new Map();
-  await interceptor({method:'GET',headers});
-  assert.equal(refreshes, 0);
-  await interceptor({method:'PUT',headers});
-  assert.equal(refreshes, 1);
-  assert.equal(headers.get('X-CSRF-Token'), 'current-csrf');
-  await interceptor({method:'PUT',headers});
-  assert.equal(refreshes, 1);
-  token = ''; fail = true;
-  await assert.rejects(interceptor({method:'PUT',headers:new Map()}), /session expired/);
+  const original = axios.defaults.adapter;
+  const sent = [];
+  let fail = false;
+  axios.defaults.adapter = async (config) => {
+    sent.push([config.url, config.headers.get('X-CSRF-Token')]);
+    if (fail) throw new Error('session expired');
+    const data = config.url === '/auth/me' ? { csrfToken: 'current-csrf' } : {};
+    return { config, status: 200, headers: {}, data };
+  };
+  try {
+    const load = createLoader();
+    const { getMarketLayout, saveMarketLayout } = load('src/api/hedgeResearch.ts');
+    await getMarketLayout('macro');
+    await saveMarketLayout('macro', [], 1);
+    await saveMarketLayout('macro', [], 2);
+    assert.deepEqual(sent, [
+      ['/me/research-market-layout/macro', undefined],
+      ['/auth/me', undefined],
+      ['/me/research-market-layout/macro', 'current-csrf'],
+      ['/me/research-market-layout/macro', 'current-csrf'],
+    ]);
+    load('src/api/platform/userSystem.ts').clearUserSystemSessionMemory();
+    fail = true;
+    await assert.rejects(saveMarketLayout('macro', [], 3), /session expired/);
+    assert.deepEqual(sent.slice(4), [['/auth/me', undefined]]);
+  } finally {
+    axios.defaults.adapter = original;
+  }
 });

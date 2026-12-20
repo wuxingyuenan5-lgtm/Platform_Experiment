@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
 
+from app import strategy_research_repository as repository
+
 BAR_SECONDS = 300
 BAR_MS = BAR_SECONDS * 1000
 DAY_SECONDS = 86_400
@@ -48,18 +50,9 @@ def _next_weekday(day):
 def session_edges(db, start, end):
     # Load around the requested window so a weekend can use its preceding close,
     # and an early close can be checked against the next archived session.
-    days = db.execute(
-        """
-        WITH bars AS (
-            SELECT at_ms, json_extract(payload_json,'$.nativeOpenTime') AS native
-            FROM research_strategy_projection
-            WHERE kind='mt5_research_candle' AND entity='XAUUSD+:M5' AND at_ms BETWEEN ? AND ?
-        )
-        SELECT native/86400 AS day, MIN(native), MAX(native), MIN(at_ms), MAX(at_ms), COUNT(*)
-        FROM bars WHERE typeof(native)='integer' GROUP BY day ORDER BY day
-        """,
-        (start - 4 * DAY_SECONDS * 1000, end + 4 * DAY_SECONDS * 1000),
-    ).fetchall()
+    days = repository.mt5_session_days(
+        db, start - 4 * DAY_SECONDS * 1000, end + 4 * DAY_SECONDS * 1000
+    )
     closures = []
     boundary_bars = set()
     for index, (day, first, last, first_close, last_close, count) in enumerate(days):
@@ -91,15 +84,10 @@ def session_edges(db, start, end):
             reopen_ms = min(reopen_ms, next_session[3] - BAR_MS)
         if reopen_ms <= last_close:
             continue
-        close = db.execute(
-            "SELECT json_extract(payload_json,'$.close') FROM research_strategy_projection "
-            "WHERE kind='mt5_research_candle' AND entity='XAUUSD+:M5' AND at_ms=? "
-            "AND CAST(json_extract(payload_json,'$.close') AS REAL)>0",
-            (last_close,),
-        ).fetchone()
+        close = repository.mt5_positive_close(db, last_close)
         if close is not None:
             boundary_bars.add(last_close)
-            closures.append(ClosedInterval(last_close, reopen_ms, close[0]))
+            closures.append(ClosedInterval(last_close, reopen_ms, close))
     return closures, boundary_bars
 
 

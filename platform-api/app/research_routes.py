@@ -22,6 +22,7 @@ from app.research_a_share_repository import (
     read_stock_pool,
     update_stock_pool_membership,
 )
+from app.research_barker import read_campaigns
 from app.research_cn_financing import ETF_GROUPS, broad_etfs, domestic_financing
 from app.research_cross_asset import read_cross_asset
 from app.research_cumulative_volatility import read_cumulative_volatility
@@ -34,17 +35,19 @@ from app.research_data_schemas import (
 from app.research_equity_observatory import read_equity_observatory
 from app.research_etf_observation import (
     read_flow_observation as etf_flow_observation,
+)
+from app.research_etf_observation import (
     read_observation as etf_observation,
 )
-from app.research_etf_turnover import read_turnover
 from app.research_etf_tracking import catalog as etf_catalog
 from app.research_etf_tracking import detail as etf_detail
-from app.research_mutual_funds import overview as mutual_fund_overview
-from app.research_mutual_funds import detail as mutual_fund_detail
+from app.research_etf_turnover import read_turnover
 from app.research_gold import analyst_page, read_gold
 from app.research_hk_share_refresh import refresh_hk_share_research
-from app.research_macro_narratives import read_macro_narratives
 from app.research_macro_calendar import read_macro_calendar
+from app.research_macro_narratives import read_macro_narratives
+from app.research_mutual_funds import detail as mutual_fund_detail
+from app.research_mutual_funds import overview as mutual_fund_overview
 from app.research_overseas_refresh import refresh_overseas
 from app.research_overseas_repository import (
     read_dataset_health,
@@ -153,7 +156,9 @@ def us_earnings(_: ResearchPrincipal):
 def us_price_history(symbol: str, _: ResearchPrincipal):
     from app.research_a_share_repository import read_us_price_history
 
-    return JSONResponse(read_us_price_history(symbol.upper()), headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        read_us_price_history(symbol.upper()), headers={"Cache-Control": "no-store"}
+    )
 
 
 @router.get("/equity/ai")
@@ -169,8 +174,8 @@ def cn_market_monitor(
     section: str | None = Query(default=None, pattern="^(risk|breadth|macroValue|valuation)$"),
     keys: str | None = Query(default=None, max_length=200, pattern="^[a-zA-Z0-9_,]+$"),
 ):
-    from app.research_cn_monitor import read_monitor
     from app.research_cn_context import read_context
+    from app.research_cn_monitor import read_monitor
 
     try:
         result = (
@@ -201,7 +206,9 @@ def research_topic(
 
 
 @router.get("/a-share/limit-board")
-def limit_board(_: ResearchPrincipal, date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+def limit_board(
+    _: ResearchPrincipal, date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+):
     from app.research_limit_board import get_limit_board
 
     try:
@@ -374,8 +381,8 @@ def a_share_financing(
 
 @router.get("/a-share/crowding-research")
 def a_share_crowding_research(_: ResearchPrincipal, include_market_history: bool = False):
-    from app.research_cn_crowding import read_crowding
     from app.data_audit_calendar import cached_sessions
+    from app.research_cn_crowding import read_crowding
 
     data = read_crowding()
     # Raw response manifests stay in local storage, not the chart payload.
@@ -394,7 +401,9 @@ def a_share_crowding_research(_: ResearchPrincipal, include_market_history: bool
             **data,
             "sources": sources,
             **history,
-            "calendar": calendar if include_market_history else [d for d in calendar if d >= "2018-01-01"],
+            "calendar": (
+                calendar if include_market_history else [d for d in calendar if d >= "2018-01-01"]
+            ),
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -602,9 +611,10 @@ async def stock_snapshot(
     code: str,
     response: Response,
     _: ResearchPrincipal,
+    scope: Literal["full", "news"] = "full",
 ) -> StockSnapshotResponse:
     try:
-        result = await get_stock_snapshot(code)
+        result = await get_stock_snapshot(code, news_only=scope == "news")
     except ResearchServiceError as exc:
         _raise_service_error(exc)
     _cache_header(response, 300)
@@ -795,13 +805,22 @@ async def remove_a_share_stock_pool(
     return {"data": {"ok": True, "count": count}}
 
 
+@router.get("/crypto/barker-campaigns")
+async def crypto_campaigns(_: ResearchPrincipal, response: Response) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await asyncio.to_thread(read_campaigns)
+
+
 @router.get("/macro/expectations", response_model=MacroExpectationFeedResponse)
 async def macro_expectations(
     response: Response,
     _: ResearchPrincipal,
-) -> MacroExpectationFeedResponse:
+    include_fomc: bool = True,
+) -> Response:
     try:
-        result = await _macro_expectation_provider.macro_expectation_contract()
+        result = await _macro_expectation_provider.macro_expectation_contract(
+            include_fomc=include_fomc
+        )
     except ResearchProviderError:
         result = MacroExpectationFeedResponse(
             status="error",
@@ -809,8 +828,14 @@ async def macro_expectations(
             updated_at=datetime.now(UTC),
             events=[],
         )
+    # Absent meeting fields mean this view did not request the archive, not that it failed.
+    body = await asyncio.to_thread(
+        result.model_dump_json,
+        by_alias=True,
+        exclude=None if include_fomc else {"fomc_meetings", "fomc_status"},
+    )
     _cache_header(response, 300)
-    return result
+    return Response(content=body, media_type="application/json", headers=dict(response.headers))
 
 
 @router.get("/macro/calendar", tags=["research"])
@@ -1009,6 +1034,7 @@ async def macro_fedwatch(response: Response, _: ResearchPrincipal) -> dict[str, 
                     "probabilityUnit",
                     "quoteAsOf",
                     "contractQuoteTimes",
+                    "effrInput",
                     "missingMeetings",
                 )
             },
@@ -1113,7 +1139,9 @@ def crypto_option_snapshots(
     try:
         return read_option_snapshot(kind, day, monthly=monthly)
     except (ResearchProviderError, ValueError) as exc:
-        raise HTTPException(status_code=503, detail={"code": "option_snapshot_unavailable"}) from exc
+        raise HTTPException(
+            status_code=503, detail={"code": "option_snapshot_unavailable"}
+        ) from exc
 
 
 @router.get("/crypto/iv-snapshot", tags=["research"])
@@ -1169,7 +1197,9 @@ async def crypto_iv_history(
             "coverage": {
                 "firstDate": history[0]["observedAt"] if history else None,
                 "lastDate": history[-1]["observedAt"] if history else None,
-                "missingDates": [point["observedAt"] for point in history if point.get("iv") is None],
+                "missingDates": [
+                    point["observedAt"] for point in history if point.get("iv") is None
+                ],
                 "historyType": "collected_snapshot",
             },
             "stats": stats,
@@ -1267,7 +1297,7 @@ async def treasury_weekly_snapshot_image(_: ResearchPrincipal):
 
 @router.get("/seasonality/{asset}", tags=["research"])
 async def seasonality_history(asset: str, _: ResearchPrincipal) -> dict[str, object]:
-    from app.research_seasonality import LOCAL, US, CN, read_seasonality
+    from app.research_seasonality import CN, LOCAL, US, read_seasonality
 
     if asset not in {*LOCAL, *US, *CN}:
         raise HTTPException(status_code=404, detail="Unknown seasonal asset")
@@ -1316,7 +1346,10 @@ def a_share_style_attribution(_: ResearchPrincipal):
 
 @router.get("/macro/cross-asset-screening", tags=["research"])
 async def cross_asset_screening(principal: ResearchPrincipal):
-    from app.research_cross_asset_screening import read_screening_archive, read_screening_with_workbooks
+    from app.research_cross_asset_screening import (
+        read_screening_archive,
+        read_screening_with_workbooks,
+    )
 
     read = (
         read_screening_with_workbooks
@@ -1344,12 +1377,16 @@ def reference_board(board: str, _: ResearchPrincipal):
 @router.get("/a-share/national-etf/page")
 def national_etf_page(_: ResearchPrincipal, view: Literal["etf", "futures"] = "etf"):
     from fastapi.responses import HTMLResponse
+
     from app.research_national_etf import page
 
     return HTMLResponse(
         page(view),
         headers={
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-ancestors 'self'",
+            "Content-Security-Policy": (
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                "img-src data:; connect-src 'none'; frame-ancestors 'self'"
+            ),
         },
     )

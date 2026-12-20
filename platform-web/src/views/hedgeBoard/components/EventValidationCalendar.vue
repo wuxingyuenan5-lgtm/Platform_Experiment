@@ -1,11 +1,15 @@
 <template>
-  <section class="event-calendar">
+  <section ref="panel" class="event-calendar">
     <header
-      ><div
-        ><h2>事件日历 <small class="pending-label">待开发</small></h2></div
-      ><button @click="edit()">添加事件</button></header
+      ><div><h2>事件日历</h2></div
+      ><button v-if="canSave" :disabled="loading || saving || !!draft || !loaded" @click="edit()"
+        >添加事件</button
+      ></header
     >
-    <p v-if="error" role="alert">{{ error }} <button @click="load">重新载入</button></p>
+    <p v-if="error" role="alert"
+      >{{ error }} <button :disabled="loading || saving" @click="load">重新载入</button></p
+    >
+    <p v-if="notice" role="status">{{ notice }}</p>
     <form v-if="draft" @submit.prevent="commit">
       <label>事件<input v-model.trim="draft.title" required maxlength="160" /></label>
       <label>日期<input v-model="draft.date" type="date" required /></label>
@@ -17,7 +21,12 @@
         ></label
       >
       <label
-        >来源链接<input v-model.trim="draft.sourceUrl" type="url" placeholder="https://"
+        >来源链接<input
+          v-model.trim="draft.sourceUrl"
+          type="url"
+          pattern="https?://.+"
+          maxlength="1000"
+          placeholder="https://"
       /></label>
       <label class="wide"
         >观察与判定条件<textarea
@@ -37,19 +46,40 @@
         >实际结果<textarea v-model.trim="draft.outcome" rows="2" maxlength="1800"></textarea>
       </label>
       <div class="wide"
-        ><button :disabled="saving">保存事件</button
-        ><button type="button" @click="draft = null">取消</button></div
+        ><button :disabled="saving || loading || !loaded || !draft.title">{{
+          saving ? '保存中…' : '保存事件'
+        }}</button
+        ><button
+          type="button"
+          :disabled="saving"
+          @click="
+            draft = null;
+            notice = '';
+          "
+          >取消</button
+        ></div
       >
     </form>
     <div class="filters"
-      ><input v-model="search" aria-label="搜索事件" placeholder="搜索事件或条件" /><label
+      ><input v-model="search" aria-label="搜索日历" placeholder="搜索事件或条件" />
+      <select v-model="status" aria-label="日历状态">
+        <option value="">全部状态</option
+        ><option value="watching">关注中</option>
+        <option value="due">到期待复核</option
+        ><option value="confirmed">已验证</option
+        ><option value="cancelled">已取消</option>
+      </select>
+      <label v-if="status !== 'due'"
         ><input v-model="showPast" type="checkbox" />显示过去事件</label
       ></div
     >
     <div class="table-scroll"
       ><table
         ><thead
-          ><tr><th>时间</th><th>事件</th><th>观察与判定</th><th>结果</th><th>操作</th></tr></thead
+          ><tr
+            ><th>时间</th><th>事件</th><th>观察与判定</th><th>结果</th
+            ><th v-if="canSave">操作</th></tr
+          ></thead
         ><tbody>
           <tr v-for="event in visible" :key="event.id"
             ><td
@@ -70,14 +100,17 @@
                 { watching: '关注中', confirmed: '已验证', cancelled: '已取消' }[event.status]
               }}</span
               ><p>{{ event.outcome }}</p></td
-            ><td
-              ><button @click="edit(event)">编辑</button
-              ><button @click="remove(event.id)" :disabled="saving">移除</button></td
+            ><td v-if="canSave"
+              ><button :disabled="saving || loading || !!draft || !loaded" @click="edit(event)"
+                >编辑</button
+              ><button @click="remove(event)" :disabled="saving || loading || !!draft || !loaded"
+                >移除</button
+              ></td
             ></tr
           >
           <tr v-if="!visible.length"
             ><td colspan="5">{{
-              loading ? '正在加载…' : '暂无事件，可添加关注的验证节点。'
+              loading ? '正在加载…' : events.length ? '没有符合条件的事件' : '暂无事件'
             }}</td></tr
           >
         </tbody></table
@@ -88,6 +121,7 @@
 <script setup lang="ts">
   import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
   import { useUserStore } from '@/store/modules/user';
+  import { hasPermission } from '@/access/userAccess';
   import { loadWorkspace, saveWorkspace, type CalendarEvent } from '@/api/workspace';
 
   const events = ref<CalendarEvent[]>([]),
@@ -98,6 +132,36 @@
     loading = ref(true),
     error = ref('');
   const user = useUserStore();
+  const canSave = computed(() =>
+    hasPermission(user.getAuthentication?.permissions || [], 'profile.update_self'),
+  );
+  const panel = ref<HTMLElement>(),
+    loaded = ref(false),
+    notice = ref(''),
+    status = ref('');
+  type Seed = Pick<CalendarEvent, 'id' | 'title' | 'criterion' | 'sourceUrl' | 'date'>;
+  let pendingSeed: Seed | undefined;
+  function addMarketEvent(seed: Seed) {
+    panel.value?.scrollIntoView({ block: 'nearest' });
+    if (!canSave.value) return;
+    if (draft.value || saving.value) {
+      notice.value = '请先保存或取消正在编辑的事件。';
+      return;
+    }
+    if (loading.value || !loaded.value) {
+      pendingSeed = seed;
+      return;
+    }
+    const saved = events.value.find((e) => e.id === seed.id);
+    if (saved) {
+      edit(saved);
+      notice.value = '已加入日历，可编辑原记录。';
+    } else {
+      edit({ ...seed, precision: 'day', status: 'watching', outcome: '' });
+      notice.value = seed.date ? '请核对截止日期和判定条件。' : '原题未提供到期时间，请选择日期。';
+    }
+  }
+  defineExpose({ addMarketEvent });
   let version = 0,
     generation = 0;
   const today = ref(new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }));
@@ -112,11 +176,19 @@
     events.value
       .filter(
         (e) =>
-          (showPast.value ||
-            (e.precision === 'month'
-              ? e.date.slice(0, 7) >= today.value.slice(0, 7)
-              : e.date >= today.value)) &&
-          (e.title + e.criterion).toLowerCase().includes(search.value.toLowerCase()),
+          (status.value === 'due'
+            ? e.status === 'watching' &&
+              (e.precision === 'month'
+                ? e.date.slice(0, 7) < today.value.slice(0, 7)
+                : e.date <= today.value)
+            : (!status.value || e.status === status.value) &&
+              (showPast.value ||
+                (e.precision === 'month'
+                  ? e.date.slice(0, 7) >= today.value.slice(0, 7)
+                  : e.date >= today.value))) &&
+          (e.title + e.criterion + e.outcome)
+            .toLowerCase()
+            .includes(search.value.trim().toLowerCase()),
       )
       .sort((a, b) => a.date.localeCompare(b.date)),
   );
@@ -128,19 +200,32 @@
   async function load() {
     const active = ++generation;
     loading.value = true;
+    loaded.value = false;
     error.value = '';
     try {
       const r = await loadWorkspace<CalendarEvent>('events');
       if (active !== generation) return;
       events.value = r.items;
       version = r.rowVersion;
-    } catch (e) {
-      if (active === generation) error.value = String(e);
+      loaded.value = true;
+      if (draft.value) {
+        draft.value = null;
+        notice.value = '已载入最新日历，请重新核对后编辑。';
+      }
+    } catch {
+      if (active === generation) error.value = '事件日历读取失败。';
     } finally {
-      if (active === generation) loading.value = false;
+      if (active === generation) {
+        loading.value = false;
+        if (loaded.value && pendingSeed) {
+          addMarketEvent(pendingSeed);
+          pendingSeed = undefined;
+        }
+      }
     }
   }
   function edit(e?: CalendarEvent) {
+    notice.value = '';
     draft.value = e
       ? { ...e }
       : {
@@ -155,7 +240,7 @@
         };
   }
   async function persist(next: CalendarEvent[]) {
-    if (loading.value) return false;
+    if (loading.value || saving.value || !loaded.value || !canSave.value) return false;
     const active = generation;
     saving.value = true;
     error.value = '';
@@ -165,8 +250,9 @@
       events.value = r.items;
       version = r.rowVersion;
       return true;
-    } catch (e) {
-      if (active === generation) error.value = String(e);
+    } catch {
+      if (active === generation)
+        error.value = '保存失败，请重试。若日历已在其他页面修改，重新载入会放弃本次编辑。';
       return false;
     } finally {
       if (active === generation) saving.value = false;
@@ -176,16 +262,25 @@
     if (!draft.value) return;
     const next = events.value.filter((e) => e.id !== draft.value!.id);
     next.push({ ...draft.value });
-    if (await persist(next)) draft.value = null;
+    if (await persist(next)) {
+      if (draft.value.date < today.value) showPast.value = true;
+      status.value = '';
+      search.value = '';
+      notice.value = '事件已保存';
+      draft.value = null;
+    }
   }
-  async function remove(id: string) {
-    await persist(events.value.filter((e) => e.id !== id));
+  async function remove(event: CalendarEvent) {
+    if (!window.confirm('移除「' + event.title + '」？')) return;
+    if (await persist(events.value.filter((e) => e.id !== event.id))) notice.value = '已移除事件';
   }
   onMounted(load);
   watch(
     () => user.getUserInfo.userId,
     () => {
       events.value = [];
+      pendingSeed = undefined;
+      notice.value = '';
       draft.value = null;
       saving.value = false;
       void load();
@@ -193,19 +288,15 @@
   );
 </script>
 <style scoped>
-  .pending-label {
-    color: var(--strategy-text-3, #60758f);
-    font-size: 11px;
-    font-weight: 400;
-  }
-
   .event-calendar {
-    margin-bottom: 18px;
-    padding: 20px;
-    border: 1px solid #dbe4ed;
-    border-radius: 12px;
-    background: #fff;
-    color: #20364b;
+    min-width: 0;
+    margin: 14px 0;
+    padding: 14px;
+    border: 1px solid var(--strategy-border);
+    border-radius: 10px;
+    background: var(--strategy-surface);
+    color: var(--strategy-text-1);
+    font-size: 13px;
   }
 
   header {
@@ -238,7 +329,7 @@
     padding: 7px 10px;
     border: 1px solid #d7e2ed;
     border-radius: 6px;
-    background: #fff;
+    background: var(--strategy-surface);
     color: inherit;
     font: inherit;
   }
@@ -258,12 +349,13 @@
     margin: 14px 0;
     padding: 16px;
     border-radius: 8px;
-    background: #f5f8fc;
+    background: var(--strategy-surface-2);
     gap: 12px;
   }
 
   label {
     display: grid;
+    min-width: 0;
     gap: 5px;
   }
 
@@ -294,7 +386,7 @@
   }
 
   th {
-    background: #f3f7fb;
+    background: var(--strategy-surface-2);
     text-align: left;
   }
 
@@ -307,6 +399,8 @@
 
   td {
     min-width: 110px;
+    max-width: 300px;
+    overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
 
@@ -319,8 +413,10 @@
   }
 
   input,
-  textarea {
+  textarea,
+  select {
     min-width: 0;
+    max-width: 100%;
   }
 
   @media (max-width: 600px) {

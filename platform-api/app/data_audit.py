@@ -24,9 +24,21 @@ from app import monitor_health, runtime_transport
 from app.auth import require_permission
 from app.config import get_settings
 from app.data_audit_calendar import cached_sessions, calendar_snapshot, refresh_calendar
-from app.data_audit_quality import archive_differences, compare_boards, data_priority, triage
+from app.data_audit_disclosure import classify_disclosure, recent_receipts
+from app.data_audit_fred import classify_fred, fred_receipt
+from app.data_audit_m2 import classify_m2, m2_receipt
+from app.data_audit_mt5 import classify_mt5_daily, classify_mt5_session, retained_mt5_query
+from app.data_audit_quality import (
+    archive_differences,
+    compare_boards,
+    data_priority,
+    group_choice_quota,
+    triage,
+)
+from app.data_audit_retired import information_resolution, notice_kind, retirement
 from app.database_connection import connection, database_path, read_only_connection
 from app.production_monitoring import SCHEMA_SQL as ALERT_SCHEMA
+from app.research_publication_calendar import expected_publication_date
 
 
 def encode_report(report):
@@ -643,11 +655,29 @@ def inspect_database(now):
                 sourceStatus=payload.get("status"),
             )
             if payload.get("status") != "ready":
+                affected = [
+                    {
+                        k: r.get(k)
+                        for k in ("id", "name", "status", "observationDate", "qualityFlags")
+                    }
+                    for r in (payload.get("rows") or [])
+                    if isinstance(r, dict) and r.get("status") != "ready"
+                ]
+                details = [
+                    f"{r['name']} "
+                    + (
+                        "缺少原生日收盘"
+                        if "native_futures_daily_close_missing" in (r["qualityFlags"] or [])
+                        else f"截至 {r['observationDate'] or '未知日期'}"
+                    )
+                    for r in affected[:3]
+                ]
+                item["evidence"]["affectedRows"] = affected
                 item.update(
                     status="warning"
                     if payload.get("status") == "partial" and item["status"] == "healthy"
                     else "error",
-                    message="市场数据不完整：" + str(payload.get("status")),
+                    message="市场数据不完整：" + ("、".join(details) or str(payload.get("status"))),
                 )
             elif item["status"] == "healthy":
                 observation = observation_freshness(
@@ -683,6 +713,7 @@ def inspect_database(now):
                         "历史归档",
                         "info",
                         "按原始来源与复权版本归档，不设日更要求",
+                        reason="historical_dataset",
                         **(row or {}),
                     )
                 )
@@ -932,6 +963,13 @@ def observation_freshness(key, row, now, china_sessions, group="研究文件库"
     grace = OBSERVATION_GRACE_DAYS.get(frequency)
     if frequency in {"daily_business_day", "exchange_trading_day"}:
         cutoff = today - timedelta(days=1)
+        if series_id == "gold-options":
+            # CME's final metals bulletin is due at 10:00 Chicago time on the
+            # following business day. Friday's final is not due on Saturday.
+            release = today - timedelta(days=int(local.hour < 10))
+            while release.weekday() >= 5:
+                release -= timedelta(days=1)
+            cutoff = release - timedelta(days=1)
         if china_close and local.hour >= 18:
             cutoff = today
         if series_id in SNAPSHOTS and local.hour >= 18:
@@ -947,6 +985,7 @@ def observation_freshness(key, row, now, china_sessions, group="研究文件库"
     elif grace is not None:
         expected = today - timedelta(days=grace)
 
+    expected = expected_publication_date(row, now) or expected
     item = check(
         key,
         row.get("label", series_id),
@@ -986,9 +1025,22 @@ def observation_freshness(key, row, now, china_sessions, group="研究文件库"
         item.update(
             status="error" if late > (grace or 3) else "warning", message="实际观测已落后于发布时限"
         )
-    elif row.get("isStale") or row.get("status") not in {"ready", "available"}:
+    elif (
+        row.get("isStale")
+        or row.get("status") not in {"ready", "available"}
+        or {"upstream_refresh_failed", "upstream_not_ready"}.intersection(
+            row.get("qualityFlags") or []
+        )
+    ):
         item["evidence"]["reason"] = "source_stale"
         item.update(status="warning", message="来源未就绪或声明数据陈旧")
+    elif (
+        series_id == "gold-options"
+        and observed == expected
+        and (row.get("snapshot") or {}).get("preliminary")
+    ):
+        item["evidence"]["reason"] = "preliminary_only"
+        item.update(status="warning", message="仅取得 CME 初步公告，等待正式公告")
     elif expected is None:
         item.update(status="info", message="按事件或披露更新，暂无固定发布时限")
     return item
@@ -1025,6 +1077,94 @@ def _series_check(key, row, now, china_sessions, paper_receipt):
     evidence.update(source=row.get("source"), sourceSeriesId=row.get("sourceSeriesId"))
     if evidence.get("reason") not in {"past_due", "source_stale"}:
         return item
+    day = evidence["sourceDate"]
+    if "upstream_refresh_failed" in flags:
+        evidence["upstreamFailed"] = True
+        item["message"] = f"上游采集失败，保留原观测日期 {day}"
+    elif "upstream_not_ready" in flags:
+        evidence["waitingForInputs"] = [f[6:] for f in flags if f.startswith("input:")]
+        item["message"] = f"部分输入未就绪，计算结果截至 {day}"
+    elif (
+        sid.startswith("wgc_reserves_")
+        and row.get("source") == "World Gold Council / IMF IFS"
+        and row.get("status") == "no_data"
+        and "source_value_missing" in flags
+        and (points := row.get("observations"))
+        and points[-1].get("date") == day
+        and "value" in points[-1]
+        and points[-1]["value"] is None
+    ):
+        evidence.update(
+            reason="source_value_missing",
+            issueKey="wgc.reserves." + day,
+            issueName="世界黄金协会 · 季末储备待披露",
+            lastValidDate=next(
+                (p["date"] for p in reversed(points) if p.get("value") is not None), None
+            ),
+        )
+        item["message"] = f"世界黄金协会 {day} 季报未提供该项，保留空值"
+    elif (
+        (sid.startswith("wgc_purchases_") or sid == "wgc_reported_monthly_net")
+        and str(row.get("source")).startswith("World Gold Council · monthly")
+        and "not_estimated_unreported_purchases" in flags
+    ):
+        evidence.update(issueKey="wgc.activity." + day[:7], issueName="世界黄金协会 · 月度购金披露")
+        item["message"] = f"月度购金披露截至 {day}，未披露的国家或月份不按零处理"
+    elif (
+        sid.startswith("global_m2_")
+        and row.get("source") == "methodology_proxy"
+        and {
+            "common_month_intersection",
+            "global_m2_component",
+            "global_m2_component_share",
+        }.intersection(flags)
+    ):
+        evidence.update(issueKey="m2.common." + day, issueName="全球 M2 · 共同月份")
+        item["message"] = f"各经济体及汇率共同覆盖到 {day[:7]}，不沿用前值"
+    if (
+        sid.startswith("btc_halving_")
+        and row.get("source") == "Blockchain.com"
+        and "ongoing_cycle" in flags
+        and "as_of_is_input_dataset_cutoff" in flags
+        and row.get("asOf") == evidence["sourceDate"]
+    ):
+        if "upstream_refresh_failed" in flags:
+            item["message"] = "Blockchain.com 日价采集失败，减半周期保留上次结果"
+        elif "stale_latest_observation" in flags:
+            item["message"] = "Blockchain.com 日价未覆盖后续日期，减半周期只计算到原始日价末日"
+            evidence["sourceCheckedAt"] = row.get("retrievedAt")
+            if "upstream_cache_stale" in flags:
+                item["message"] = (
+                    f"Blockchain.com 返回过期缓存，减半周期只能计算到原始日价末日 {day}"
+                )
+                evidence["cacheStatus"] = "STALE"
+                for flag in flags:
+                    age = flag.removeprefix("upstream_cache_age_seconds:")
+                    if age != flag and age.isdecimal() and len(age) <= 12:
+                        evidence["cacheAgeSeconds"] = int(age)
+    if (
+        sid.startswith("flowmonkey_ibit_")
+        and row.get("source") == "FlowMonkey"
+        and "vendor_model_eod" in flags
+        and evidence.get("reason") == "past_due"
+    ):
+        # A missing Gamma flip can coexist with a valid close in the same file.
+        # Group only a shared late delivery, never an individual missing field.
+        points = row.get("observations") or []
+        last = points[-1] if points else {}
+        through = last.get("date")
+        if isinstance(through, str) and through < evidence["expectedDate"]:
+            evidence.update(
+                issueKey="flowmonkey.ibit." + through,
+                issueName="IBIT 期权日度文件",
+            )
+            item["message"] = f"FlowMonkey 导入文件截至 {through}，待更新同源日度文件"
+        if (
+            isinstance(through, str)
+            and through > evidence["sourceDate"]
+            and last.get("value") is None
+        ):
+            item["message"] = f"FlowMonkey 文件截至 {through}，末日未提供该指标，保留空值"
     if (
         sid
         in {
@@ -1126,7 +1266,7 @@ _EXTENSION_SERIES = {
     "macro": {
         "宏观边际": {"fed_hawk_dove_": "fed_hawk_dove"},
         "Bank for International Settlements": {"bis_offshore_usd_credit": "bis_usd_credit"},
-        "Cboe Global Indices": {"vxeem": "cboe_vxeem"},
+        "Cboe Global Indices": {"vxeem": "cboe_vxeem", "cboe_vix_close": "cboe_vix_close"},
         "Choice EDB": {
             "ea_zew_expectations": "article_choice",
             "jp_industrial_index": "article_choice",
@@ -1297,6 +1437,64 @@ def _link_dashboard_checks(checks, domain, groups, series, steps, extensions, re
             evidence.update(_collection_task(domain, row, steps, extensions))
 
 
+def _compare_vix(item):
+    """The independent FRED release can lag Cboe. Never fill one from the other."""
+    from decimal import Decimal, InvalidOperation
+
+    from app.research_local_data import read_local_json
+    from app.research_provider_errors import ResearchProviderError
+
+    def values(sid, source):
+        row = read_local_json(f"public/v1/macro/series/{sid}.json")
+        if (
+            row.get("seriesId") != sid
+            or row.get("source") != source
+            or row.get("unit") != "index"
+            or (sid == "vix" and row.get("sourceSeriesId") != "VIXCLS")
+        ):
+            raise ValueError("unexpected VIX series")
+        points = {}
+        for point in row["observations"]:
+            day = date.fromisoformat(point["date"])
+            if day in points:
+                raise ValueError("duplicate VIX day")
+            value = Decimal(str(point["value"])) if point["value"] is not None else None
+            if value is not None and not value.is_finite():
+                raise ValueError("invalid VIX value")
+            points[day] = value
+        return {day: value for day, value in points.items() if value is not None}
+
+    try:
+        primary = values("cboe_vix_close", "Cboe Global Indices")
+        reference = values("vix", "fred")
+        common = primary.keys() & reference.keys()
+        if not common:
+            raise ValueError("no shared VIX dates")
+        conflicts = [day for day in common if primary[day] != reference[day]]
+    except (ResearchProviderError, InvalidOperation, KeyError, TypeError, ValueError):
+        message = "VIX 同日收盘核对缺少有效数据，保留 Cboe 原值"
+    else:
+        item["evidence"].update(
+            referenceSeries="FRED VIXCLS",
+            comparedDays=len(common),
+            comparisonEnd=max(common).isoformat(),
+            differentDays=len(conflicts),
+        )
+        if not conflicts:
+            return
+        day = max(conflicts)
+        item["evidence"]["valueConflict"] = {
+            "FRED": {
+                "date": day.isoformat(),
+                "value": str(primary[day]),
+                "reference": str(reference[day]),
+            }
+        }
+        message = f"VIX 有 {len(conflicts)} 个共同交易日收盘不一致，保留 Cboe 原值"
+    if item["status"] == "healthy":
+        item.update(status="warning", message=message)
+
+
 def inspect_artifacts(now):
     from app.research_chart_catalog import (
         dashboard_chart_id,
@@ -1333,6 +1531,7 @@ def inspect_artifacts(now):
                 )
             )
             official = None
+            confirmed = False
             if artifact == "cn-industry-valuation":
                 full = results[-1]
                 official = doc.get("officialLatest") or {}
@@ -1374,22 +1573,38 @@ def inspect_artifacts(now):
                     key, label, "A股研究", "error", "研究文件不可读取", errorType=type(exc).__name__
                 )
             )
+    steps = _job_names("logs/refresh-latest.json", "steps", "command")
     try:
         bulletin = read_local_json("public/v1/commodity/gold-options.json")
-        results.append(
-            observation_freshness(
-                "artifact.commodity.gold-options",
-                {
-                    **bulletin,
-                    "seriesId": "gold-options",
-                    "label": "CME 黄金期权日报",
-                    "frequency": "exchange_trading_day",
-                    "timezone": "America/Chicago",
-                },
-                now,
-                china_sessions,
-            )
+        gold = observation_freshness(
+            "artifact.commodity.gold-options",
+            {
+                **bulletin,
+                "seriesId": "gold-options",
+                "label": "CME 黄金期权日报",
+                "frequency": "exchange_trading_day",
+                "timezone": "America/Chicago",
+            },
+            now,
+            china_sessions,
         )
+        gold["evidence"].update(
+            source="CME Group",
+            sourceSeriesId="Section 64",
+            boards=["commodity"],
+            rule="正式公告按下一工作日芝加哥时间 10:00 核对",
+        )
+        if "refresh-gold-options" in steps:
+            gold["evidence"].update(collector="refresh-gold-options", collectionTask="金属期权日报")
+        if (
+            gold["evidence"].get("reason") in {"past_due", "source_stale"}
+            and bulletin.get("lastAttemptAt")
+            and bulletin.get("error")
+            and bulletin.get("snapshot")
+        ):
+            gold["evidence"]["lastAttemptAt"] = bulletin["lastAttemptAt"]
+            gold["message"] = "CME 日报更新失败，保留上次通过校验的公告"
+        results.append(gold)
     except (OSError, ValueError, RuntimeError) as exc:
         results.append(
             check(
@@ -1401,8 +1616,9 @@ def inspect_artifacts(now):
                 errorType=type(exc).__name__,
             )
         )
-    steps = _job_names("logs/refresh-latest.json", "steps", "command")
     extensions = _job_names("public/v1/research-refresh.json", "sources", "source")
+    disclosure_receipts = recent_receipts(now)
+    m2 = m2_receipt(now)
     references = {}
     for name in ["macro", "crypto", "commodity"]:
         key = "artifact." + name
@@ -1438,7 +1654,10 @@ def inspect_artifacts(now):
                         candidate.get("qualityFlags") or []
                     ):
                         day = candidate.get("observationDate")
-                        if receipt := _paper_release(now, day):
+                        if candidate.get("sourceUrl") == "https://fred.stlouisfed.org/data/DCPN3M":
+                            if proof := fred_receipt(candidate, "DCPN3M", now):
+                                paper_receipt = (day, proof["retrievedAt"])
+                        elif receipt := _paper_release(now, day):
                             paper_receipt = (day, receipt)
             start = len(results)
             for series_row in series.values():
@@ -1520,6 +1739,8 @@ def inspect_artifacts(now):
                     item.update(
                         status="warning", message="同一指标在不同模块的同日数值或单位不一致"
                     )
+                if name == "macro" and series_id == "cboe_vix_close":
+                    _compare_vix(item)
                 if (
                     series_id == "xauusd_daily_close"
                     and ev.get("reason") == "past_due"
@@ -1533,6 +1754,11 @@ def inspect_artifacts(now):
                         message="来源当日报表为空；保留上次有效观测",
                         reason="upstream_empty_table",
                     )
+                if series_id.startswith("global_m2_") and m2:
+                    classify_m2(item, series_row, m2)
+                else:
+                    classify_disclosure(item, series_row, disclosure_receipts, now)
+                    classify_fred(item, series_row, now)
                 results.append(item)
             _link_dashboard_checks(
                 results[start:],
@@ -1559,6 +1785,20 @@ def inspect_artifacts(now):
             for _, item, _ in peers:
                 item["evidence"]["boards"] = [domain for domain, _, _ in peers]
             compare_boards(peers)
+            if all(
+                item["status"] == "warning"
+                and item["evidence"].get("reason") == "past_due"
+                and not item["evidence"].get("valueConflict")
+                and not item["evidence"].get("dateConflict")
+                and row.get("source") == "fred"
+                and row.get("latestValue") is not None
+                for _, item, row in peers
+            ):
+                for _, item, row in peers:
+                    item["evidence"].update(
+                        issueKey="fred.shared." + row["sourceSeriesId"],
+                        issueName=item["name"],
+                    )
     try:
         doc = read_local_json("public/v1/macro/expectations.json")
         item = freshness(
@@ -1578,15 +1818,33 @@ def inspect_artifacts(now):
                 errorType=type(exc).__name__,
             )
         )
+    minutes = None
+    try:
+        from app.research_etf_audit import minute_etf_check
+
+        doc = read_local_json("public/v1/etf-observation/live.json")
+        results.append(minute_etf_check(doc, now, cached_sessions(china_today.isoformat())))
+        minutes = doc
+    except Exception as exc:
+        results.append(
+            check(
+                "etf.minutes",
+                "25只ETF分钟与累计成交额",
+                "ETF数据",
+                "error",
+                "分钟审计证据不可读取",
+                errorType=type(exc).__name__,
+            )
+        )
     try:
         from app.research_etf_audit import broad_etf_checks
 
-        local_day = now.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
         results.extend(
             broad_etf_checks(
                 read_local_json("public/v1/etf-native/broad-quality.json"),
                 now,
-                cached_sessions(local_day),
+                cached_sessions(china_today.isoformat()),
+                minutes=minutes,
             )
         )
     except Exception as exc:
@@ -1597,28 +1855,6 @@ def inspect_artifacts(now):
                 "ETF数据",
                 "error",
                 "ETF审计证据不可读取",
-                errorType=type(exc).__name__,
-            )
-        )
-    try:
-        from app.research_etf_audit import minute_etf_check
-
-        local_day = now.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
-        results.append(
-            minute_etf_check(
-                read_local_json("public/v1/etf-observation/live.json"),
-                now,
-                cached_sessions(local_day),
-            )
-        )
-    except Exception as exc:
-        results.append(
-            check(
-                "etf.minutes",
-                "25只ETF分钟与累计成交额",
-                "ETF数据",
-                "error",
-                "分钟审计证据不可读取",
                 errorType=type(exc).__name__,
             )
         )
@@ -1642,6 +1878,24 @@ def source_check(source, value, now):
     key = "source." + source
     status = value.get("status")
     timestamp = value.get("lastReceivedAt")
+    waiting = {
+        ("mt5", "waiting_utc_reference"): "MT5 正在等待 UTC 参考时间",
+        ("mt5:XAUUSD", "waiting_native_clock"): "黄金报价正等待 MT5 时钟校准",
+        ("mt5:clock", "calibrating"): "MT5 时钟校准中，暂不能确认报价连续性",
+    }
+    if (source, status) in waiting:
+        return check(
+            key,
+            source,
+            "策略行情",
+            "warning",
+            waiting[source, status],
+            sourceStatus=status,
+            observedAt=timestamp,
+            reason=value.get("reason"),
+            issueKey="mt5.clock.calibration",
+            issueName="MT5 时间校准与黄金报价",
+        )
     if status == "deferred" and value.get("reason") == "research_yielded_to_account_operations":
         result = freshness(
             key,
@@ -1815,6 +2069,7 @@ def inspect_runtime(now):
                         )
                         continue
                     result.append(source_check(source, value, now))
+                classify_mt5_session(result, data, now)
                 if "dropped" in data and "recoveryGaps" in data:
                     result.append(
                         check(
@@ -1849,17 +2104,23 @@ def inspect_runtime(now):
         response.raise_for_status()
         payload = response.json()
         adapters = payload.get("adapters") if isinstance(payload, dict) else None
-        if not isinstance(adapters, list):
+        if not isinstance(adapters, list) or not adapters:
             raise ValueError("Runtime capabilities are malformed")
         for adapter in adapters:
-            if not isinstance(adapter, dict):
-                continue
+            if not isinstance(adapter, dict) or not adapter.get("adapter"):
+                raise ValueError("Invalid Runtime adapter")
             account_statuses = adapter.get("accountStatuses")
-            if isinstance(account_statuses, list) and account_statuses:
+            if account_statuses is not None and not isinstance(account_statuses, list):
+                raise ValueError("Invalid Runtime accounts")
+            if account_statuses:
                 for account in account_statuses:
-                    if not isinstance(account, dict) or not account.get("accountId"):
-                        continue
-                    operational = bool(account.get("operational"))
+                    if (
+                        not isinstance(account, dict)
+                        or not account.get("accountId")
+                        or not isinstance(account.get("operational"), bool)
+                    ):
+                        raise ValueError("Invalid Runtime account status")
+                    operational = account["operational"]
                     result.append(
                         check(
                             "runtime.adapter.account." + str(account["accountId"]),
@@ -1875,7 +2136,9 @@ def inspect_runtime(now):
                         )
                     )
             else:
-                operational = bool(adapter.get("operational"))
+                if not isinstance(adapter.get("operational"), bool):
+                    raise ValueError("Invalid Runtime adapter status")
+                operational = adapter["operational"]
                 result.append(
                     check(
                         "runtime.adapter." + str(adapter.get("adapter", "unknown")),
@@ -1887,6 +2150,15 @@ def inspect_runtime(now):
                         missingRequirements=adapter.get("missingRequirements", []),
                     )
                 )
+        result.append(
+            check(
+                "runtime.capabilities",
+                "Runtime 账户适配器状态",
+                "账户与会计",
+                message="适配器状态接口可读，各账户运行条件单独核对",
+                adapterCount=len(adapters),
+            )
+        )
     except Exception as exc:
         result.append(
             check(
@@ -1932,14 +2204,38 @@ def persist_report(checks, now):
             "SELECT report_json FROM data_audit_runs ORDER BY id DESC LIMIT 1"
         ).fetchone()
     if previous:
-        current = {item["key"] for item in checks}
+        current = {item["key"]: item for item in checks}
         for item in decode_report(previous[0])["checks"]:
+            if item["key"] not in current and (pending := retained_mt5_query(item, current, now)):
+                checks.append(pending)
+                continue
             if (
                 item["key"] in {"database.integrity", "database.foreign_keys"}
                 and item["key"] not in current
             ):
                 checks.append(item)
+            elif (
+                item["key"] not in current
+                and item["status"] == "info"
+                and item["evidence"].get("retiredMonitor")
+            ):
+                # Preserve the dated retirement decision, not a new observation.
+                checks.append(item)
             elif item["key"] not in current and item["status"] in {"error", "warning"}:
+                if verified := retirement(item, current):
+                    message, evidence = verified
+                    archived = check(
+                        item["key"],
+                        item["name"],
+                        item["group"],
+                        "info",
+                        message,
+                        reason="historical_archive",
+                        retiredMonitor=True,
+                        **evidence,
+                    )
+                    checks.append({**archived, "checkedAt": now.isoformat()})
+                    continue
                 checks.append(
                     {
                         **item,
@@ -1966,6 +2262,12 @@ def persist_report(checks, now):
         db.execute(
             "DELETE FROM data_audit_runs WHERE checked_at < ?",
             ((now - timedelta(days=30)).isoformat(),),
+        )
+        open_alerts = dict(
+            db.execute(
+                "SELECT fingerprint,details_json FROM operational_alerts "
+                "WHERE category='data_audit' AND status!='closed'"
+            )
         )
         for item in checks:
             if item["checkedAt"] != now.isoformat():
@@ -1994,22 +2296,19 @@ def persist_report(checks, now):
                         now.isoformat(),
                     ),
                 )
-            elif item["status"] == "info" and item["evidence"].get("reason") in {
-                "historical_archive",
-                "fixed_rate_series_ended",
-            }:
-                db.execute(
-                    "UPDATE operational_alerts SET status='closed',closed_at=?,"
-                    "closed_by='data_audit',resolution_reason='归档，不再按日更新' "
-                    "WHERE fingerprint=? AND status!='closed'",
-                    (now.isoformat(), fingerprint),
+            elif fingerprint in open_alerts:
+                resolution = (
+                    "检查已恢复"
+                    if item["status"] == "healthy"
+                    else information_resolution(item, open_alerts[fingerprint])
                 )
-            elif item["status"] == "healthy":
+                if not resolution:
+                    continue
                 db.execute(
                     "UPDATE operational_alerts SET status='closed',closed_at=?,"
-                    "closed_by='data_audit',resolution_reason='检查已恢复' "
+                    "closed_by='data_audit',resolution_reason=? "
                     "WHERE fingerprint=? AND status!='closed'",
-                    (now.isoformat(), fingerprint),
+                    (now.isoformat(), resolution, fingerprint),
                 )
     return report
 
@@ -2031,8 +2330,9 @@ def run_audit():
                 errorType=type(exc).__name__,
             )
         ]
-    checks.extend(inspect_runtime(now))
+    checks.extend(inspect_runtime(datetime.now(UTC)))
     checks.extend(inspect_artifacts(now))
+    classify_mt5_daily(checks, now)
     from app.data_audit_history import track_macro_versions
 
     failed_versions = track_macro_versions(checks, now)
@@ -2066,6 +2366,7 @@ def run_audit():
     from app.research_history_coverage import research_history_checks
 
     checks.extend(research_history_checks(now))
+    group_choice_quota(checks, now)
     from app.data_audit_history import inspect_changes, inspect_stock_returns, read_full_report
 
     changes = inspect_changes(now)
@@ -2074,7 +2375,7 @@ def run_audit():
             "history.incremental",
             "历史新增与修订检查",
             "数据有效性",
-            changes["status"],
+            str(changes["status"]),
             "增量检查完成" if changes["status"] == "healthy" else "增量检查有异常、积压或未完成",
             **{k: v for k, v in changes.items() if k != "status"},
         )
@@ -2085,7 +2386,7 @@ def run_audit():
             "calculations.stock_returns",
             "股票池5日/20日收益复算",
             "计算一致性",
-            returns["status"],
+            str(returns["status"]),
             "已复算本轮可用收益" if returns["status"] == "healthy" else "收益复算异常或未完成",
             **{k: v for k, v in returns.items() if k != "status"},
         )
@@ -2110,6 +2411,9 @@ def run_audit():
     full_message = "尚未完成本轮全量副本核对"
     if full and full.get("complete"):
         full_message = f"副本核对完成，共 {full.get('checkedRows', 0):,} 条"
+        archive = full.get("sourceArchiveCheck") or {}
+        if archive.get("status") in {"warning", "error"}:
+            full_message += "。A股来源归档：" + archive.get("message", "待核对")
         if invalid:
             full_message += "，字段异常 " + "、".join(f"{k} {n} 条" for k, n in invalid.items())
             samples = full.get("samples") or []
@@ -2140,6 +2444,38 @@ def run_audit():
             originalDatabasePhysicalIntegrityVerified=False,
         )
     )
+    if full and full.get("complete") and full_status == "warning" and not invalid:
+        local = next((c for c in checks if c["key"] == "a_share.archive"), None)
+        source = (full.get("sourceArchiveCheck") or {}).get("evidence", {})
+        examples = source.get("conflictExamples") or []
+        elapsed = age_seconds(full.get("finishedAt"), now)
+        if (
+            local
+            and local["status"] == "warning"
+            and examples
+            and len(examples) == source.get("unresolvedDifferences")
+            and all(e.get("key") and e.get("values") for e in examples)
+            and all(
+                source.get(k) == local["evidence"].get(k)
+                for k in (
+                    "conflicts",
+                    "unresolvedDifferences",
+                    "conflictExamples",
+                    "missingMarkets",
+                    "missingPrices",
+                )
+            )
+            and not source.get("missingMarkets")
+            and not source.get("missingPrices")
+            and elapsed is not None
+            and 0 <= elapsed <= 8 * 86400
+        ):
+            for item in (local, checks[-1]):
+                item["evidence"].update(
+                    issueKey="archive.conflict." + ",".join(e["key"] for e in examples),
+                    issueName="A股来源归档与全量副本核对",
+                    unresolvedDifferences=len(examples),
+                )
     for key, field in [("integrity", "integrity"), ("foreign_keys", "foreignKeyViolations")]:
         evidence = (baseline or {}).get(field)
         healthy = evidence == [["ok"]] if key == "integrity" else evidence == []
@@ -2209,6 +2545,8 @@ def read_report(*, summary_only=False):
     for item in report["checks"]:
         item["dataPriority"] = data_priority(item)
         item["triage"] = triage(item, item["dataPriority"])
+        if kind := notice_kind(item):
+            item["evidence"]["noticeKind"] = kind
     by_key = {c["key"]: c for c in report["checks"]}
     grouped = {}
     for alert in alerts:

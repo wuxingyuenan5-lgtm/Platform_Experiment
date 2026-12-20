@@ -4,10 +4,10 @@
       <div>
         <p class="eyebrow">AI DAILY REVIEW · {{ report.report_meta?.report_date || '—' }}</p>
         <h2>{{ report.report_meta?.report_name || 'AI 当日复盘' }}</h2>
-        <p>{{ report.report_meta?.headline || '等待模型形成总判断。' }}</p>
+        <p>{{ report.report_meta?.headline || '' }}</p>
       </div>
       <div class="report-meta"
-        ><span>{{ report.report_meta?.report_cutoff || '收盘后' }}</span
+        ><span>{{ report.report_meta?.report_cutoff || '截止时间待核对' }}</span
         ><small v-if="report.report_meta?.china_market_date"
           >中国市场：{{ report.report_meta.china_market_date }}</small
         ></div
@@ -80,27 +80,27 @@
       <div class="summary-grid">
         <div v-if="report.china_market.breadth"
           ><b>{{ field(report.china_market.breadth, 'title', '市场宽度') }}</b
-          ><div v-if="typeof report.china_market.breadth !== 'string'" class="breadth"
+          ><div v-if="showRatio(report.china_market.breadth)" class="breadth"
             ><span
               class="up-bar"
-              :style="{ width: `${report.china_market.breadth.up_pct ?? 50}%` }"
+              :style="{ width: `${report.china_market.breadth.up_pct}%` }"
             ></span
             ><span
               class="down-bar"
-              :style="{ width: `${report.china_market.breadth.down_pct ?? 50}%` }"
+              :style="{ width: `${report.china_market.breadth.down_pct}%` }"
             ></span></div
           ><p>{{ describeBreadth(report.china_market.breadth, '上涨', '下跌') }}</p></div
         >
         <div v-if="report.china_market.industry"
           ><b>{{ field(report.china_market.industry, 'title', '行业与情绪') }}</b
-          ><div v-if="typeof report.china_market.industry !== 'string'" class="breadth"
+          ><div v-if="showRatio(report.china_market.industry)" class="breadth"
             ><span
               class="up-bar"
-              :style="{ width: `${report.china_market.industry.up_pct ?? 50}%` }"
+              :style="{ width: `${report.china_market.industry.up_pct}%` }"
             ></span
             ><span
               class="down-bar"
-              :style="{ width: `${report.china_market.industry.down_pct ?? 50}%` }"
+              :style="{ width: `${report.china_market.industry.down_pct}%` }"
             ></span></div
           ><p>{{ describeBreadth(report.china_market.industry, '上涨行业', '下跌行业') }}</p></div
         >
@@ -109,7 +109,7 @@
 
     <section v-if="report.mainlines?.items?.length" class="report-section">
       <header
-        ><h3>三条统一市场主线</h3><small>{{ report.mainlines.kicker }}</small></header
+        ><h3>市场主线</h3><small>{{ report.mainlines.kicker }}</small></header
       >
       <ol class="mainlines">
         <li v-for="item in report.mainlines.items" :key="item.title">
@@ -356,12 +356,18 @@
   const eventRows = computed<EventRow[]>(
     () => props.report.events?.rows || props.report.events?.items || [],
   );
+  function showRatio(value: string | BreadthBlock): value is BreadthBlock {
+    return (
+      typeof value === 'object' &&
+      [value.up_pct, value.down_pct].every((v) => typeof v === 'number' && v >= 0 && v <= 100)
+    );
+  }
   const field = (value: string | BreadthBlock, key: keyof BreadthBlock, fallback: string) =>
     typeof value === 'string' ? fallback : String(value[key] || fallback);
   const describeBreadth = (value: string | BreadthBlock, upLabel: string, downLabel: string) =>
     typeof value === 'string'
       ? value
-      : `${upLabel} ${value.up || '—'} / ${downLabel} ${value.down || '—'}${
+      : `${upLabel} ${value.up ?? '—'} / ${downLabel} ${value.down ?? '—'}${
           value.note ? `；${value.note}` : ''
         }`;
 </script>

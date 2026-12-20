@@ -40,6 +40,7 @@ def collect(end: date, sessions: int):
     """Collect independently dated prices, memberships and stock metrics. Keep prior good rows."""
     import pandas as pd
     from EmQuantAPI import c
+    from choice_usage import Deferred, measured
 
     old = read_artifact(SOURCE)
     prices = old.get("prices", {})
@@ -54,9 +55,15 @@ def collect(end: date, sessions: int):
                                  "targetDate": end.isoformat()})
 
     def bars(codes, fields, first, last, market):
-        result = c.csd(','.join(codes), fields, first, last,
-                       f"Period=1,AdjustFlag=1,Order=1,Market={market},FillData=0,"
-                       "RowIndex=2,RECVtimeout=30,Ispandas=1")
+        try:
+            result = measured(
+                c, "csd", "global.participation", ",".join(codes), fields, first, last,
+                f"Period=1,AdjustFlag=1,Order=1,Market={market},FillData=0,"
+                "RowIndex=2,RECVtimeout=30,Ispandas=1", history=sessions > 1,
+            )
+        except Deferred as exc:
+            failures.append({"kind": "csd", "market": market, "field": fields, "deferred": str(exc)})
+            return None
         if not isinstance(result, pd.DataFrame):
             failures.append({"kind": "csd", "market": market, "field": fields,
                              "errorCode": result.ErrorCode})
@@ -91,8 +98,18 @@ def collect(end: date, sessions: int):
                     if code in SECTOR_KEYS:
                         report = c.sector(SECTOR_KEYS[code], day, "RECVtimeout=15,Ispandas=1")
                     elif ctr_available:
-                        report = c.ctr('INDEXCONSTITUENT', 'INDEXCODE,SECUCODE,TRADEDATE',
-                                       f"IndexCode={code},EndDate={day.replace('-', '')},RECVtimeout=15,Ispandas=1")
+                        try:
+                            report = measured(
+                                c, "ctr", "global.constituents", "INDEXCONSTITUENT",
+                                "INDEXCODE,SECUCODE,TRADEDATE",
+                                f"IndexCode={code},EndDate={day.replace('-', '')},RECVtimeout=15,Ispandas=1",
+                                history=sessions > 1,
+                            )
+                        except Deferred as exc:
+                            failures.append({"kind": "membership", "code": code, "date": day,
+                                             "deferred": str(exc)})
+                            ctr_available = False
+                            continue
                     else:
                         continue
                     if not isinstance(report, pd.DataFrame):

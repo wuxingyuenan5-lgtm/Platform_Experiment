@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
@@ -16,10 +15,11 @@ from fastapi import FastAPI
 from app.a_share_research_policy import classify_market_breadth, classify_speculation
 from app.config import get_settings
 from app.data_audit_calendar import calendar_snapshot
-from app.database_connection import connection, read_only_connection
+from app.database_connection import read_only_connection
 from app.research_a_share_repository import (
     archive_csi300_history,
     finish_refresh,
+    publish_new_market_rows,
     publish_refresh,
     read_dataset,
     read_refresh_status,
@@ -30,8 +30,6 @@ from app.research_a_share_repository import (
     summarize_stock_pool,
     write_market_archive,
     write_price_archive,
-    write_dataset,
-    write_history_points,
 )
 from app.research_cn_market_layout import market_detail_definitions
 from app.research_data_schemas import (
@@ -509,31 +507,6 @@ def request_market_layout_refresh() -> None:
     _MARKET_LAYOUT_CHANGED.set()
 
 
-def _publish_new_market_rows(run_id: str, rows: list[AShareIndexSnapshot]) -> None:
-    with connection() as db:
-        db.execute("BEGIN IMMEDIATE")
-        snapshot = db.execute(
-            "SELECT payload_json, source, observed_at, status FROM research_a_share_dataset_snapshots "
-            "WHERE dataset='market_detail'"
-        ).fetchone()
-        if snapshot is None:
-            return
-        quotes = {row["code"]: row for row in json.loads(snapshot["payload_json"] or "[]")}
-        for row in rows:
-            if row.code in quotes:
-                continue
-            quotes[row.code] = row.model_dump(mode="json", by_alias=True)
-            write_history_points(
-                run_id, "index",
-                [(p.observed_at.isoformat(), row.code, p.model_dump(mode="json", by_alias=True)) for p in row.history],
-                source=row.history[-1].source_name or snapshot["source"], db=db,
-            )
-        write_dataset(
-            "market_detail", list(quotes.values()), source=snapshot["source"],
-            run_id=run_id, observed_at=snapshot["observed_at"], status=snapshot["status"], db=db,
-        )
-
-
 async def refresh_new_market_rows() -> None:
     if _REFRESH_LOCK.locked():
         return
@@ -551,7 +524,7 @@ async def refresh_new_market_rows() -> None:
         try:
             rows = await _collect(_PROVIDER.index_snapshots(pending), 180)
             async with RESEARCH_DB_WRITE_LOCK:
-                await asyncio.to_thread(_publish_new_market_rows, run_id, rows)
+                await asyncio.to_thread(publish_new_market_rows, run_id, rows)
             await _finish_refresh_locked(run_id, "ready" if len(rows) == len(pending) else "partial")
         except Exception as exc:
             await _finish_refresh_locked(run_id, "error", error_code=type(exc).__name__)
@@ -755,7 +728,7 @@ async def refresh_a_share_research(*, force: bool = False) -> str:
                     sdk_root=choice_settings.choice_sdk_root,
                     timeout_seconds=choice_settings.choice_csd_timeout_seconds,
                 )
-                if trade_date and choice_enabled
+                if close_window_open and trade_date and choice_enabled
                 else None
             )
             if trade_date and spots_closed and isinstance(spots, list):
@@ -987,7 +960,7 @@ async def refresh_a_share_research(*, force: bool = False) -> str:
                 refresh_message = "全市场尚未取得同日15:00后的完整收盘报价" + (
                     "；" + refresh_message if refresh_message else ""
                 )
-            if choice_enabled and choice_communication_close is None:
+            if close_window_open and choice_enabled and choice_communication_close is None:
                 refresh_message = (
                     f"{refresh_message}；Choice日收盘未取得801102.SWI收盘价"
                     if refresh_message

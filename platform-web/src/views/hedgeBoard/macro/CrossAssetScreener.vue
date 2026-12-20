@@ -2,30 +2,31 @@
   <section class="cross-asset-screening" aria-label="跨资产筛选">
     <header class="screening-heading"
       ><div><h2>跨资产筛选</h2></div
-      ><div class="screening-controls"
+      ><div v-if="tab !== 'markets'" class="screening-controls"
         ><button :disabled="loading" @click="load">{{ loading ? '读取中…' : '重新读取' }}</button
         ><button v-if="tab === 'matrix'" :disabled="!archive" @click="openChart(symbol)"
           >打开图表</button
         ></div
       ></header
     >
-    <p v-if="error" role="alert" class="screening-warning"
+    <p v-if="error && tab !== 'markets'" role="alert" class="screening-warning"
       >{{ error }} <button @click="load">重试</button></p
     >
     <p v-if="notice" role="status" class="screening-notice"
       >{{ notice }} <button aria-label="关闭提示" @click="notice = ''">×</button></p
     >
-    <p v-if="loading && !archive" role="status">正在读取跨资产行情与趋势…</p>
+    <p v-if="loading && !archive && tab !== 'markets'" role="status">正在读取跨资产行情与趋势…</p>
+    <nav class="screening-tabs" aria-label="跨资产研究视图"
+      ><button
+        v-for="item in tabs"
+        :key="item.key"
+        :aria-pressed="tab === item.key"
+        @click="tab = item.key"
+        >{{ item.label }}</button
+      ></nav
+    >
+    <MarketScreener v-if="tab === 'markets'" />
     <template v-if="archive && archiveInfo">
-      <nav class="screening-tabs" aria-label="跨资产研究视图"
-        ><button
-          v-for="item in tabs"
-          :key="item.key"
-          :aria-pressed="tab === item.key"
-          @click="tab = item.key"
-          >{{ item.label }}</button
-        ></nav
-      >
       <WorkbookScreener
         v-if="archiveInfo.workbookSnapshot"
         v-show="tab === 'workbook'"
@@ -35,7 +36,7 @@
         <p role="alert">标的目录暂无法读取。</p>
         <button @click="tab = 'matrix'">查看趋势矩阵</button>
       </section>
-      <div v-if="tab !== 'workbook'" class="screening-source"
+      <div v-if="tab !== 'workbook' && tab !== 'markets'" class="screening-source"
         ><strong>{{ imported ? '本地导入行情' : '历史行情归档' }}</strong
         ><span
           >采集时间 {{ timestamp(archive.generatedAt) }} · {{ assets.length }}个标的 /
@@ -710,6 +711,7 @@
   import { Modal } from 'ant-design-vue';
   import { useRoute, useRouter } from 'vue-router';
   import { useUserStore } from '@/store/modules/user';
+  import MarketScreener from './crossAsset/MarketScreener.vue';
   import {
     getCrossAssetScreening,
     readScreeningData,
@@ -856,7 +858,7 @@
     busy = ref(false),
     error = ref(''),
     notice = ref(''),
-    tab = ref('matrix'),
+    tab = ref(route.query.symbol ? 'matrix' : 'markets'),
     page = ref(1),
     eventLimit = ref(100);
   const eventSystem = ref('composite'),
@@ -867,7 +869,8 @@
     Boolean(archiveInfo.value?.workbookSnapshot || archiveInfo.value?.workbookSnapshotUnavailable),
   );
   const tabs = computed(() => [
-    ...(hasWorkbook.value ? [{ key: 'workbook', label: '标的筛选' }] : []),
+    { key: 'markets', label: '市场筛选' },
+    ...(hasWorkbook.value ? [{ key: 'workbook', label: '标的筛选 · Excel' }] : []),
     { key: 'matrix', label: '趋势矩阵' },
     { key: 'signals', label: '信号历史' },
     { key: 'rules', label: '规则与研究' },
@@ -1167,9 +1170,7 @@
         notice.value =
           '已保存的本地行情格式无效，当前显示平台归档；可在数据与备份重新导入或恢复归档。';
       }
-      const firstLoad = !archiveInfo.value;
       archiveInfo.value = info;
-      if (firstLoad && hasWorkbook.value && !route.query.symbol) tab.value = 'workbook';
       if (tab.value === 'workbook' && !hasWorkbook.value) tab.value = 'matrix';
       if (!symbols.value.includes(symbol.value)) symbol.value = symbols.value[0] || 'AAPL';
       archive.value = next;

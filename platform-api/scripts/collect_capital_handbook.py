@@ -323,6 +323,8 @@ def execute(args, root, as_of):
     sys.path.insert(0, str(Path.home() / ".choice/EMQuantAPI_Python/python3"))
     from EmQuantAPI import c
 
+    from choice_usage import Deferred, measured
+
     state_path = out / "collection-state.json"
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
@@ -360,11 +362,22 @@ def execute(args, root, as_of):
             # Reserve before the SDK call, including failed attempts and process interruption.
             daily[today] = daily.get(today, 0) + cost
             state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-            if function == "csd":
-                code, start, end = job["args"]
-                result = c.csd(code, job["fields"], start, end, job["options"])
-            else:
-                result = getattr(c, function)(job["args"], job["fields"], job["options"])
+            try:
+                if function == "csd":
+                    code, start, end = job["args"]
+                    result = measured(c, function, "global.capital", code, job["fields"], start, end,
+                                      job["options"], history=not args.incremental)
+                else:
+                    result = measured(c, function, "global.capital", job["args"], job["fields"],
+                                      job["options"], history=not args.incremental)
+            except Deferred as exc:
+                # Nothing left the process. Restore the local daily cell reservation.
+                daily[today] -= cost
+                had_error = True
+                blocked[block_key(job)] = {"date": today, "message": str(exc)}
+                state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+                print(str(exc), flush=True)
+                continue
             stamp = datetime.now(UTC).isoformat()
             if not isinstance(result, pd.DataFrame):
                 had_error = True

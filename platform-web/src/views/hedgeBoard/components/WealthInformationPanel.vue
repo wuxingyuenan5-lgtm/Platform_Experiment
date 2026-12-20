@@ -1,333 +1,527 @@
 <template>
   <section id="crypto-wealth" class="wealth-panel" data-testid="crypto-wealth-panel">
-    <header class="wealth-header">
-      <h2>理财信息</h2>
-      <div class="wealth-actions">
-        <button
-          type="button"
-          class="reference-button"
-          :aria-expanded="expanded"
-          aria-controls="crypto-wealth-content"
-          @click="expanded = !expanded"
+    <header>
+      <div>
+        <h2>理财信息 <small>稳定币收益活动</small></h2>
+        <p
+          >Barker · 每日更新<template v-if="snapshot?.retrievedAt">
+            · {{ formatTime(Date.parse(snapshot.retrievedAt)) }} 读取</template
+          >
+          · 北京时间</p
         >
-          {{ expanded ? '收起' : '展开' }}
-        </button>
-        <button type="button" class="reference-button" @click="openReferencePage">
-          打开参考页面
-        </button>
+      </div>
+      <div class="controls">
+        <a href="https://app.barker.money/campaigns" target="_blank" rel="noopener noreferrer"
+          >Barker 原页 ↗</a
+        >
+        <button :disabled="loading" @click="load">{{ loading ? '读取中…' : '重新读取' }}</button>
       </div>
     </header>
-
-    <div v-if="expanded" id="crypto-wealth-content" class="wealth-content">
-      <div class="wealth-toolbar">
-        <label>
-          <span>平台</span>
-          <select v-model="filters.exchange">
-            <option value="all">全部平台</option>
-            <option v-for="item in exchangeOptions" :key="item.value" :value="item.value">
-              {{ item.label }}
-            </option>
-          </select>
-        </label>
-        <label>
-          <span>派息</span>
-          <select v-model="filters.frequency">
-            <option value="all">不限派息</option>
-            <option value="daily">每日派息</option>
-            <option value="fixed">固定期限</option>
-            <option value="floating">浮动利率</option>
-          </select>
-        </label>
-        <label>
-          <span>期限</span>
-          <select v-model="filters.lock">
-            <option value="all">不限期限</option>
-            <option value="short">7 天以内</option>
-            <option value="mid">30 天以内</option>
-            <option value="long">长期</option>
-          </select>
-        </label>
-        <label>
-          <span>搜索</span>
-          <input v-model="filters.keyword" placeholder="搜索平台、币种或活动" />
-        </label>
+    <p
+      v-if="error || snapshot?.status === 'stale' || snapshot?.status === 'error'"
+      role="alert"
+      class="warning"
+    >
+      {{ error || '今日活动尚未更新'
+      }}{{ snapshot?.retrievedAt ? '，仍显示上次有效快照。' : '，请稍后重试。' }}
+    </p>
+    <p v-if="loading && !snapshot" role="status">正在读取活动…</p>
+    <template v-else-if="snapshot?.campaigns.length">
+      <div class="filters">
+        <input
+          v-model.trim="filters.search"
+          type="search"
+          placeholder="搜索平台、币种或活动"
+          aria-label="搜索理财活动"
+        />
+        <select v-model="filters.platform" aria-label="平台">
+          <option value="">全部平台</option>
+          <option v-for="name in platforms" :key="name">{{ name }}</option>
+        </select>
+        <select v-model="filters.asset" aria-label="币种">
+          <option value="">全部币种</option
+          ><option v-for="name in assets" :key="name">{{ name }}</option>
+        </select>
+        <select v-model="filters.entry" aria-label="入口">
+          <option value="">全部入口</option
+          ><option v-for="name in entries" :key="name">{{ name }}</option>
+        </select>
+        <select v-model="filters.term" aria-label="期限">
+          <option value="">不限期限</option
+          ><option value="flex">不锁仓</option>
+          <option value="locked">定期锁仓</option
+          ><option value="short">赎回 ≤ 7 天</option>
+          <option value="due">7 天内截止</option>
+        </select>
+        <button @click="reset">重置</button>
       </div>
-
-      <div class="wealth-table-head">
-        <span>活动</span>
-        <span>平台 / 币种</span>
-        <button type="button" @click="toggleYieldSort">
-          收益率 {{ sortOrder === 'desc' ? '↓' : '↑' }}
-        </button>
-        <span>期限 / 锁仓</span>
-        <span>到期时间</span>
-        <span>活动说明</span>
+      <div class="controls results">
+        <span role="status">{{ visible.length }} / {{ snapshot.campaigns.length }} 项</span>
+        <label><input v-model="filters.daily" type="checkbox" />每日派息</label>
+        <label><input v-model="filters.unlimited" type="checkbox" />仅无限额</label>
+        <label v-if="expiredCount"
+          ><input v-model="filters.ended" type="checkbox" />显示已截止（{{ expiredCount }}）</label
+        >
       </div>
-
-      <div v-if="!filteredCampaigns.length" class="wealth-empty">暂无已核实的活动数据</div>
-      <div v-else class="wealth-list">
-        <article v-for="item in filteredCampaigns" :key="item.id" class="wealth-row">
-          <div>
-            <strong>{{ item.name }}</strong>
-            <div class="wealth-tags">
-              <span v-for="tag in item.tags" :key="tag">{{ tag }}</span>
-            </div>
-          </div>
-          <div
-            ><strong>{{ item.platform }}</strong
-            ><p>{{ item.coin }}</p></div
+      <div class="table-wrap" role="region" aria-label="Barker 收益活动" tabindex="0">
+        <table>
+          <thead
+            ><tr
+              ><th>活动 / 币种</th><th>平台 / 入口</th>
+              <th
+                :aria-sort="
+                  sort.key === 'apy' ? (sort.desc ? 'descending' : 'ascending') : undefined
+                "
+              >
+                <button @click="sortBy('apy')">年化收益率 {{ arrow('apy') }}</button>
+              </th>
+              <th>额度、派息与限制</th>
+              <th
+                :aria-sort="
+                  sort.key === 'expiry' ? (sort.desc ? 'descending' : 'ascending') : undefined
+                "
+              >
+                <button @click="sortBy('expiry')">截止时间 {{ arrow('expiry') }}</button>
+              </th>
+            </tr></thead
           >
-          <div class="wealth-yield"
-            ><strong>{{ item.apy }}</strong
-            ><p>{{ item.apyNote }}</p></div
-          >
-          <div
-            ><strong>{{ lockLabel(item.lock) }}</strong
-            ><p>{{ frequencyLabel(item.frequency) }}</p></div
-          >
-          <div
-            ><strong :class="{ 'is-urgent': item.daysLeft <= 1 }">{{ item.expiryLabel }}</strong
-            ><p>{{ item.expiryNote }}</p></div
-          >
-          <p>{{ item.description }}</p>
-        </article>
+          <tbody>
+            <tr v-for="item in visible" :key="item.id" class="wealth-row">
+              <th scope="row">
+                <a
+                  :href="'https://app.barker.money/campaigns/' + item.id"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >{{ item.name }} ↗</a
+                >
+                <small v-if="item.asset !== item.name">{{ item.asset }}</small>
+              </th>
+              <td
+                >{{ item.platform }} · {{ item.entry
+                }}<small v-if="item.product !== item.entry">{{ item.product }}</small></td
+              >
+              <td class="apy"
+                >{{ item.apyPct }}%<small v-if="item.apyNote">{{ item.apyNote }}</small></td
+              >
+              <td>
+                <div class="tags"
+                  ><span v-for="tag in item.tags" :key="tag">{{ tag }}</span></div
+                >
+                <details v-if="item.example || (item.notes && !item.tags.includes(item.notes))">
+                  <summary>{{ item.example ? '来源测算与细则' : '活动细则' }}</summary>
+                  <p v-if="item.example">Barker 示例 · {{ item.example }}</p>
+                  <p v-if="item.notes && !item.tags.includes(item.notes)">{{ item.notes }}</p>
+                </details>
+              </td>
+              <td
+                >{{ item.expiry == null ? '长期' : formatTime(item.expiry) }}
+                <small
+                  v-if="item.expiry != null"
+                  :class="{ warning: item.expiry - now <= 86400000 }"
+                  >{{ remaining(item.expiry) }}</small
+                >
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="!visible.length" class="wealth-empty"
+          >暂无符合条件的活动。<button @click="reset">清除条件</button></div
+        >
       </div>
-    </div>
+      <p>年化收益率取自 Barker 活动卡片，实际适用额度、资格及分段计息以各平台规则为准。</p>
+    </template>
+    <p v-else-if="!error && snapshot?.status !== 'error'">暂无可用的稳定币活动。</p>
   </section>
 </template>
-
 <script setup lang="ts">
-  import { computed, ref } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+  import { getBarkerCampaigns, type CampaignSnapshot } from '@/api/platform/barkerCampaigns';
   import { useResearchViewState } from '../composables/researchWorkspace';
-  import type { WealthCampaign, WealthFrequency, WealthLock } from '@/data/sample/news';
+  import { formatTime } from '../macro/probabilityHistory';
 
-  const wealthCampaigns: WealthCampaign[] = [];
-
-  type SortOrder = 'desc' | 'asc';
-
-  const sortOrder = useResearchViewState<SortOrder>('wealth-sort', 'desc');
-  const props = defineProps<{ initiallyExpanded?: boolean }>();
-  const expanded = ref(props.initiallyExpanded ?? true);
-  const filters = useResearchViewState('wealth-filters', {
-    exchange: 'all',
-    frequency: 'all',
-    lock: 'all',
-    keyword: '',
-  }).value;
-  const exchangeOptions = [
-    { value: 'gate', label: 'Gate' },
-    { value: 'aave', label: 'Aave' },
-    { value: 'binance', label: 'Binance' },
-    { value: 'bitget', label: 'Bitget' },
-    { value: 'okx', label: 'OKX' },
-    { value: 'bybit', label: 'Bybit' },
-  ];
-
-  const filteredCampaigns = computed(() => {
-    const keyword = filters.keyword.trim().toLowerCase();
-    return wealthCampaigns
-      .filter((item) => {
-        if (filters.exchange !== 'all' && item.exchange !== filters.exchange) return false;
-        if (filters.frequency !== 'all' && item.frequency !== filters.frequency) return false;
-        if (filters.lock !== 'all' && item.lock !== filters.lock) return false;
+  type Metric = 'apy' | 'expiry';
+  const defaults = () => ({
+    search: '',
+    platform: '',
+    asset: '',
+    entry: '',
+    term: '',
+    daily: false,
+    unlimited: false,
+    ended: false,
+  });
+  const filters = useResearchViewState('barker-filters', defaults());
+  const sort = useResearchViewState<{ key: Metric; desc: boolean }>('barker-sort', {
+    key: 'apy',
+    desc: true,
+  });
+  const snapshot = shallowRef<CampaignSnapshot>();
+  const loading = ref(false),
+    error = ref(''),
+    now = ref(Date.now());
+  const controller = new AbortController();
+  const rows = computed(() =>
+    (snapshot.value?.campaigns || []).map((item) => ({
+      ...item,
+      apy: Number(item.apyPct),
+      expiry: item.expiresAt ? Date.parse(item.expiresAt) : null,
+    })),
+  );
+  const options = (key: 'platform' | 'entry' | 'asset') =>
+    computed(() => [...new Set(rows.value.map((p) => p[key]))].sort());
+  const platforms = options('platform'),
+    assets = options('asset'),
+    entries = options('entry');
+  const expiredCount = computed(
+    () => rows.value.filter((p) => p.expiry != null && p.expiry <= now.value).length,
+  );
+  const visible = computed(() => {
+    const { search, platform, asset, entry, term, daily, unlimited, ended } = filters.value;
+    const keyword = search.toLowerCase();
+    return rows.value
+      .filter((p) => {
+        if (!ended && p.expiry != null && p.expiry <= now.value) return false;
+        if (
+          (platform && p.platform !== platform) ||
+          (asset && p.asset !== asset) ||
+          (entry && p.entry !== entry)
+        )
+          return false;
+        if (daily && !p.tags.some((tag) => /^每天.*派息/.test(tag))) return false;
+        if (unlimited && !p.tags.includes('无限额')) return false;
+        if (term === 'flex' && p.lockDays !== 0) return false;
+        if (term === 'locked' && !p.lockDays) return false;
+        if (term === 'short' && (p.redemptionDays == null || p.redemptionDays > 7)) return false;
+        if (
+          term === 'due' &&
+          (p.expiry == null || p.expiry <= now.value || p.expiry - now.value > 7 * 86400000)
+        )
+          return false;
         return (
           !keyword ||
-          [item.name, item.platform, item.coin].join(' ').toLowerCase().includes(keyword)
+          [p.name, p.asset, p.platform, p.entry, p.product, p.notes, p.apyNote, ...p.tags].some(
+            (v) => v?.toLowerCase().includes(keyword),
+          )
         );
       })
-      .slice()
-      .sort((left, right) =>
-        sortOrder.value === 'desc'
-          ? right.apyValue - left.apyValue
-          : left.apyValue - right.apyValue,
-      );
+      .sort((left, right) => {
+        const a = left[sort.value.key],
+          b = right[sort.value.key];
+        if (a == null || b == null) return Number(a == null) - Number(b == null);
+        return sort.value.desc ? b - a : a - b;
+      });
   });
-
-  function toggleYieldSort() {
-    sortOrder.value = sortOrder.value === 'desc' ? 'asc' : 'desc';
+  function remaining(end: number) {
+    const hours = (end - now.value) / 3600000;
+    return hours <= 0
+      ? '已截止'
+      : hours < 1
+      ? '不足 1 小时'
+      : hours < 24
+      ? '剩 ' + Math.floor(hours) + ' 小时'
+      : '剩 ' + Math.floor(hours / 24) + ' 天';
   }
-  function openReferencePage() {
-    window.open('https://app.barker.money/campaigns', '_blank', 'noopener,noreferrer');
+  function arrow(key: Metric) {
+    return sort.value.key === key ? (sort.value.desc ? '↓' : '↑') : '↕';
   }
-  function frequencyLabel(value: WealthFrequency) {
-    return { daily: '每日派息', fixed: '固定期限', floating: '浮动利率' }[value];
+  function sortBy(key: Metric) {
+    sort.value = { key, desc: sort.value.key === key ? !sort.value.desc : key === 'apy' };
   }
-  function lockLabel(value: WealthLock) {
-    return { short: '7 天以内', mid: '30 天以内', long: '长期' }[value];
+  function reset() {
+    filters.value = defaults();
+    sort.value = { key: 'apy', desc: true };
   }
+  async function load() {
+    if (loading.value) return;
+    loading.value = true;
+    error.value = '';
+    try {
+      snapshot.value = await getBarkerCampaigns(controller.signal);
+    } catch {
+      if (!controller.signal.aborted) error.value = '活动读取失败';
+    } finally {
+      loading.value = false;
+    }
+  }
+  onMounted(() => void load());
+  const timer = setInterval(() => {
+    const current = Date.now();
+    if (Math.floor(current / 3600000) !== Math.floor(now.value / 3600000)) void load();
+    now.value = current;
+  }, 60000);
+  onBeforeUnmount(() => {
+    controller.abort();
+    clearInterval(timer);
+  });
 </script>
-
 <style scoped lang="less">
   .wealth-panel {
     display: grid;
-    gap: 16px;
-    margin-top: 14px;
+    min-width: 0;
     padding: 18px;
-    border: 1px solid #dbe4ed;
-    border-radius: 10px;
-    background: #fff;
-    box-shadow: 0 1px 3px rgb(15 23 42 / 6%);
-  }
-
-  .wealth-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    border: 1px solid var(--strategy-border);
+    border-radius: var(--strategy-radius-card);
+    background: var(--strategy-surface);
+    color: var(--strategy-text-2);
+    font-size: 13px;
     gap: 14px;
   }
 
-  .wealth-actions {
+  header,
+  .controls,
+  .filters,
+  label,
+  .tags {
     display: flex;
-    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
   }
 
-  .wealth-content {
-    display: grid;
-    gap: 16px;
+  header {
+    justify-content: space-between;
   }
 
   h2 {
     margin: 0;
-    color: #17212f;
-    font-size: 20px;
-    font-weight: 800;
+    color: var(--strategy-text-1);
+    font-size: 18px;
   }
 
-  .reference-button {
-    height: 34px;
-    padding: 0 14px;
-    border: 1px solid #d8e2ee;
-    border-radius: 8px;
-    background: #fff;
-    color: #294a67;
-    font-weight: 700;
-  }
-
-  .wealth-toolbar {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(140px, 180px)) minmax(220px, 1fr);
-    gap: 10px;
-  }
-
-  label {
-    display: grid;
-    gap: 6px;
-  }
-
-  label span {
-    color: #667085;
+  p,
+  small {
+    margin: 0;
+    color: var(--strategy-text-3);
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 400;
   }
 
+  a,
+  .apy {
+    color: var(--strategy-accent-strong);
+  }
+
+  .apy {
+    font-size: 16px;
+    font-weight: 650;
+  }
+
+  button,
   select,
-  input {
+  input[type='search'] {
     min-width: 0;
-    height: 36px;
-    padding: 0 10px;
-    border: 1px solid #dce3eb;
-    border-radius: 8px;
-    background: #fff;
-  }
-
-  .wealth-table-head,
-  .wealth-row {
-    display: grid;
-    grid-template-columns: 1.1fr 0.9fr 0.8fr 0.7fr 0.8fr 1.15fr;
-    align-items: start;
-    gap: 12px;
-  }
-
-  .wealth-table-head {
-    padding: 0 12px;
-    color: #778396;
-    font-size: 12px;
-    font-weight: 700;
-  }
-
-  .wealth-table-head button {
-    border: 0;
-    background: transparent;
+    max-width: 100%;
+    padding: 6px 10px;
+    border: 1px solid var(--strategy-border);
+    border-radius: var(--strategy-radius-control);
+    background: var(--strategy-surface);
     color: inherit;
+  }
+
+  input[type='search'] {
+    flex: 1 1 200px;
+  }
+
+  button,
+  input[type='checkbox'],
+  select,
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  tbody tr:hover {
+    background: var(--strategy-surface-2);
+  }
+
+  .results {
+    font-size: 12px;
+  }
+
+  .results span {
+    margin-right: auto;
+  }
+
+  .table-wrap {
+    max-height: 67vh;
+    overflow: auto;
+  }
+
+  table {
+    width: 100%;
+    border-spacing: 0;
+    border-collapse: separate;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  th,
+  td {
+    padding: 12px;
+    border-bottom: 1px solid var(--strategy-border);
     text-align: left;
   }
 
-  .wealth-list {
-    display: grid;
-    gap: 8px;
+  th:nth-child(3),
+  td:nth-child(3) {
+    text-align: right;
+  }
+
+  thead th {
+    position: sticky;
+    z-index: 2;
+    top: 0;
+    background: var(--strategy-surface-2);
+    font-weight: 600;
+  }
+
+  thead button {
+    padding: 0;
+    border: none;
+    background: transparent;
+    font: inherit;
+  }
+
+  tbody th {
+    position: sticky;
+    z-index: 1;
+    left: 0;
+    min-width: 114px;
+    max-width: 165px;
+    background: var(--strategy-surface);
+    white-space: normal;
+  }
+
+  td small,
+  th small {
+    display: block;
+  }
+
+  td:nth-child(4) {
+    min-width: 240px;
+    white-space: normal;
+  }
+
+  .tags {
+    gap: 5px;
+  }
+
+  .tags span {
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--strategy-surface-2);
+    font-size: 12px;
+  }
+
+  details {
+    margin-top: 5px;
+    font-size: 12px;
+  }
+
+  details p {
+    white-space: pre-line;
+  }
+
+  .warning {
+    color: var(--strategy-up);
   }
 
   .wealth-empty {
-    padding: 28px 16px;
-    border: 1px dashed #d8e0ea;
-    border-radius: 10px;
-    background: #fafbfd;
-    color: #667085;
+    padding: 24px;
     text-align: center;
   }
 
-  .wealth-row {
-    padding: 14px;
-    border: 1px solid #e5eaf0;
-    border-radius: 10px;
-    background: #fafbfd;
-  }
-
-  .wealth-row strong {
-    color: #172033;
-  }
-
-  .wealth-row p {
-    margin: 4px 0 0;
-    color: #7b8798;
-    font-size: 12px;
-    line-height: 1.65;
-  }
-
-  .wealth-yield strong {
-    color: #225a96;
-    font-size: 20px;
-  }
-
-  .is-urgent {
-    color: #b42318 !important;
-  }
-
-  .wealth-tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-    margin-top: 8px;
-  }
-
-  .wealth-tags span {
-    padding: 4px 7px;
-    border-radius: 999px;
-    background: #eef3f8;
-    color: #526b82;
-    font-size: 11px;
-  }
-
-  @media (max-width: 1200px) {
-    .wealth-table-head,
-    .wealth-row {
-      grid-template-columns: 1fr 0.8fr 0.75fr;
-    }
-  }
-
-  @media (max-width: 900px) {
-    .wealth-toolbar {
-      grid-template-columns: 1fr;
+  @media (max-width: 760px) {
+    .wealth-panel {
+      padding: 12px;
     }
 
-    .wealth-table-head {
+    .filters select {
+      flex: 1 1 115px;
+    }
+
+    input[type='search'] {
+      flex-basis: 100%;
+    }
+
+    .table-wrap {
+      max-height: none;
+      overflow: visible;
+    }
+
+    table,
+    thead,
+    tbody {
+      display: block;
+    }
+
+    thead tr {
+      display: flex;
+      gap: 16px;
+    }
+
+    thead th {
+      position: static;
+      padding: 4px 0;
+      border: none;
+      background: transparent;
+      color: var(--strategy-accent);
+    }
+
+    thead th:not(:nth-child(3)):not(:nth-child(5)) {
       display: none;
     }
-  }
 
-  @media (max-width: 620px) {
     .wealth-row {
-      grid-template-columns: 1fr;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 5px 8px;
+      padding: 14px 0;
+      border-bottom: 1px solid var(--strategy-border);
+    }
+
+    .wealth-row th,
+    .wealth-row td {
+      position: static;
+      min-width: 0;
+      max-width: none;
+      padding: 0;
+      border: none;
+      background: transparent;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .wealth-row .apy {
+      grid-column: 2;
+      grid-row: 1/3;
+    }
+
+    .wealth-row td:nth-child(2) {
+      grid-column: 1;
+      grid-row: 2;
+    }
+
+    .wealth-row td:nth-child(4),
+    .wealth-row td:last-child {
+      grid-column: 1/-1;
+    }
+
+    .wealth-row td:last-child {
+      display: flex;
+      align-items: baseline;
+      color: var(--strategy-text-3);
+      font-size: 12px;
+      gap: 8px;
+    }
+
+    .wealth-row td:last-child::before {
+      content: '截止';
     }
   }
 </style>

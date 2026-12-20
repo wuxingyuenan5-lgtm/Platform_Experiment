@@ -1,13 +1,15 @@
 <template
   ><div
-    ><p v-if="loading">正在读取数据…</p><p v-if="error" role="alert">{{ error }}</p
+    ><p v-if="loading" role="status">正在读取数据…</p
+    ><p v-if="error" role="alert">{{ error }} <button type="button" @click="load">重试</button></p
     ><FinancingChart
       embedded
-      v-if="rows.length && card.display !== 'table'"
+      independent-dates
+      v-if="card.display !== 'table' && hasValues"
       :title="card.title"
       :rows="rows"
       :lines="lines"
-    /><div v-else-if="rows.length" class="series-table"
+    /><div v-else-if="card.display === 'table' && rows.length" ref="table" class="series-table"
       ><table
         ><thead
           ><tr
@@ -25,9 +27,9 @@
       ></div
     ><p v-else-if="!loading && !error">所选范围暂无有效数据</p
     ><nav v-if="card.display === 'table' && rows.length" class="pagination" aria-label="数据表分页"
-      ><button :disabled="tablePage === 0" @click="tablePage--">上一页</button
+      ><button type="button" :disabled="tablePage === 0" @click="tablePage--">上一页</button
       ><span>{{ tablePage + 1 }} / {{ Math.ceil(rows.length / 100) }} 页 · {{ rows.length }}条</span
-      ><button :disabled="(tablePage + 1) * 100 >= rows.length" @click="tablePage++"
+      ><button type="button" :disabled="(tablePage + 1) * 100 >= rows.length" @click="tablePage++"
         >下一页</button
       ></nav
     >
@@ -43,22 +45,23 @@
   ></template
 >
 <script setup lang="ts">
-  import { computed, onBeforeUnmount, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
   import { groupChartSources } from '@/utils/chartSources';
-  import { seriesFrequency, seriesGaps } from './seriesQuality';
+  import { seriesChoices, seriesFrequency, seriesGaps } from './seriesQuality';
   import { loadChartSeries, type SeriesData, type WorkspaceCard } from '@/api/workspace';
   import FinancingChart from '@/views/hedgeBoard/aShare/components/FinancingChart.vue';
 
   const props = defineProps<{ card: WorkspaceCard }>();
-  const sources = ref<SeriesData[]>([]),
+  const sources = shallowRef<SeriesData[]>([]),
     loading = ref(false),
     error = ref('');
   const chartSources = computed(() => groupChartSources(sources.value));
+  const choices = computed(() => seriesChoices(sources.value));
   const details = computed(() =>
     sources.value.map((s) => ({
       id: s.id,
       text: [
-        s.name,
+        choices.value.get(s.id)?.title,
         seriesFrequency(s),
         '最新观测 ' + (s.asOf || '—'),
         seriesGaps(s),
@@ -68,75 +71,110 @@
         .join(' · '),
     })),
   );
-  let controller: AbortController | undefined;
-  watch(
-    () => [props.card.seriesA, props.card.seriesB],
-    async () => {
-      controller?.abort();
-      const active = new AbortController();
-      controller = active;
-      loading.value = true;
-      error.value = '';
-      sources.value = [];
-      try {
-        const r = await Promise.all(
-          [props.card.seriesA, props.card.seriesB]
-            .filter(Boolean)
-            .map((id) => loadChartSeries(id, active.signal)),
-        );
-        if (!active.signal.aborted) sources.value = r;
-      } catch (e) {
-        if (!active.signal.aborted) error.value = String(e);
-      } finally {
-        if (!active.signal.aborted) loading.value = false;
+  // Retain only this card's currently selected series, including in-flight requests.
+  const requests = new Map<string, { controller: AbortController; result: Promise<SeriesData> }>();
+  let generation = 0;
+  function discardExcept(ids: string[]) {
+    for (const [id, request] of requests) {
+      if (!ids.includes(id)) {
+        request.controller.abort();
+        requests.delete(id);
       }
-    },
-    { immediate: true },
+    }
+  }
+  function loadSource(id: string) {
+    const existing = requests.get(id);
+    if (existing) return existing.result;
+    const controller = new AbortController();
+    const result = loadChartSeries(id, controller.signal).catch((e) => {
+      if (!controller.signal.aborted) requests.delete(id);
+      throw e;
+    });
+    requests.set(id, { controller, result });
+    return result;
+  }
+  async function load() {
+    const active = ++generation;
+    const ids = [...new Set([props.card.seriesA, props.card.seriesB].filter(Boolean))];
+    discardExcept(ids);
+    loading.value = true;
+    error.value = '';
+    sources.value = [];
+    try {
+      const result = await Promise.all(ids.map(loadSource));
+      if (active === generation) sources.value = result;
+    } catch {
+      if (active === generation) error.value = '指标数据读取失败';
+    } finally {
+      if (active === generation) loading.value = false;
+    }
+  }
+  watch([() => props.card.seriesA, () => props.card.seriesB], load, { immediate: true });
+  onBeforeUnmount(() => {
+    generation++;
+    discardExcept([]);
+  });
+  const standard = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 });
+  const small = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 6 });
+  const formatCell = (v?: number | null) =>
+    v == null ? '—' : Math.abs(v) < 0.000001 ? small.format(v) : standard.format(v);
+  const numeric = (v: string | number | null) =>
+    v == null || (typeof v === 'string' && !v.trim()) || !Number.isFinite(Number(v))
+      ? null
+      : Number(v);
+  const histories = computed(() =>
+    sources.value.map((s) => {
+      const gaps = new Set(s.coverage?.missingDates);
+      const points = [...s.observations, ...Array.from(gaps, (date) => ({ date, value: null }))];
+      return { gaps, points: points.sort((a, b) => a.date.localeCompare(b.date)) };
+    }),
   );
-  const formatCell = (v: unknown) =>
-    v == null ? '—' : Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 6 });
-  const numeric = (v: unknown) =>
-    v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
   const rows = computed(() => {
-    const map = new Map<string, { date: string; a: number | null; b: number | null }>();
-    sources.value.forEach((s, i) => {
+    const { start, end, transform, display } = props.card;
+    const map = new Map<string, { date: string; a?: number | null; b?: number | null }>();
+    histories.value.forEach(({ gaps, points }, i) => {
       let base: number | null = null,
         previous: number | null = null;
-      for (const p of [...s.observations].sort((a, b) => a.date.localeCompare(b.date))) {
+      for (const p of points) {
+        if ((start && p.date < start) || (end && p.date > end)) continue;
         let value = numeric(p.value);
-        if (
-          (props.card.start && p.date < props.card.start) ||
-          (props.card.end && p.date > props.card.end)
-        )
-          continue;
         if (base == null && value != null && value !== 0) base = value;
         const original = value;
-        if (props.card.transform === 'index')
+        if (transform === 'index')
           value = base == null || value == null ? null : (value / base) * 100;
-        else if (props.card.transform === 'return')
+        else if (transform === 'return')
           value =
             previous == null || previous === 0 || value == null
               ? null
               : (value / previous - 1) * 100;
         previous = original;
-        const row = map.get(p.date) || { date: p.date, a: null, b: null };
+        // A confirmed gap breaks the line/return chain, but is not a table observation.
+        if (display === 'table' && gaps.has(p.date)) continue;
+        const row = map.get(p.date) || { date: p.date };
         row[i === 0 ? 'a' : 'b'] = value;
         map.set(p.date, row);
       }
     });
     return [...map.values()].sort((a, b) => a.date.localeCompare(b.date));
   });
+  const hasValues = computed(() => rows.value.some((row) => row.a != null || row.b != null));
+  const table = ref<HTMLElement>();
   const tablePage = ref(0);
-  const tableRows = computed(() =>
-    [...rows.value].reverse().slice(tablePage.value * 100, (tablePage.value + 1) * 100),
-  );
-  watch(rows, () => {
+  const tableRows = computed(() => {
+    if (props.card.display !== 'table') return [];
+    const end = rows.value.length - tablePage.value * 100;
+    return rows.value.slice(Math.max(0, end - 100), end).reverse();
+  });
+  watch([sources, () => props.card.start, () => props.card.end, () => props.card.transform], () => {
     tablePage.value = 0;
+  });
+  watch(tablePage, () => {
+    if (table.value) table.value.scrollTop = 0;
   });
   const lines = computed(() =>
     sources.value.map((s, i) => ({
       key: i === 0 ? 'a' : 'b',
-      name: s.name,
+      name: choices.value.get(s.id)?.title || s.name,
       color: i === 0 ? '#2864ec' : '#171717',
       unit:
         props.card.transform === 'index'
@@ -146,11 +184,11 @@
           : s.unit,
       right: props.card.transform === 'level' && i === 1,
     })),
-  );
-  onBeforeUnmount(() => controller?.abort());</script
+  );</script
 ><style scoped>
   .pagination {
     display: flex;
+    flex-wrap: wrap;
     gap: 12px;
     align-items: center;
     margin: 10px 0;
@@ -171,19 +209,41 @@
   th,
   td {
     padding: 9px 12px;
-    border-bottom: 1px solid #e4ebf3;
+    border-bottom: 1px solid var(--edge, #e4ebf3);
     text-align: right;
   }
 
   th:first-child,
   td:first-child {
     text-align: left;
+    white-space: nowrap;
+  }
+
+  td {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  th {
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 540px) {
+    th,
+    td {
+      padding: 9px 6px;
+    }
+
+    :global(.home-dashboard .series-table th:last-child),
+    :global(.home-dashboard .series-table td:last-child) {
+      padding-right: 18px;
+    }
   }
 
   thead {
     position: sticky;
     top: 0;
-    background: #f4f8fc;
+    background: var(--paper, #f4f8fc);
   }
 
   footer {
@@ -195,6 +255,6 @@
   }
 
   a {
-    color: #2864ec;
+    color: var(--current, #2864ec);
   }
 </style>

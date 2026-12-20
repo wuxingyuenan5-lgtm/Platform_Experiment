@@ -1,3 +1,4 @@
+import { analysisContext, readAnalysisStream } from './financialAiStream';
 import { getUserSystemCsrfToken } from '@/api/platform/userSystem';
 
 const CONNECTION_KEY = 'vg-financial-ai-mode-v1';
@@ -41,44 +42,65 @@ export interface RadarPartialFailure {
   source: string;
   message: string;
 }
+type StockValue = number | string | null;
+
 export interface GlobalStockSnapshot {
   symbol: string;
   sourceSymbol: string;
+  quotedAt?: string | null;
+  observationDate?: string;
+  priceKind?: string;
+  status?: string;
+  industry?: string | null;
+  industryStatus?: string;
+  chartKind?: 'close' | 'ohlc';
+  chartSource?: string;
+  peTtm?: StockValue;
+  pb?: StockValue;
   name: string;
   market?: string;
-  currency?: string;
-  price?: number;
-  previousClose?: number;
-  changePct?: number;
-  open?: number;
-  dayHigh?: number;
-  dayLow?: number;
-  volume?: number;
-  amount?: number;
-  marketCap?: number;
+  currency?: string | null;
+  unit?: string | null;
+  price?: StockValue;
+  previousClose?: StockValue;
+  changePct?: StockValue;
+  open?: StockValue;
+  dayHigh?: StockValue;
+  dayLow?: StockValue;
+  volume?: StockValue;
+  amount?: StockValue;
+  marketCap?: StockValue;
   metrics?: {
+    source?: string;
+    sourceUrl?: string;
+    filed?: string;
+    status?: string;
+    operatingIncome?: StockValue;
+    operatingMargin?: StockValue;
+    netIncome?: StockValue;
+    fcf?: StockValue;
     reportDate?: string;
-    revenue?: number;
-    revenueYoy?: number;
-    netProfit?: number;
-    eps?: number;
-    roe?: number;
-    grossMargin?: number;
-    netMargin?: number;
-    debtRatio?: number;
+    revenue?: StockValue;
+    revenueYoy?: StockValue;
+    netProfit?: StockValue;
+    eps?: StockValue;
+    roe?: StockValue;
+    grossMargin?: StockValue;
+    netMargin?: StockValue;
+    debtRatio?: StockValue;
   };
-  fiftyTwoWeekHigh?: number;
-  fiftyTwoWeekLow?: number;
+  fiftyTwoWeekHigh?: StockValue;
+  fiftyTwoWeekLow?: StockValue;
   chart: Array<{
     time: string;
-    open?: number;
-    high?: number;
-    low?: number;
-    close: number;
-    volume?: number;
+    open?: StockValue;
+    high?: StockValue;
+    low?: StockValue;
+    close: StockValue;
+    volume?: StockValue;
   }>;
   source: string;
-  sourceUrl: string;
+  sourceUrl?: string;
   period?: '60m' | 'day' | 'week' | 'month';
 }
 export interface FinancialAiConnectionInput {
@@ -143,7 +165,8 @@ export async function streamFinancialAi(
   signal?: AbortSignal,
 ) {
   const connection = loadFinancialAiConnection();
-  const response = await fetchWithSessionRecovery('/api/v1/financial-ai/chat', {
+  if (prompt.length > 12000) throw new Error('本次提问过长，请缩短问题后再试。');
+  const response = await fetch('/api/v1/financial-ai/chat', {
     method: 'POST',
     credentials: 'include',
     signal,
@@ -151,30 +174,20 @@ export async function streamFinancialAi(
     body: JSON.stringify({
       connection,
       prompt,
-      context: JSON.stringify(context, null, 2).slice(0, 48_000),
+      context: analysisContext(context),
     }),
   });
-  if (!response.ok || !response.body)
-    throw new Error((await response.text()) || `AI 请求失败（HTTP ${response.status}）`);
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let pending = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    pending += decoder.decode(value || new Uint8Array(), { stream: !done });
-    const lines = pending.split('\n');
-    pending = lines.pop() || '';
-    for (const line of lines) {
-      if (!line) continue;
-      const event = JSON.parse(line) as { type: string; text?: string; message?: string };
-      if (event.type === 'delta' && event.text) onDelta(event.text);
-      if (event.type === 'error') throw new Error(event.message || 'AI 服务返回错误');
-    }
-    if (done) return;
+  if (!response.ok || !response.body) {
+    if (response.status === 401) throw new Error('请检查登录状态和金融 AI 网关访问密钥。');
+    if (response.status === 403)
+      throw new Error('当前账号无权使用所选接入方式，请检查权限或切换为 API。');
+    throw new Error(`AI 请求失败（HTTP ${response.status}）`);
   }
+  await readAnalysisStream(response.body, onDelta);
+  signal?.throwIfAborted();
 }
 export async function testFinancialAiConnection(connection = loadFinancialAiConnection()) {
-  const response = await fetchWithSessionRecovery('/api/v1/financial-ai/test-connection', {
+  const response = await fetch('/api/v1/financial-ai/test-connection', {
     method: 'POST',
     credentials: 'include',
     headers: requestHeaders(),
@@ -255,11 +268,23 @@ export async function getNewsRadar(refresh = false): Promise<{
 export async function getGlobalStock(
   symbol: string,
   period: '60m' | 'day' | 'week' | 'month' = 'day',
+  scope: 'snapshot' | 'chart' = 'snapshot',
 ): Promise<GlobalStockSnapshot> {
   const response = await fetchWithSessionRecovery(
-    `/api/v1/financial-ai/global-stock/${encodeURIComponent(symbol)}?period=${period}`,
+    `/api/v1/financial-ai/global-stock/${encodeURIComponent(
+      symbol,
+    )}?period=${period}&scope=${scope}`,
     { credentials: 'include', headers: requestHeaders() },
   );
   if (!response.ok) throw new Error(`全球证券行情加载失败（HTTP ${response.status}）`);
   return response.json();
+}
+
+export async function getStockFinancials(symbol: string): Promise<GlobalStockSnapshot['metrics']> {
+  const response = await fetchWithSessionRecovery(
+    `/api/v1/financial-ai/global-stock/${encodeURIComponent(symbol)}?scope=financials`,
+    { credentials: 'include', headers: requestHeaders() },
+  );
+  if (!response.ok) throw new Error('财务指标暂不可用');
+  return (await response.json()).metrics;
 }

@@ -175,6 +175,56 @@ test('a late 401 from the previous session preserves the new login', async () =>
   }
 });
 
+test('late account and research responses cannot clear a newer login or display earlier reads', async () => {
+  const original = axios.defaults.adapter;
+  const pending = [];
+  axios.defaults.adapter = (config) => new Promise((resolve, reject) => {
+    pending.push({ config, resolve, reject });
+  });
+  try {
+    const load = createLoader();
+    const session = load('src/api/platform/userSystem.ts');
+    const research = load('src/api/hedgeResearch.ts');
+    const read = () => [
+      session.getSelfProfile(),
+      research.getMarketLayout('macro'),
+      load('src/api/platform/memberHoldings.ts').getSelfMemberHoldings(),
+      load('src/api/platform/researchWatchlist.ts').getAccountResearchWatchlist(),
+      load('src/api/platform/userAdminNotes.ts').getUserAdminNote('fixture'),
+    ];
+    const settle = async (status, code, switchUser) => {
+      session.setUserSystemCsrfToken('earlier');
+      const done = Promise.allSettled(read());
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(pending.length, 5);
+      if (switchUser) session.setUserSystemCsrfToken('newer');
+      for (const { config, resolve, reject } of pending.splice(0)) {
+        assert.equal(config.headers.get('X-CSRF-Token'), undefined);
+        const data = status === 200 ? { items: [] } : { detail: { code } };
+        const response = { config, status, data, headers: {} };
+        if (status === 200) resolve(response);
+        else reject(new axios.AxiosError('rejected', 'ERR_BAD_REQUEST', config, null, response));
+      }
+      const results = await done;
+      for (const result of results) {
+        assert.equal(result.status, 'rejected');
+        if (status !== 200) {
+          assert.equal(result.reason.status, status);
+          assert.equal(result.reason.code, code);
+        }
+      }
+      return session.getUserSystemCsrfToken();
+    };
+    assert.equal(await settle(401, 'invalid_session', true), 'newer');
+    assert.equal(await settle(403, 'account_inactive', true), 'newer');
+    assert.equal(await settle(200, undefined, true), 'newer');
+    assert.equal(await settle(403, 'permission_denied', false), 'earlier');
+    assert.equal(await settle(401, 'invalid_session', false), '');
+  } finally {
+    axios.defaults.adapter = original;
+  }
+});
+
 test('fresh server verification preserves unchanged UI state and applies changed permissions', async () => {
   const original = axios.defaults.adapter;
   let requests = 0;

@@ -51,6 +51,17 @@ test('short membership history contributes without truncating sector or other se
   assert.deepEqual(payments.returns, [0, 0, 0]);
 });
 
+test('a past PEPE observation cannot rejoin the Meme basket', () => {
+  const { groups } = cryptoSectorRotation([
+    row('crypto-doge-row', 0, 30, () => 100),
+    row('crypto-pepeusd', 0, 30, (i) => 100 + i),
+  ]);
+  const meme = groups.find(({ name }) => name === 'Meme');
+  assert.equal(meme.covered, 1);
+  assert.equal(meme.members.some(({ symbol }) => symbol === 'PEPE'), false);
+  assert.deepEqual(meme.returns, [0, 0, 0]);
+});
+
 test('a missing calendar day or stale benchmark leaves affected returns empty', () => {
   const staleBtc = row('crypto-btc-row', 0, 29, () => 100);
   const gapped = row('crypto-doge-row', 0, 30, (i) => 100 + i);

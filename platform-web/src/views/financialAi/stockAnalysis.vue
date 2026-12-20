@@ -9,32 +9,42 @@
         <form @submit.prevent="query"
           ><input
             v-model.trim="code"
+            :disabled="busy"
+            aria-label="证券代码"
             maxlength="24"
             placeholder="A股代码 / AAPL / 00700 / 005930.KS"
-          /><button :disabled="loading" type="submit">{{ loading ? '查询中…' : '查询个股' }}</button
+          /><button :disabled="busy" type="submit">{{ loading ? '查询中…' : '查询个股' }}</button
           ><button v-if="aiLoading" class="danger" type="button" @click="cancelAi">停止</button
-          ><button v-else :disabled="!snapshot && !globalStock" type="button" @click="runAiAnalysis"
+          ><button v-else :disabled="!canAnalyze" type="button" @click="runAiAnalysis"
             >问AI</button
           ></form
         >
       </section>
+      <ResearchRecords ref="records" kind="stock" />
       <section v-if="error" class="notice error">{{ error }}</section>
-      <section v-else-if="loading" class="notice">正在并行读取个股数据…</section>
+      <section v-else-if="loading" class="notice">正在读取个股数据…</section>
       <section v-else-if="snapshot || globalStock" class="result-card">
         <header
           ><div
             ><p class="eyebrow">{{ securityCode }}</p
             ><h2>{{ securityName }}</h2></div
-          ><span v-if="snapshot">数据完整度 {{ Number(snapshot.completenessPct).toFixed(0) }}%</span
-          ><span v-else>{{ globalStock?.market }} · {{ globalStock?.currency }}</span></header
+          ><span v-if="snapshot && knownNumber(snapshot.completenessPct)"
+            >数据完整度 {{ Number(snapshot.completenessPct).toFixed(0) }}%</span
+          ><span v-else>{{
+            [globalStock?.industry, globalStock?.market, globalStock?.currency || globalStock?.unit]
+              .filter(Boolean)
+              .join(' · ')
+          }}</span></header
         >
+        <p v-if="notice" role="status">{{ notice }}</p>
+        <p v-if="sourceLine">{{ sourceLine }}</p>
         <section v-if="globalStock" class="global-overview"
           ><nav class="period-tabs" aria-label="K线周期"
             ><button
               v-for="item in chartPeriods"
               :key="item.key"
               :class="{ active: chartPeriod === item.key }"
-              :disabled="chartLoading"
+              :disabled="busy"
               @click="changeChartPeriod(item.key)"
               >{{ item.name }}</button
             ><i></i
@@ -45,38 +55,22 @@
               @click="chartIndicators[item.key] = !chartIndicators[item.key]"
               >{{ item.name }}</button
             ></nav
-          ><article
-            ><small>最新价</small><b>{{ formatPrice(globalStock.price) }}</b></article
-          ><article
-            ><small>日涨跌</small
-            ><b :class="Number(globalStock.changePct) >= 0 ? 'rise' : 'fall'">{{
-              formatPercent(globalStock.changePct)
-            }}</b></article
-          ><article
-            ><small>52周高</small><b>{{ formatPrice(globalStock.fiftyTwoWeekHigh) }}</b></article
-          ><article
-            ><small>52周低</small><b>{{ formatPrice(globalStock.fiftyTwoWeekLow) }}</b></article
-          ><article
-            ><small>开盘</small><b>{{ formatPrice(globalStock.open) }}</b></article
-          ><article
-            ><small>最高</small><b>{{ formatPrice(globalStock.dayHigh) }}</b></article
-          ><article
-            ><small>最低</small><b>{{ formatPrice(globalStock.dayLow) }}</b></article
-          ><article
-            ><small>成交量</small><b>{{ compactNumber(globalStock.volume) }}</b></article
-          ><article
-            ><small>成交额</small><b>{{ compactNumber(globalStock.amount) }}</b></article
-          ><article
-            ><small>总市值</small><b>{{ compactNumber(globalStock.marketCap) }}</b></article
-          ><article
-            ><small>昨收</small><b>{{ formatPrice(globalStock.previousClose) }}</b></article
-          ><svg
+          >
+          <article v-for="card in quoteCards" :key="card.label">
+            <small>{{ card.label }}</small>
+            <b :class="card.tone">{{ card.text }}</b>
+          </article>
+          <svg
             ref="motionPlot"
-            v-if="candles.length"
+            v-if="chartRows.length"
             viewBox="0 0 600 180"
             preserveAspectRatio="none"
             role="img"
-            :aria-label="`${chartPeriods.find((item) => item.key === chartPeriod)?.name} K线`"
+            :aria-label="
+              chartPeriod === 'trend'
+                ? '收盘价走势'
+                : chartPeriods.find((item) => item.key === chartPeriod)?.name
+            "
           >
             <g v-for="item in candles" :key="item.key">
               <line
@@ -110,69 +104,90 @@
               :stroke="line.color"
               stroke-width="1.3"
               vector-effect="non-scaling-stroke"
-            /></svg
-          ><p v-else class="chart-empty">{{ chartLoading ? 'K线加载中…' : '暂无K线数据' }}</p
-          ><a :href="globalStock.sourceUrl" target="_blank" rel="noreferrer"
-            >来源：{{ globalStock.source }} ↗</a
-          ></section
-        >
+            />
+          </svg>
+          <p v-else class="chart-empty">{{
+            chartLoading ? '加载中…' : '暂无历史走势，可切换 K 线周期'
+          }}</p>
+          <a
+            v-if="globalStock.sourceUrl && !isLocal"
+            :href="globalStock.sourceUrl"
+            target="_blank"
+            rel="noreferrer"
+          >
+            来源 · {{ globalStock.source }} ↗
+          </a>
+        </section>
         <section v-if="globalStock?.metrics" class="module-card global-metrics">
-          <header
-            ><div><h3>关键财务指标</h3><small>东财 GMAININDICATOR · 原生币种</small></div
-            ><span>{{ globalStock.metrics.reportDate || '最新报告期' }}</span></header
-          ><div class="metric-list"
-            ><article
-              ><small>营业收入</small><b>{{ compactNumber(globalStock.metrics.revenue) }}</b
-              ><em>同比 {{ formatPercent(globalStock.metrics.revenueYoy) }}</em></article
-            ><article
-              ><small>归母净利</small
-              ><b>{{ compactNumber(globalStock.metrics.netProfit) }}</b></article
-            ><article
-              ><small>每股收益 EPS</small><b>{{ formatPrice(globalStock.metrics.eps) }}</b></article
-            ><article
-              ><small>ROE</small><b>{{ formatPercent(globalStock.metrics.roe) }}</b></article
-            ><article
-              ><small>毛利率</small
-              ><b>{{ formatPercent(globalStock.metrics.grossMargin) }}</b></article
-            ><article
-              ><small>净利率</small
-              ><b>{{ formatPercent(globalStock.metrics.netMargin) }}</b></article
-            ><article
-              ><small>资产负债率</small
-              ><b>{{ formatPercent(globalStock.metrics.debtRatio) }}</b></article
-            ></div
-          ></section
-        >
+          <header>
+            <div>
+              <h3>关键财务指标</h3>
+              <small
+                >{{ globalStock.metrics.source
+                }}{{ globalStock.metrics.status === 'stale' ? ' · 待更新' : '' }}</small
+              >
+            </div>
+            <span
+              >{{ globalStock.metrics.reportDate || '最新报告期' }}
+              <template v-if="globalStock.metrics.filed">
+                · 披露于 {{ globalStock.metrics.filed }}</template
+              >
+            </span>
+          </header>
+          <div class="metric-list">
+            <article v-for="card in metricCards" :key="card.label">
+              <small>{{ card.label }}</small
+              ><b>{{ card.text }}</b>
+            </article>
+          </div>
+        </section>
         <section class="analysis-toolbar">
-          <select v-model="analysisMode" aria-label="AI分析模式"
+          <select v-model="analysisMode" :disabled="busy" aria-label="AI分析模式"
             ><option value="full">五维深度分析</option
             ><option value="bull">多头论证</option
             ><option value="bear">空头论证</option
             ><option value="debate">多空辩论</option></select
           ><textarea
             v-model="question"
+            :disabled="busy"
+            maxlength="800"
+            aria-label="研究问题"
             rows="2"
             placeholder="可追加你的研究问题，例如：重点检查现金流质量与估值分位"
           ></textarea
-          ><button :disabled="(!snapshot && !globalStock) || aiLoading" @click="runAiAnalysis">{{
+          ><button :disabled="!canAnalyze" @click="runAiAnalysis">{{
             aiLoading ? '分析中…' : '执行深度分析'
           }}</button
-          ><button class="plain" @click="toggleAll">{{
+          ><button v-if="supplementLabel" :disabled="busy" class="plain" @click="supplement">{{
+            supplementLabel
+          }}</button>
+          <button v-if="snapshot" class="plain" @click="toggleAll">{{
             allExpanded ? '全部收起' : '全部展开'
           }}</button
-          ><button class="plain" @click="saveRecord">保存研究记录</button></section
+          ><button class="plain" :disabled="busy || !aiResult || !!aiError" @click="saveRecord"
+            >保存研究记录</button
+          ></section
         ><div class="suggestions"
           ><span>快捷问题</span
-          ><button v-for="item in suggestions" :key="item" @click="question = item">{{
-            item
-          }}</button></div
+          ><button
+            v-for="item in suggestions"
+            :key="item"
+            :disabled="busy"
+            @click="question = item"
+            >{{ item }}</button
+          ></div
         >
-        <section v-if="aiResult || aiError" class="ai-panel"
+        <p v-if="analysisMode === 'debate' && !aiLoading"
+          >多空辩论会依次请求多头、空头和裁决，共 3 次。</p
+        >
+        <section v-if="aiLoading || aiResult || aiError" class="ai-panel"
           ><header
             ><div><p class="eyebrow">AI SYNTHESIS</p><h3>AI 个股分析（待复核）</h3></div
-            ><span>事实 → 推断 → 验证</span></header
+            ><span role="status">{{
+              aiLoading ? progress : asked || '事实 · 推断 · 验证'
+            }}</span></header
           ><p v-if="aiError" class="error">{{ aiError }}</p
-          ><div v-else-if="analysisMode === 'debate' && debateResult.judge" class="debate-grid"
+          ><div v-else-if="debateResult.judge" class="debate-grid"
             ><article
               ><b>多头研究员</b><pre>{{ debateResult.bull }}</pre></article
             ><article
@@ -207,7 +222,9 @@
 
 <script setup lang="ts">
   import { useChartReveal } from '@/hooks/web/chartMotion';
-  import { watch as watchMotion, computed, ref } from 'vue';
+  import { watch, computed, ref, onBeforeUnmount } from 'vue';
+  import { knownNumber, normalizeSecurity, stockModuleFacts } from './researchInput';
+  import ResearchRecords from './components/ResearchRecords.vue';
   import { PageWrapper } from '@/components/Page';
   import {
     getStockSnapshot,
@@ -216,21 +233,70 @@
   } from '@/api/hedgeResearch';
   import ResearchDataRenderer from '@/views/hedgeBoard/research/components/ResearchDataRenderer.vue';
   import ResearchSourceState from '@/views/hedgeBoard/research/components/ResearchSourceState.vue';
-  import { getGlobalStock, streamFinancialAi, type GlobalStockSnapshot } from '@/api/financialAi';
+  import {
+    getGlobalStock,
+    getStockFinancials,
+    streamFinancialAi,
+    type GlobalStockSnapshot,
+  } from '@/api/financialAi';
 
+  const records = ref<InstanceType<typeof ResearchRecords>>();
   const code = ref('');
+  const notice = ref(''),
+    asked = ref(''),
+    progress = ref('');
+  const supplementLoading = ref(false);
+  const busy = computed(
+    () => loading.value || aiLoading.value || chartLoading.value || supplementLoading.value,
+  );
+  const canAnalyze = computed(
+    () =>
+      !busy.value &&
+      (!!globalStock.value ||
+        modules.value.some(
+          (m) => m.result?.data != null && !['error', 'no_data'].includes(m.result.meta.status),
+        )),
+  );
+  const sourceLine = computed(() => {
+    const stock = globalStock.value;
+    const last = stock?.chart.at(-1)?.time;
+    return [
+      snapshot.value ? 'A 股底稿生成于 ' + localTime(snapshot.value.generatedAt) : '',
+      stock?.source,
+      stock?.quotedAt ? '行情时间 ' + localTime(stock.quotedAt) : stock?.observationDate,
+      stock?.priceKind === 'intraday' ? '盘中' : '',
+      stock?.status === 'stale' ? '行情待更新' : stock?.status === 'partial' ? '行情部分可用' : '',
+      stock?.industryStatus === 'stale' ? '行业待更新' : '',
+      stock?.chartSource,
+      last
+        ? (chartPeriod.value === 'trend' ? '走势截至 ' : 'K 线截至 ') +
+          (last.includes('T') ? localTime(last) : last)
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  });
+  const localTime = (v: string) =>
+    new Date(v).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
   const loading = ref(false);
   const error = ref('');
   const snapshot = ref<StockSnapshotResponse | null>(null);
   const globalStock = ref<GlobalStockSnapshot | null>(null);
-  const chartPeriod = ref<'60m' | 'day' | 'week' | 'month'>('day');
+  type ChartPeriod = 'trend' | '60m' | 'day' | 'week' | 'month';
+  const chartPeriod = ref<ChartPeriod>('day');
+  const localTrend = ref<Pick<GlobalStockSnapshot, 'chart' | 'chartSource'> | null>(null);
+  const isLocal = computed(() => !!localTrend.value);
   const chartLoading = ref(false);
-  const chartPeriods = [
-    { key: '60m', name: '1小时' },
-    { key: 'day', name: '日K' },
-    { key: 'week', name: '周K' },
-    { key: 'month', name: '月K' },
-  ] as const;
+  const chartPeriods = computed(
+    () =>
+      [
+        ...(isLocal.value ? [{ key: 'trend' as const, name: '收盘走势' }] : []),
+        { key: '60m', name: '1小时' },
+        { key: 'day', name: '日K' },
+        { key: 'week', name: '周K' },
+        { key: 'month', name: '月K' },
+      ] as const,
+  );
   type IndicatorKey = 'ma5' | 'ma10' | 'ma20' | 'boll';
   const chartIndicators = ref<Record<IndicatorKey, boolean>>({
     ma5: true,
@@ -291,14 +357,18 @@
   const securityName = computed(
     () => snapshot.value?.securityName || globalStock.value?.name || securityCode.value,
   );
-  const candles = computed(() => {
-    const rows = (globalStock.value?.chart || [])
+  const chartRows = computed(() =>
+    (globalStock.value?.chart || [])
       .filter((item) =>
-        [item.open, item.high, item.low, item.close].every((value) =>
-          Number.isFinite(Number(value)),
-        ),
+        chartPeriod.value === 'trend'
+          ? knownNumber(item.close)
+          : [item.open, item.high, item.low, item.close].every(knownNumber),
       )
-      .slice(-90);
+      .slice(-90),
+  );
+  const candles = computed(() => {
+    if (chartPeriod.value === 'trend') return [];
+    const rows = chartRows.value;
     if (!rows.length) return [];
     const min = Math.min(...rows.map((item) => Number(item.low)));
     const max = Math.max(...rows.map((item) => Number(item.high)));
@@ -325,9 +395,7 @@
     });
   });
   const indicatorPaths = computed(() => {
-    const rows = (globalStock.value?.chart || [])
-      .filter((item) => Number.isFinite(Number(item.close)))
-      .slice(-90);
+    const rows = chartRows.value;
     if (!rows.length) return [];
     const lows = rows.map((item) => Number(item.low ?? item.close));
     const highs = rows.map((item) => Number(item.high ?? item.close));
@@ -351,6 +419,8 @@
         .filter(Boolean)
         .join(' ');
     const lines: Array<{ key: string; color: string; points: string }> = [];
+    if (chartPeriod.value === 'trend')
+      lines.push({ key: 'close', color: '#169c95', points: points(1) });
     if (chartIndicators.value.ma5) lines.push({ key: 'ma5', color: '#d97706', points: points(5) });
     if (chartIndicators.value.ma10)
       lines.push({ key: 'ma10', color: '#2563eb', points: points(10) });
@@ -364,9 +434,7 @@
     return lines.filter((line) => line.points);
   });
   const formatPercent = (value: unknown) =>
-    Number.isFinite(Number(value))
-      ? `${Number(value) >= 0 ? '+' : ''}${Number(value).toFixed(2)}%`
-      : '—';
+    knownNumber(value) ? `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%` : '—';
   const formatPrice = (value: unknown) => {
     if (value == null || value === '') return '—';
     const number = Number(value);
@@ -383,6 +451,48 @@
     if (Math.abs(number) >= 1e4) return `${(number / 1e4).toFixed(2)}万`;
     return number.toLocaleString('zh-CN');
   };
+  function makeCard(label: string, value: unknown, format = formatPrice, tone = '') {
+    return { label, text: format(value), tone };
+  }
+  const quoteCards = computed(() => {
+    const q = globalStock.value;
+    if (!q) return [];
+    const highLabel = isLocal.value ? '52周收盘高' : '52周高';
+    const lowLabel = isLocal.value ? '52周收盘低' : '52周低';
+    return [
+      makeCard(q.priceKind === 'intraday' ? '盘中价' : '最新价', q.price),
+      makeCard('日涨跌', q.changePct, formatPercent, Number(q.changePct) >= 0 ? 'rise' : 'fall'),
+      makeCard(highLabel, q.fiftyTwoWeekHigh),
+      makeCard(lowLabel, q.fiftyTwoWeekLow),
+      makeCard('开盘', q.open),
+      makeCard('最高', q.dayHigh),
+      makeCard('最低', q.dayLow),
+      makeCard('成交量', q.volume, compactNumber),
+      makeCard('成交额', q.amount, compactNumber),
+      makeCard('总市值', q.marketCap, compactNumber),
+      makeCard('昨收', q.previousClose),
+      makeCard('市盈率 TTM', q.peTtm),
+      makeCard('市净率', q.pb),
+    ].filter((item) => item.text !== '—');
+  });
+  const metricCards = computed(() => {
+    const m = globalStock.value?.metrics;
+    if (!m) return [];
+    return [
+      makeCard('营业收入', m.revenue, compactNumber),
+      makeCard('营收同比', m.revenueYoy, formatPercent),
+      makeCard('营业利润', m.operatingIncome, compactNumber),
+      makeCard('归母净利', m.netProfit, compactNumber),
+      makeCard('净利润', m.netIncome, compactNumber),
+      makeCard('自由现金流', m.fcf, compactNumber),
+      makeCard('每股收益 EPS', m.eps),
+      makeCard('ROE', m.roe, formatPercent),
+      makeCard('毛利率', m.grossMargin, formatPercent),
+      makeCard('营业利润率', m.operatingMargin, formatPercent),
+      makeCard('净利率', m.netMargin, formatPercent),
+      makeCard('资产负债率', m.debtRatio, formatPercent),
+    ].filter((item) => item.text !== '—');
+  });
   function toggle(key: string) {
     const next = new Set(expanded.value);
     next.has(key) ? next.delete(key) : next.add(key);
@@ -397,31 +507,59 @@
       return `${Object.keys(value as Record<string, unknown>).length}项数据`;
     return value == null ? '暂无数据' : String(value);
   }
+  function resetResult() {
+    aiResult.value = aiError.value = asked.value = '';
+    debateResult.value = { bull: '', bear: '', judge: '' };
+  }
+  watch(
+    code,
+    () => {
+      if (!busy.value) {
+        snapshot.value = null;
+        globalStock.value = null;
+        localTrend.value = null;
+        notice.value = error.value = '';
+        resetResult();
+      }
+    },
+    { flush: 'sync' },
+  );
   async function query() {
-    const normalized = code.value
-      .trim()
-      .toUpperCase()
-      .replace(/^(SH|SZ)/i, '')
-      .replace(/\.(SH|SZ)$/i, '');
+    if (busy.value) return;
+    const normalized = normalizeSecurity(code.value);
     if (!/^\d{6}$/.test(normalized) && !/^[A-Z0-9.^-]{1,24}$/.test(normalized)) {
       error.value = '请输入 A 股、美股、港股或韩股代码。';
       return;
     }
     loading.value = true;
     error.value = '';
+    resetResult();
+    notice.value = '';
     chartPeriod.value = 'day';
     snapshot.value = null;
     globalStock.value = null;
+    localTrend.value = null;
     try {
-      if (/^\d{6}$/.test(normalized)) {
-        const [facts, chart] = await Promise.allSettled([
-          getStockSnapshot(normalized),
-          getGlobalStock(normalized),
-        ]);
-        if (facts.status === 'rejected') throw facts.reason;
-        snapshot.value = facts.value;
-        if (chart.status === 'fulfilled') globalStock.value = chart.value;
-      } else globalStock.value = await getGlobalStock(normalized);
+      try {
+        globalStock.value = await getGlobalStock(normalized);
+      } catch (reason) {
+        if (!/^\d{6}$/.test(normalized)) throw reason;
+        notice.value = '全球行情暂不可用，当前仅有 A 股研究模块。';
+      }
+      if (globalStock.value?.chartKind === 'close') {
+        localTrend.value = {
+          chart: globalStock.value.chart,
+          chartSource: globalStock.value.chartSource,
+        };
+        chartPeriod.value = 'trend';
+      } else if (/^\d{6}$/.test(normalized)) {
+        try {
+          snapshot.value = await getStockSnapshot(normalized);
+        } catch (reason) {
+          if (!globalStock.value) throw reason;
+          notice.value = '研究模块暂不可用，当前仅有行情。';
+        }
+      }
       code.value = normalized;
     } catch (reason) {
       error.value = reason instanceof Error ? reason.message : '个股事实底稿暂不可用';
@@ -429,32 +567,90 @@
       loading.value = false;
     }
   }
-  async function changeChartPeriod(period: '60m' | 'day' | 'week' | 'month') {
-    if (!globalStock.value || chartPeriod.value === period) return;
-    chartPeriod.value = period;
+  const supplementLabel = computed(() => {
+    const stock = globalStock.value;
+    if (!isLocal.value || !stock) return '';
+    if (supplementLoading.value) return '补充中…';
+    if (stock.market === 'A 股' && !snapshot.value) return '补充财报、研报与公告';
+    if (
+      ['美股', '港股'].includes(stock.market || '') &&
+      !stock.metrics &&
+      !stock.symbol.startsWith('^')
+    )
+      return '补充财报';
+    return '';
+  });
+  async function supplement() {
+    const stock = globalStock.value;
+    if (!stock || busy.value) return;
+    supplementLoading.value = true;
+    notice.value = '';
+    try {
+      if (stock.market === 'A 股') {
+        snapshot.value = await getStockSnapshot(stock.symbol.split('.')[0]);
+      } else {
+        const metrics = await getStockFinancials(stock.symbol);
+        if (!metrics) {
+          notice.value = '未查到该标的的财报数据。';
+          return;
+        }
+        stock.metrics = metrics;
+      }
+      resetResult();
+    } catch (reason) {
+      notice.value = reason instanceof Error ? reason.message : '补充资料暂不可用';
+    } finally {
+      supplementLoading.value = false;
+    }
+  }
+  async function changeChartPeriod(period: ChartPeriod) {
+    if (busy.value || !globalStock.value || chartPeriod.value === period) return;
     chartLoading.value = true;
     try {
-      const periodSnapshot = await getGlobalStock(code.value, period);
-      globalStock.value = {
-        ...globalStock.value,
-        chart: periodSnapshot.chart,
-        period: periodSnapshot.period,
-      };
+      if (period === 'trend') {
+        if (!localTrend.value) return;
+        Object.assign(globalStock.value, localTrend.value, { chartKind: 'close', period: 'day' });
+      } else {
+        const bar = await getGlobalStock(securityCode.value, period, 'chart');
+        if (
+          !bar.chart.some((item) => [item.open, item.high, item.low, item.close].every(knownNumber))
+        )
+          throw new Error('暂无完整 K 线');
+        Object.assign(globalStock.value, {
+          chart: bar.chart,
+          chartSource: bar.source + ' K 线',
+          period,
+          chartKind: 'ohlc',
+        });
+      }
+      chartPeriod.value = period;
+      notice.value = '';
+      resetResult();
     } catch (reason) {
-      error.value = reason instanceof Error ? reason.message : 'K线数据暂不可用';
+      notice.value =
+        '切换失败，保留原周期。' + (reason instanceof Error ? reason.message : 'K线数据暂不可用');
     } finally {
       chartLoading.value = false;
     }
   }
   async function runAiAnalysis() {
-    if (!snapshot.value && !globalStock.value) return;
+    if (!canAnalyze.value) return;
     aiLoading.value = true;
-    aiResult.value = '';
-    aiError.value = '';
-    debateResult.value = { bull: '', bear: '', judge: '' };
+    resetResult();
+    asked.value = question.value;
+    progress.value = '正在分析…';
     try {
       controller = new AbortController();
-      const factBase = snapshot.value || globalStock.value;
+      const quote = globalStock.value;
+      const factBase = {
+        code: securityCode.value,
+        name: securityName.value,
+        generatedAt: snapshot.value?.generatedAt,
+        modules: snapshot.value
+          ? Object.fromEntries(modules.value.map((m) => [m.label, stockModuleFacts(m.result)]))
+          : undefined,
+        quote: quote ? { ...quote, chart: quote.chart.slice(-20) } : undefined,
+      };
       if (analysisMode.value === 'debate') {
         const runRole = async (prompt: string) => {
           let result = '';
@@ -468,14 +664,17 @@
           );
           return result;
         };
+        progress.value = '1 / 3 · 多头论证';
         debateResult.value.bull = await runRole(
           `你是多头研究员。仅依据底稿，从商业质量、盈利、估值、资金和催化建立最强多头论证；逐条注明事实、推断、待验证，并主动列出论证失效条件。${
             question.value ? `追加问题：${question.value}` : ''
           }`,
         );
+        progress.value = '2 / 3 · 空头论证';
         debateResult.value.bear = await runRole(
           `你是空头研究员。仅依据同一底稿，从财务质量、估值、治理、行业和交易结构反驳多头观点；逐条给证据、反证与待验证项。多头论证如下：\n${debateResult.value.bull}`,
         );
+        progress.value = '3 / 3 · 核对分歧';
         debateResult.value.judge = await runRole(
           `你是中立投委会主持人。比较下列多空论证，输出：已确认共识、核心争议、证据强弱、需要补充的数据、未来验证条件。禁止给买卖建议。\n多头：${debateResult.value.bull}\n空头：${debateResult.value.bear}`,
         );
@@ -489,7 +688,7 @@
         debate: '',
       }[analysisMode.value];
       await streamFinancialAi(
-        `请${modePrompt}；覆盖底稿内所有模块，列出事实、推断、反方证据和待验证项，不给交易建议。${
+        `请${modePrompt}；围绕可用模块，列出事实、推断、反方证据和待验证项。标明来源及日期，说明缺失或过期的数据，K线仅取所选周期最近20根，不给交易建议。${
           question.value ? `\n用户追加问题：${question.value}` : ''
         }`,
         factBase,
@@ -499,8 +698,12 @@
         controller.signal,
       );
     } catch (reason) {
-      if ((reason as Error).name !== 'AbortError')
-        aiError.value = reason instanceof Error ? reason.message : '个股分析生成失败';
+      resetResult();
+      aiError.value = controller?.signal.aborted
+        ? '已停止生成。'
+        : reason instanceof Error
+        ? reason.message
+        : '个股分析生成失败';
     } finally {
       aiLoading.value = false;
       controller = null;
@@ -509,21 +712,33 @@
   function cancelAi() {
     controller?.abort();
   }
+  onBeforeUnmount(cancelAi);
   function saveRecord() {
-    if (!snapshot.value && !globalStock.value) return;
-    localStorage.setItem(
-      `vg-stock-research-${securityCode.value}`,
-      JSON.stringify({
-        savedAt: new Date().toISOString(),
-        snapshot: snapshot.value || globalStock.value,
-        analysis: aiResult.value,
-        question: question.value,
-      }),
-    );
+    if (busy.value || !aiResult.value || aiError.value) return;
+    const sources = modules.value
+      .filter((item) => item.result)
+      .map(({ label, result }) => {
+        const meta = result!.meta;
+        return [label, meta.source, meta.status, meta.sourceTimestamp || '源时间缺失'].join(' · ');
+      });
+    records.value?.save({
+      title: securityName.value + ' · ' + securityCode.value,
+      question: asked.value,
+      text: aiResult.value,
+      sources: [
+        sourceLine.value,
+        [globalStock.value?.metrics?.source, globalStock.value?.metrics?.reportDate]
+          .filter(Boolean)
+          .join(' '),
+        ...sources,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    });
   }
   const motionPlot = ref<HTMLElement | SVGElement>();
   const reveal = useChartReveal(motionPlot);
-  watchMotion([candles, indicatorPaths], () => void reveal(), { flush: 'post', deep: true });
+  watch([candles, indicatorPaths], () => void reveal(), { flush: 'post', deep: true });
 </script>
 
 <style scoped lang="less">
@@ -532,6 +747,11 @@
     gap: 14px;
     padding: 12px 4px 20px;
     color: #344054;
+  }
+
+  .stock-page > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .query-card,
@@ -741,6 +961,7 @@
   .period-tabs {
     display: flex;
     grid-column: 1/-1;
+    flex-wrap: wrap;
     gap: 6px;
   }
 
@@ -923,15 +1144,20 @@
     color: #667085;
   }
 
-  @media (max-width: 900px) {
+  @media (max-width: 1100px) {
     .query-card {
       flex-direction: column;
       align-items: flex-start;
     }
 
     form {
+      flex-wrap: wrap;
       width: 100%;
       min-width: 0;
+
+      input {
+        min-width: 120px;
+      }
     }
 
     .module-card {
@@ -940,10 +1166,28 @@
 
     .analysis-toolbar,
     .module-body,
-    .global-overview,
-    .metric-list,
     .debate-grid {
       grid-template-columns: 1fr;
+    }
+
+    .global-overview,
+    .metric-list {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .global-overview article,
+    .metric-list article {
+      padding: 10px;
+      overflow-wrap: anywhere;
+    }
+
+    .global-overview article b,
+    .metric-list b {
+      font-size: 16px;
+    }
+
+    .global-metrics > header {
+      flex-wrap: wrap;
     }
 
     .debate-grid .judge {

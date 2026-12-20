@@ -41,6 +41,7 @@ STYLE_TERMS = (
 CHOICE = r"""
 import json, sys
 from EmQuantAPI import c
+from choice_usage import measured
 
 cfg = json.load(sys.stdin)
 target = cfg["end"]
@@ -59,7 +60,7 @@ try:
     records = {}
     symbols = list(dict.fromkeys(code for catalog in catalogs.values() for code in catalog))
     for i in range(0, len(symbols), 60):
-        q = c.csd(",".join(symbols[i:i+60]), "PCTCHANGE,AMOUNT", cfg["start"], target,
+        q = measured(c, "csd", "global.limit_sectors", ",".join(symbols[i:i+60]), "PCTCHANGE,AMOUNT", cfg["start"], target,
                   "Period=1,FillData=0,Order=1,Market=CNSESH,RECVtimeout=60")
         if q.ErrorCode: raise RuntimeError("Choice daily index series: " + str(q.ErrorCode))
         for code, values in q.Data.items():

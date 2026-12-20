@@ -20,6 +20,7 @@
           v-for="item in states"
           :key="item.key"
           :class="['audit-stat', item.key, { selected: filter === item.key }]"
+          :aria-pressed="filter === item.key"
           @click="selectStatus(item.key)"
         >
           <span>{{ item.label }}</span
@@ -29,14 +30,19 @@
       <section class="audit-panel">
         <div class="audit-toolbar"
           ><div
-            ><h3>待核查问题 {{ report?.issueCount ?? '—' }}</h3>
-            <small>当前显示 {{ rows.length }} 组 · 涉及 {{ matching.length }} 项检查</small></div
+            ><h3 v-if="impact === 'notice'">数据提示</h3>
+            <h3 v-else>待核查问题 {{ report?.issueCount ?? '—' }}</h3>
+            <small role="status"
+              ><template v-if="grouped">{{ rows.length }} 组 · </template
+              >{{ matching.length }} 项检查</small
+            ></div
           >
           <Button size="small" @click="grouped = !grouped">{{
             grouped ? '逐项查看' : '合并同源问题'
           }}</Button>
           <Input
             v-model:value="search"
+            aria-label="搜索数据集、模块或问题"
             placeholder="搜索数据集、模块或问题"
             allow-clear
             style="max-width: 300px"
@@ -53,35 +59,54 @@
             >
               {{ item.label }} <strong>{{ item.count }}</strong>
             </button>
+            <button :aria-pressed="impact === 'notice'" @click="selectImpact('notice')">
+              仅作提示 <strong>{{ noticeCount }}</strong>
+            </button>
           </div>
-          <select aria-label="数据优先级" v-model="priorityFilter">
-            <option value="">全部优先级</option>
-            <option value="P0">P0 · 交易与运行</option>
-            <option value="P1">P1 · 日常研究</option>
-            <option value="P2">P2 · 专题与历史</option>
-          </select>
+          <div class="triage-controls">
+            <Button v-if="hasFilters" type="link" size="small" @click="clearFilters">
+              清空筛选
+            </Button>
+            <select aria-label="数据优先级" v-model="priorityFilter">
+              <option value="">全部优先级</option>
+              <option value="P0">P0 · 交易与运行</option>
+              <option value="P1">P1 · 日常研究</option>
+              <option value="P2">P2 · 专题与历史</option>
+            </select>
+          </div>
         </div>
         <Table
           :columns="compact ? [{ title: '检查项与证据', key: 'compact' }] : columns"
           :data-source="rows"
-          row-key="key"
-          :pagination="{ pageSize: 15, showSizeChanger: true }"
+          row-key="groupKey"
+          :pagination="pagination"
           :scroll="{ x: compact ? '100%' : 1180 }"
         >
+          <template #emptyText>
+            {{
+              loading
+                ? '正在读取检查结果…'
+                : hasFilters
+                ? '没有符合筛选条件的检查项'
+                : '暂无检查结果'
+            }}
+          </template>
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'compact'">
               <b>{{ record.name }}</b>
               <small class="audit-key">{{ impactText(record) }}</small>
               <p>{{ record.message }}</p>
               <div class="compact-actions">
-                <Tag :color="tones[record.status]">{{ labels[record.status] }}</Tag>
-                <Button size="small" @click="openGroup(record.key)">
+                <Tag :color="tones[record.status]">{{
+                  record.evidence.noticeKind || labels[record.status]
+                }}</Tag>
+                <Button size="small" @click="openGroup(record.groupKey)">
                   {{ record.count > 1 ? '查看 ' + record.count + ' 项' : '查看证据' }}
                 </Button>
               </div>
             </template>
             <template v-if="column.key === 'evidence'"
-              ><Button size="small" @click="openGroup(record.key)">{{
+              ><Button size="small" @click="openGroup(record.groupKey)">{{
                 record.count > 1 ? '查看 ' + record.count + ' 项' : '查看证据'
               }}</Button>
               <Button
@@ -119,7 +144,9 @@
               </template>
             </template>
             <template v-if="column.key === 'status'"
-              ><Tag :color="tones[record.status]">{{ labels[record.status] }}</Tag>
+              ><Tag :color="tones[record.status]">{{
+                record.evidence.noticeKind || labels[record.status]
+              }}</Tag>
               <small class="audit-key">{{ impactText(record) }}</small></template
             >
             <template v-else-if="column.key === 'name'"
@@ -137,12 +164,20 @@
           :columns="alertColumns"
           :data-source="report?.alerts ?? []"
           row-key="id"
-          :pagination="{ pageSize: 8 }"
+          :pagination="{ defaultPageSize: 8 }"
           :scroll="{ x: 700 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'status'"
-              ><Tag :color="record.status === 'closed' ? 'green' : 'red'">{{
+              ><Tag
+                v-if="
+                  record.status === 'closed' && record.resolution_reason?.startsWith('转为提示')
+                "
+                :title="record.resolution_reason"
+                color="blue"
+                >转为提示</Tag
+              >
+              <Tag v-else :color="record.status === 'closed' ? 'green' : 'red'">{{
                 record.status === 'closed'
                   ? record.resolution_reason?.startsWith('归档')
                     ? '已归档'
@@ -182,11 +217,23 @@
         ><p v-if="selected.dataPriority">{{ impactText(selected) }}</p> <p>{{ selected.message }}</p
         ><p v-if="selected.evidence.rows != null">历史记录 {{ selected.evidence.rows }} 条</p
         ><p v-if="selected.evidence.sourceDate"
-          >最新观测 {{ observationLabel(selected.evidence.sourceDate) }}
+          >{{ selected.evidence.reason === 'source_value_missing' ? '报告期' : '最新观测' }}
+          {{ observationLabel(selected.evidence.sourceDate) }}
           <span v-if="selected.evidence.expectedDate">
             · {{ expectedLabel }} {{ selected.evidence.expectedDate }}</span
           ></p
         >
+        <p v-if="selected.evidence.lastValidDate">
+          看板内最近有值日期 {{ selected.evidence.lastValidDate }}
+        </p>
+        <p v-if="selected.evidence.relativeDifference != null">
+          日成交额 {{ formatAmount(selected.evidence.dailyAmountYuan) }} 元，分钟合计
+          {{ formatAmount(selected.evidence.minuteAmountYuan) }} 元，差异
+          {{ (Number(selected.evidence.relativeDifference) * 100).toFixed(4) }}%
+        </p>
+        <p v-if="selected.evidence.noticeKind === '历史缺口'">
+          {{ selected.evidence.detail || '历史缺口保留原始记录，不影响当前时效检查。' }}
+        </p>
         <p v-if="selected.evidence.sourceCheckedAt"
           >来源复核 {{ displayTime(String(selected.evidence.sourceCheckedAt)) }}</p
         >
@@ -274,6 +321,7 @@
   import { Alert, Button, Input, Modal, Table, Tag, Select } from 'ant-design-vue';
   import { RouterLink } from 'vue-router';
   import { useUserStore } from '@/store/modules/user';
+  import { holdingMeasure } from '@/views/dashboard/workspace/seriesQuality';
   import { hasPermission } from '@/access/userAccess';
   import { PageWrapper } from '@/components/Page';
   import { useKeepAliveActive } from '@/hooks/web/useKeepAliveActive';
@@ -304,7 +352,7 @@
   const search = ref('');
   const active = useKeepAliveActive();
   const compact = useMediaQuery('(max-width: 760px)');
-  const selected = ref<DataCheck>();
+  const selected = shallowRef<DataCheck>();
   const boards = [
     { domain: 'macro', title: '宏观', path: '/hedge-board/macro' },
     { domain: 'commodity', title: '商品', path: '/hedge-board/gold' },
@@ -320,7 +368,7 @@
     healthy: '检查通过',
     error: '异常',
     warning: '需关注 / 未验证',
-    info: '信息 / 归档',
+    info: '提示 / 归档',
   };
   const tones = { healthy: 'green', error: 'red', warning: 'orange', info: 'default' };
   const states = Object.entries(labels).map(([key, label]) => ({ key, label }));
@@ -333,21 +381,14 @@
     watch: '暂时观察',
     archive: '历史归档',
   };
-  const impacts = computed(() =>
-    Object.entries(impactLabels).map(([key, label]) => ({
-      key,
-      label,
-      count: new Set(
-        (report.value?.checks || [])
-          .filter(
-            (item) =>
-              item.triage === key &&
-              (!priorityFilter.value || item.dataPriority === priorityFilter.value),
-          )
-          .map((item) => item.evidence.issueKey || item.key),
-      ).size,
-    })),
+  const hasFilters = computed(() =>
+    Boolean(filter.value || impact.value || priorityFilter.value || search.value.trim()),
   );
+  function clearFilters() {
+    selectImpact('');
+    priorityFilter.value = '';
+    search.value = '';
+  }
   function selectImpact(key: string) {
     impact.value = key;
     filter.value = '';
@@ -365,6 +406,8 @@
     const value = String(date);
     return selected.value?.evidence.frequency === 'monthly' ? value.slice(0, 7) : value;
   }
+  const formatAmount = (value: unknown) =>
+    Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 4 });
   const expectedLabel = computed(() =>
     ['exchange_trading_day', 'daily_business_day'].includes(
       String(selected.value?.evidence.frequency),
@@ -392,13 +435,8 @@
       return entry.key.split(':').slice(0, 2).join(' · ') + '　' + fields.join('，');
     });
   });
-  const matching = computed(() => {
-    const query = search.value.trim().toLowerCase();
-    return (report.value?.checks ?? []).filter((item) => {
-      if (filter.value && item.status !== filter.value) return false;
-      if (impact.value && item.triage !== impact.value) return false;
-      if (priorityFilter.value && item.dataPriority !== priorityFilter.value) return false;
-      if (!query) return true;
+  const searchIndex = computed(() =>
+    (report.value?.checks ?? []).map((item) => {
       const evidence = item.evidence;
       return [
         item.name,
@@ -408,6 +446,7 @@
         evidence.source,
         evidence.sourceSeriesId,
         evidence.issueName,
+        evidence.noticeKind,
         evidence.sourceError,
         evidence.collectionTask,
         evidence.collectionJob,
@@ -417,53 +456,115 @@
         ...relatedBoards(item).map((board) => board.title),
       ]
         .join(' ')
-        .toLowerCase()
-        .includes(query);
-    });
+        .toLowerCase();
+    }),
+  );
+  const scopedChecks = computed(() => {
+    const query = search.value.trim().toLowerCase();
+    const checks = report.value?.checks ?? [];
+    const priority = priorityFilter.value;
+    if (!query && !priority) return checks;
+    const index = query ? searchIndex.value : undefined;
+    return checks.filter(
+      (item, i) =>
+        (!priority || item.dataPriority === priority) && (!index || index[i].includes(query)),
+    );
   });
+  const impacts = computed(() => {
+    const issues = new Map(Object.keys(impactLabels).map((key) => [key, new Set<unknown>()]));
+    for (const item of scopedChecks.value) {
+      if (item.triage) issues.get(item.triage)?.add(item.evidence.issueKey || item.key);
+    }
+    return Object.entries(impactLabels).map(([key, label]) => ({
+      key,
+      label,
+      count: issues.get(key)!.size,
+    }));
+  });
+  const isNotice = (item: DataCheck) => item.status === 'info' && !!item.evidence.noticeKind;
+  const noticeCount = computed(
+    () =>
+      new Set(scopedChecks.value.filter(isNotice).map((item) => item.evidence.issueKey || item.key))
+        .size,
+  );
+  const matching = computed(() => {
+    const status = filter.value;
+    const triage = impact.value;
+    if (triage === 'notice') return scopedChecks.value.filter(isNotice);
+    if (!status && !triage) return scopedChecks.value;
+    return scopedChecks.value.filter(
+      (item) => (!status || item.status === status) && (!triage || item.triage === triage),
+    );
+  });
+  function groupKey(item: DataCheck) {
+    return grouped.value && item.evidence.issueKey
+      ? item.status + '-' + item.evidence.issueKey
+      : item.key;
+  }
   const groups = computed(() => {
     const buckets = new Map<string, DataCheck[]>();
     for (const item of matching.value) {
-      const key =
-        grouped.value && item.evidence.issueKey
-          ? item.status + '-' + item.evidence.issueKey
-          : item.key;
+      const key = groupKey(item);
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key)!.push(item);
     }
     return buckets;
   });
+  const statusOrder = ['error', 'warning', 'healthy', 'info'];
+  const impactOrder = Object.keys(impactLabels);
+  const rank = (item: DataCheck) =>
+    item.triage ? impactOrder.indexOf(item.triage) : impactOrder.length;
   const rows = computed(() =>
     Array.from(groups.value, ([key, items]) => ({
       ...items[0],
-      key,
+      groupKey: key,
       count: items.length,
       name: String((items.length > 1 && items[0].evidence.issueName) || items[0].name),
-    })).sort((a, b) => {
-      const priority = ['error', 'warning', 'healthy', 'info'];
-      const rank = (item: DataCheck) =>
-        item.triage ? Object.keys(impactLabels).indexOf(item.triage) : 4;
-      return (
+    })).sort(
+      (a, b) =>
         rank(a) - rank(b) ||
-        priority.indexOf(a.status) - priority.indexOf(b.status) ||
+        statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status) ||
         (a.dataPriority || '').localeCompare(b.dataPriority || '') ||
-        b.count - a.count
-      );
-    }),
+        b.count - a.count,
+    ),
   );
-  const members = shallowRef<DataCheck[]>([]);
+  const page = ref(1);
+  const pageSize = ref(15);
+  const pagination = computed(() => ({
+    current: page.value,
+    pageSize: pageSize.value,
+    showSizeChanger: true,
+    pageSizeOptions: ['10', '15', '20', '50', '100'],
+    onChange(current: number, size: number) {
+      page.value = pageSize.value === size ? current : 1;
+      pageSize.value = size;
+    },
+  }));
+  watch([search, priorityFilter, filter, impact, grouped], () => {
+    page.value = 1;
+  });
+  const members = computed(() => {
+    const item = selected.value;
+    if (!item) return [];
+    const group = groups.value.get(groupKey(item));
+    return group?.includes(item) ? group : [item];
+  });
   const chart = shallowRef<DataCheck>();
   const feedback = ref(''),
     failed = ref(false),
     running = ref<MaintenanceAction>();
   function openGroup(key: string) {
-    members.value = groups.value.get(key) || [];
-    selected.value = members.value[0];
-    feedback.value = '';
+    selected.value = groups.value.get(key)?.[0];
   }
   function selectMember(key: unknown) {
     selected.value = members.value.find((m) => m.key === key);
   }
+  watch(
+    () => selected.value?.key,
+    () => {
+      feedback.value = '';
+    },
+  );
   function explore(key: string) {
     chart.value = report.value?.checks.find((c) => c.key === key);
   }
@@ -479,17 +580,17 @@
   });
   async function maintain(action: MaintenanceAction) {
     if (running.value) return;
-    const batch = members.value;
+    const key = selected.value?.key;
     running.value = action;
     feedback.value = '';
     failed.value = false;
     try {
       const result = await maintainEtf(action);
-      if (members.value === batch) feedback.value = result.message + '。下次审计将重新核对。';
+      if (selected.value?.key === key) feedback.value = result.message + '。下次审计将重新核对。';
     } catch (e) {
       failed.value = true;
       const detail = (e as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;
-      if (members.value === batch)
+      if (selected.value?.key === key)
         feedback.value =
           typeof detail === 'string' ? detail : '复核未完成，请稍后查看最新审计结果。';
     } finally {
@@ -524,7 +625,19 @@
     if (loading.value) return;
     loading.value = true;
     try {
-      report.value = await getDataAudit();
+      const next = await getDataAudit();
+      const key = selected.value?.key;
+      const checks = next.checks.map((item) => {
+        const prefix = 'artifact.crypto.';
+        if (!item.key.startsWith(prefix)) return item;
+        const measure = holdingMeasure(
+          item.key.slice(prefix.length),
+          String(item.evidence.frequency),
+        );
+        return measure ? { ...item, name: item.name + ' · ' + measure } : item;
+      });
+      report.value = { ...next, checks };
+      if (key) selected.value = checks.find((item) => item.key === key);
       error.value = '';
     } catch {
       error.value = '无法读取审计结果，请检查平台 API；不能据此判断数据正常。';
@@ -547,7 +660,7 @@
 <style scoped>
   .audit-page {
     padding: 4px 16px 28px;
-    color: #183444;
+    color: var(--ink);
   }
 
   .audit-heading,
@@ -573,7 +686,7 @@
 
   p,
   small {
-    color: #687d8c;
+    color: var(--dim);
   }
 
   .audit-summary {
@@ -585,9 +698,10 @@
 
   .audit-stat {
     padding: 20px;
-    border: 1px solid #dce5eb;
+    border: 1px solid var(--edge);
     border-radius: 14px;
-    background: white;
+    background: var(--paper);
+    color: inherit;
     text-align: left;
     cursor: pointer;
   }
@@ -600,7 +714,7 @@
   }
 
   .audit-stat.selected {
-    outline: 2px solid #497cba;
+    outline: 2px solid var(--current);
   }
 
   .audit-stat.error strong {
@@ -615,15 +729,28 @@
     color: #23816c;
   }
 
+  html[data-theme='dark'] .audit-stat.error strong {
+    color: #ff918e;
+  }
+
+  html[data-theme='dark'] .audit-stat.warning strong {
+    color: #f1c67c;
+  }
+
+  html[data-theme='dark'] .audit-stat.healthy strong {
+    color: #78d7a3;
+  }
+
   .audit-panel {
     margin-bottom: 18px;
     padding: 20px;
-    border: 1px solid #dce5eb;
+    border: 1px solid var(--edge);
     border-radius: 16px;
-    background: white;
+    background: var(--paper);
   }
 
   .triage-bar,
+  .triage-controls,
   .triage-options {
     display: flex;
     flex-wrap: wrap;
@@ -639,10 +766,10 @@
   .triage-options button,
   .triage-bar select {
     padding: 5px 10px;
-    border: 1px solid #dce5eb;
+    border: 1px solid var(--edge);
     border-radius: 6px;
-    background: #fff;
-    color: #42596b;
+    background: var(--paper);
+    color: var(--body);
     cursor: pointer;
   }
 
@@ -652,9 +779,9 @@
   }
 
   .triage-options button[aria-pressed='true'] {
-    border-color: #bad4f9;
-    background: #eff6ff;
-    color: #1459b7;
+    border-color: var(--spark);
+    background: var(--mist);
+    color: var(--current);
   }
 
   .audit-differences {

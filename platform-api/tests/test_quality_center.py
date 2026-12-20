@@ -13,6 +13,75 @@ from app.config import get_settings
 NOW = datetime(2026, 12, 13, 5, tzinfo=UTC)
 
 
+def test_cme_final_metal_bulletin_is_due_on_next_weekday_in_chicago():
+    row = dict(
+        seriesId="gold-options",
+        timezone="America/Chicago",
+        frequency="exchange_trading_day",
+        observationDate="2026-12-17",
+        status="ready",
+    )
+
+    def check(day, hour):
+        now = datetime(2026, 12, day, hour, tzinfo=UTC)
+        return audit.observation_freshness("gold", row, now, set())
+
+    for day, hour in [(19, 6), (20, 21), (21, 15)]:
+        assert check(day, hour)["evidence"]["expectedDate"] == "2026-12-17"
+        assert check(day, hour)["status"] == "healthy"
+    assert check(21, 16)["evidence"]["expectedDate"] == "2026-12-18"
+    assert check(21, 16)["status"] == "warning"
+    row.update(observationDate="2026-12-18", snapshot={"preliminary": True})
+    assert check(21, 16)["evidence"]["reason"] == "preliminary_only"
+    row["snapshot"]["preliminary"] = False
+    assert check(21, 16)["status"] == "healthy"
+
+
+def test_stale_ibit_file_is_one_cause_but_each_field_keeps_its_own_last_value():
+    row = {
+        "seriesId": "flowmonkey_ibit_close",
+        "source": "FlowMonkey",
+        "qualityFlags": ["vendor_model_eod"],
+        "observationDate": "2026-12-01",
+        "observations": [{"date": "2026-12-01", "value": "20"}],
+        "frequency": "daily_business_day",
+        "timezone": "America/New_York",
+    }
+    close = audit._series_check("close", row, NOW, [], None)
+    row.update(
+        seriesId="flowmonkey_ibit_gamma_flip",
+        observationDate="2026-11-30",
+        observations=[{"date": "2026-12-01", "value": None}],
+    )
+    flip = audit._series_check("flip", row, NOW, [], None)
+    assert close["status"] == flip["status"] == "error"
+    assert close["evidence"]["issueKey"] == flip["evidence"]["issueKey"]
+    assert flip["evidence"]["sourceDate"] == "2026-11-30" and "空值" in flip["message"]
+    row["observations"] = [{"date": "2026-12-11", "value": None}]
+    missing = audit._series_check("flip", row, NOW, [], None)
+    assert "issueKey" not in missing["evidence"] and missing["status"] == "error"
+
+
+def test_halving_source_lag_and_failed_acquisition_are_distinct():
+    row = {
+        "seriesId": "btc_halving_2024",
+        "source": "Blockchain.com",
+        "qualityFlags": [
+            "ongoing_cycle", "as_of_is_input_dataset_cutoff", "stale_latest_observation"
+        ],
+        "observationDate": "2026-12-01",
+        "asOf": "2026-12-01",
+        "retrievedAt": NOW.isoformat(),
+        "frequency": "daily",
+    }
+    stale = audit._series_check("halving", row, NOW, [], None)
+    assert stale["status"] == "error" and "原始日价" in stale["message"]
+    assert stale["evidence"]["sourceCheckedAt"] == NOW.isoformat()
+    row["qualityFlags"].append("upstream_refresh_failed")
+    failed = audit._series_check("halving", row, NOW, [], None)
+    assert "采集失败" in failed["message"] and "sourceCheckedAt" not in failed["evidence"]
+
+
 def test_scoped_catalog_has_the_same_opaque_ids_as_full_catalog(tmp_path, monkeypatch):
     import json
 
@@ -33,6 +102,104 @@ def test_scoped_catalog_has_the_same_opaque_ids_as_full_catalog(tmp_path, monkey
     assert series_data(scoped[0]["id"])["coverage"]["firstDate"] == "2026-10-30"
     with pytest.raises(HTTPException):
         series_catalog("../other")
+
+
+def test_catalog_distinguishes_native_windows_without_remapping_saved_ids(tmp_path, monkeypatch):
+    import json
+
+    from app.research_chart_catalog import series_catalog, series_data
+
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    folder = tmp_path / "public/v1/commodity"
+    (folder / "series").mkdir(parents=True)
+    latest = {"date": "2026-12-18", "value": "10.025"}
+    recent = {"seriesId": "coffee", "label": "Coffee", "observations": [latest]}
+    historical = {
+        **recent,
+        "observations": [
+            {"date": "2025-02-30", "value": None},
+            {"date": "2026-11-01", "value": "0"},
+            {"date": "2026-01-10", "value": None},
+            latest,
+        ],
+    }
+    (folder / "dashboard.json").write_text(json.dumps({"groups": {"raw": [recent]}}))
+    (folder / "series/coffee.json").write_text(json.dumps(historical))
+    choices = {
+        row["windowKind"]: row for row in series_catalog() if row.get("seriesId") == "coffee"
+    }
+    assert set(choices) == {"series", "dashboard"}
+    assert choices["series"]["firstDate"] == "2026-01-10"
+    assert choices["series"]["observationCount"] == 4
+    assert choices["dashboard"]["firstDate"] == "2026-12-18"
+    assert choices["dashboard"]["observationCount"] == 1
+    assert all("observations" not in row for row in choices.values())
+    for kind, expected in (("series", historical), ("dashboard", recent)):
+        assert series_data(choices[kind]["id"])["observations"] == expected["observations"]
+    scoped = series_catalog("commodity")[0]
+    assert scoped["id"] == choices["series"]["id"]
+    assert "firstDate" not in scoped
+
+
+def test_catalog_prefers_only_exact_same_source_windows_and_keeps_saved_ids(tmp_path, monkeypatch):
+    import json
+
+    from app.research_chart_catalog import dashboard_chart_id, series_catalog, series_data
+
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    root = tmp_path / "public/v1/macro"
+    (root / "series").mkdir(parents=True)
+    points = [
+        {"date": "2026-12-11", "value": 1},
+        {"date": "2026-12-14", "value": None},
+        {"date": "2026-12-15", "value": 0},
+    ]
+    row = dict(seriesId="cboe_vix_close", source="Cboe Global Indices", unit="index")
+    full = root / "series/cboe_vix_close.json"
+    full.write_text(json.dumps(dict(row, observations=points)))
+    saved = dashboard_chart_id("macro", "vix")
+    assert saved == dashboard_chart_id("macro", "cboe_vix_close")
+
+    def publish(**overrides):
+        excerpt = {**row, "observations": points[1:], **overrides}
+        (root / "dashboard.json").write_text(json.dumps({"groups": {"vix": [excerpt]}}))
+        return next(s for s in series_catalog() if s["id"] == saved)
+
+    primary = publish()["preferredId"]
+    assert series_data(primary)["observations"] == points
+    assert series_data(saved)["observations"] == points[1:]
+    assert "preferredId" not in publish(source="fred")
+    assert "preferredId" not in publish(unit="percent")
+    assert "preferredId" not in publish(observations=[{**points[1], "value": 0}, points[2]])
+    assert "preferredId" not in publish(observations=points[:2])
+    assert publish(observations=points)["preferredId"] == primary
+    full.write_text(json.dumps(dict(row, observations=points[:-1])))
+    assert not any(s.get("preferredId") for s in series_catalog())
+
+
+def test_vix_reference_compares_common_days_only_and_never_downgrades_errors(monkeypatch):
+    from app import research_local_data
+
+    shared = {"date": "2026-12-17", "value": "20.38"}
+    index = dict(seriesId="cboe_vix_close", source="Cboe Global Indices", unit="index")
+    index["observations"] = [shared, {"date": "2026-12-18", "value": "17.39"}]
+    fred = dict(seriesId="vix", source="fred", sourceSeriesId="VIXCLS", unit="index")
+    fred["observations"] = [{"date": "1999-12-31", "value": "27"}, dict(shared)]
+    monkeypatch.setattr(
+        research_local_data,
+        "read_local_json",
+        lambda path: fred if path.endswith("/vix.json") else index,
+    )
+    item = {"status": "healthy", "evidence": {}}
+    audit._compare_vix(item)
+    assert item["status"] == "healthy" and item["evidence"]["comparedDays"] == 1
+    fred["observations"][1]["value"] = "20.39"
+    audit._compare_vix(item)
+    assert item["status"] == "warning" and item["evidence"]["differentDays"] == 1
+    assert index["observations"][0]["value"] == "20.38"
+    item.update(status="error", message="stale")
+    audit._compare_vix(item)
+    assert item["status"] == "error" and item["message"] == "stale"
 
 
 def test_shared_dashboard_series_count_once_without_hiding_disagreements():

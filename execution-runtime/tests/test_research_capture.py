@@ -379,7 +379,7 @@ def test_closed_price_history_resumes_and_waits_for_next_closed_bar(tmp_path):
     from app.research_price_history import INTERVAL_MS, capture_prices
 
     class Client:
-        now = 3000 * INTERVAL_MS
+        now = 3000 * INTERVAL_MS + 5000
         calls = []
 
         def get_server_time(self):
@@ -414,14 +414,19 @@ def test_closed_price_history_resumes_and_waits_for_next_closed_bar(tmp_path):
     assert not state["complete"] and state["totalRows"] == 1000
     assert c.calls[0]["interval"] == "1"
     state = capture_prices(c, s, "linear", "BTCUSDT", "trade", days=1)
-    assert state["complete"] and c.calls[-1]["end"] == c.now - INTERVAL_MS
+    assert state["complete"] and c.calls[-1]["end"] == c.now - INTERVAL_MS - 5000
     assert state["totalRows"] == 1440
     assert s.events[0][1]["mode"] == "backfill"
     capture_prices(c, s, "linear", "BTCUSDT", "trade", days=1)
     assert len(c.calls) == 2
-    c.now += INTERVAL_MS
+    c.now += INTERVAL_MS - 1
     capture_prices(c, s, "linear", "BTCUSDT", "trade", days=1)
-    assert c.calls[-1]["start"] == c.calls[-2]["end"] + INTERVAL_MS
+    assert len(c.calls) == 2
+    c.now += 1
+    state = capture_prices(c, s, "linear", "BTCUSDT", "trade", days=1)
+    assert c.calls[-1]["start"] == c.calls[-2]["end"]
+    assert state["totalRows"] == 1441
+    assert s.events[-1][0][3]["recheckThroughMs"] == str(c.calls[-1]["start"])
     assert len(s.events) == 3
 
 
@@ -450,13 +455,38 @@ def test_rejected_history_window_is_retained_without_advancing(tmp_path):
     assert not (tmp_path / "price-linear-BTCUSDT-trade-1m.json").exists()
 
 
+@pytest.mark.parametrize("bad", ["empty", "short", "duplicate", "invalid"])
+def test_price_history_retries_bad_pages_without_moving_cursor(tmp_path, bad):
+    from types import SimpleNamespace
+
+    from app.research_price_history import capture_prices
+
+    def fetch(**kw):
+        row = [str(kw["start"]), "1", "2", "1", "2"]
+        second = [str(kw["end"]), "1", "2", "1", "NaN"]
+        rows = {"empty": [], "short": [row], "duplicate": [row, row], "invalid": [row, second]}
+        return {"retCode": 0, "result": {"list": rows[bad]}}
+
+    client = SimpleNamespace(
+        get_server_time=lambda: {"retCode": 0, "result": {"timeNano": str(300005000000000)}},
+        get_kline=fetch,
+    )
+    seen = []
+    spool = SimpleNamespace(root=tmp_path, durable_sequence=1, error=None,
+                            capture=lambda *a, **kw: seen.append(kw) or 1)
+    with pytest.raises(ValueError, match="incomplete"):
+        capture_prices(client, spool, "linear", "BTCUSDT", "trade", days=1)
+    assert seen[0]["quality"] == ["source_window_invalid"]
+    assert not (tmp_path / "price-linear-BTCUSDT-trade-1m.json").exists()
+
+
 def test_price_history_expands_backward_when_retention_window_grows(tmp_path):
     import json
 
     from app.research_price_history import INTERVAL_MS, capture_prices
 
     class Client:
-        now = 3000 * INTERVAL_MS
+        now = 3000 * INTERVAL_MS + 5000
         calls = []
 
         def get_server_time(self):
@@ -464,7 +494,11 @@ def test_price_history_expands_backward_when_retention_window_grows(tmp_path):
 
         def get_kline(self, **kw):
             self.calls.append(kw)
-            return {"retCode": 0, "result": {"list": [[str(kw["start"]), "1", "2", "1", "2"]]}}
+            rows = [
+                [str(t), "1", "2", "1", "2"]
+                for t in range(kw["start"], kw["end"] + 1, INTERVAL_MS)
+            ]
+            return {"retCode": 0, "result": {"list": rows}}
 
     class Spool:
         root = tmp_path
@@ -489,7 +523,7 @@ def test_price_history_expands_backward_when_retention_window_grows(tmp_path):
 
     state = capture_prices(client, spool, "linear", "BTCUSDT", "trade", days=2)
 
-    last_closed = client.now - INTERVAL_MS
+    last_closed = client.now - INTERVAL_MS - 5000
     assert client.calls[0]["start"] == last_closed - 2 * 86400000 + INTERVAL_MS
     assert state["floor"] == client.calls[0]["start"]
     assert not state["complete"]
@@ -506,7 +540,8 @@ def test_daily_spot_history_uses_own_cursor_closed_days_and_no_repeat(tmp_path):
 
     def get_kline(**kw):
         calls.append(kw)
-        return {"retCode": 0, "result": {"list": [[str(kw["start"]), "1", "2", "1", "2"]]}}
+        rows = [[str(t), "1", "2", "1", "2"] for t in range(kw["start"], kw["end"]+1, day)]
+        return {"retCode": 0, "result": {"list": rows}}
 
     def capture(*args, **kwargs):
         events.append(args)

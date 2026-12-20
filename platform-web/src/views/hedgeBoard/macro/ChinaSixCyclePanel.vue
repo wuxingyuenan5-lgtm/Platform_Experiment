@@ -2,7 +2,7 @@
   <article class="six-cycle">
     <header class="six-cycle__header">
       <h2>中国经济六周期</h2>
-      <p>货币、信用、增长与多资产配置</p>
+      <p>货币、信用、增长与多资产配置 · 因子快照 {{ sixCycleModel.asOf }}</p>
       <a :href="reportUrl" target="_blank" rel="noopener noreferrer">
         国盛证券研究所 · 2024-12-28 研报原文
       </a>
@@ -44,12 +44,36 @@
                 }}</option>
               </select>
             </div>
+            <button :disabled="!selectedMonth" @click="shiftObservation(-1)">上期</button>
+            <button :disabled="observation === observationDates[0]" @click="shiftObservation(1)"
+              >下期</button
+            >
+            <button
+              :disabled="observation === observationDates[0]"
+              @click="observation = observationDates[0]"
+              >最新一期</button
+            >
+          </div>
+          <div class="six-cycle__timeline" role="group" aria-label="近十二期阶段">
+            <button
+              v-for="month in recent"
+              :key="month.date"
+              :aria-pressed="observation === month.date"
+              @click="observation = month.date"
+            >
+              <small>{{ month.date.slice(2, 7) }}</small
+              >{{ month.stage?.name || '缺数' }}
+            </button>
           </div>
           <div class="six-cycle__result" aria-live="polite">
             <h4
               >{{ observedStage?.name ?? '阶段数据不足' }} <small>{{ observation }}</small></h4
             >
             <p v-if="carriedStage">当前因子组合未匹配六个基础阶段，沿用上一有效阶段。</p>
+            <p v-if="observedStage"
+              >连续 {{ duration }} 期 · {{ observedStage.style }}风格 · 模型历史配置
+              {{ observedStage.assets }}</p
+            >
             <dl>
               <div v-for="[name, value] in observedFactors" :key="name"
                 ><dt>{{ name }}</dt
@@ -100,6 +124,10 @@
         </div>
         <p>{{ backtestNote }}</p>
         <template v-if="selectedStrategy">
+          <p
+            >回测区间 {{ selectedStrategy.nav.labels[0] }} 至
+            {{ selectedStrategy.nav.labels.at(-1) }}</p
+          >
           <ChinaSixCycleFigure
             title="配置策略净值与业绩"
             :panels="[selectedStrategy.nav, selectedStrategy.performance]"
@@ -287,8 +315,22 @@
   const observationDates = sixCycleModel.monthly.labels.slice().reverse();
   const observation = ref(observationDates[0]);
   const selectedMonth = computed(() => sixCycleModel.monthly.labels.indexOf(observation.value));
-  const observedValue = (name: string) =>
-    sixCycleModel.monthly.series.find((line) => line.name === name)?.values[selectedMonth.value];
+  const observedValue = (name: string, index = selectedMonth.value) =>
+    sixCycleModel.monthly.series.find((line) => line.name === name)?.values[index];
+  const recent = sixCycleModel.monthly.labels
+    .map((date, i) => ({
+      date,
+      stage: sixCycleStages.find((s) => s.id === observedValue('阶段', i)),
+    }))
+    .slice(-12);
+  function shiftObservation(n: number) {
+    observation.value = sixCycleModel.monthly.labels[selectedMonth.value + n] ?? observation.value;
+  }
+  const duration = computed(() => {
+    let start = selectedMonth.value;
+    while (start > 0 && observedValue('阶段', start - 1) === observedValue('阶段')) start--;
+    return selectedMonth.value - start + 1;
+  });
   const observedStage = computed(() =>
     sixCycleStages.find((stage) => stage.id === observedValue('阶段')),
   );
@@ -306,7 +348,7 @@
     ['货币', marketSign(observedValue('货币'), '宽松', '收紧')],
     ['信用', marketSign(observedValue('信用'), '扩张', '收缩')],
     ['增长', marketSign(observedValue('增长'), '上行', '下行')],
-    ['货币输入覆盖', `${observedValue('覆盖') ?? 0}/8`],
+    ['货币输入覆盖', `${observedValue('覆盖') ?? '—'}/8`],
   ]);
   function marketSign(value: number | null | undefined, up: string, down: string) {
     return value == null ? '暂无' : value > 0 ? up : value < 0 ? down : '持平';
@@ -437,6 +479,40 @@
     display: grid;
     gap: 4px;
     font-size: 12px;
+  }
+
+  .six-cycle__inputs {
+    align-items: end;
+  }
+
+  .six-cycle__timeline {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 5px;
+
+    button {
+      min-width: 0;
+      padding: 6px 2px;
+      font-size: 12px;
+    }
+
+    small {
+      display: block;
+      color: var(--strategy-text-3);
+      font-size: 11px;
+    }
+  }
+
+  @media (max-width: 1150px) {
+    .six-cycle__timeline {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 640px) {
+    .six-cycle__timeline {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
   }
 
   .six-cycle__result {

@@ -315,7 +315,8 @@ def read_macro_narratives():
             continue
         area = "commodity" if code == "xauusd_daily_close" else "macro"
         try:
-            sources[code] = read_local_json(f"public/v1/{area}/series/{code}.json")
+            series_id = "cboe_vix_close" if code == "vix" else code
+            sources[code] = read_local_json(f"public/v1/{area}/series/{series_id}.json")
         except ResearchProviderError:
             sources[code] = {"status": "no_data"}
     for market in ("us", "crypto"):

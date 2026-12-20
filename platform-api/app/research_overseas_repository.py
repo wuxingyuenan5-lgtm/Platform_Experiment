@@ -83,6 +83,7 @@ def write_overseas_series(
     series: dict[str, Any],
     *,
     source: str,
+    fetched_at: str | None = None,
 ) -> None:
     """把一次抓取的完整序列写入历史表。
 
@@ -103,7 +104,7 @@ def write_overseas_series(
             "DELETE FROM research_a_share_history WHERE dataset=? AND observed_at=?",
             (dataset, observed_at),
         )
-        write_history_points(run_id, dataset, points, source=source, db=db)
+        write_history_points(run_id, dataset, points, source=source, db=db, fetched_at=fetched_at)
 
 
 def write_overseas_points(
@@ -136,6 +137,7 @@ def write_iv_snapshot(
     **失败保留**：清理与写入在同一事务内，失败整体回滚，既有行不被清空。
     """
     dataset = "crypto_iv_snapshot"
+    captured = snapshot.get("capturedAt")
     points = [
         (
             observed_at,
@@ -154,13 +156,14 @@ def write_iv_snapshot(
         if missing_only:
             existing = {
                 row[0] for row in db.execute(
-                    "SELECT entity_code FROM research_a_share_history WHERE dataset=? AND observed_at=?",
+                    "SELECT entity_code FROM research_a_share_history "
+                    "WHERE dataset=? AND observed_at=?",
                     (dataset, observed_at),
                 )
             }
             write_history_points(
                 run_id, dataset, [point for point in points if point[1] not in existing],
-                source=source, db=db,
+                source=source, db=db, fetched_at=captured,
             )
             if "__meta__" in existing:
                 return
@@ -185,16 +188,17 @@ def write_iv_snapshot(
                         "index": snapshot.get("index"),
                         "dvol": snapshot.get("dvol"),
                         "observedAt": snapshot.get("observedAt"),
+                        **snapshot.get("archive", {}),
                     },
                     ensure_ascii=False,
                 ),
                 source,
-                _now(),
+                captured or _now(),
                 run_id,
             ),
         )
         if points and not missing_only:
-            write_history_points(run_id, dataset, points, source=source, db=db)
+            write_history_points(run_id, dataset, points, source=source, db=db, fetched_at=captured)
 
 
 def read_iv_snapshot_latest() -> dict[str, Any]:

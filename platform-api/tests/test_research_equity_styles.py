@@ -37,6 +37,7 @@ def test_style_missing_session_is_not_shortened_or_filled(monkeypatch):
         module, "CN_STYLES", (("A", "A", "scope", "url"), ("B", "B", "scope", "url"))
     )
     monkeypatch.setattr(module, "STYLE_PAIRS", {"cn": (("A/B", "A", "B"),)})
+    monkeypatch.setattr(module, "DEFENSE_CODES", ("A", "B"))
     days = [(date(2026, 9, 1) + timedelta(days=i)).isoformat() for i in range(21)]
     points = [{"date": d, "value": 100 + i} for i, d in enumerate(days)]
     refs = {
@@ -48,6 +49,7 @@ def test_style_missing_session_is_not_shortened_or_filled(monkeypatch):
     assert result["items"][0]["return5"] is None
     assert result["pairs"][0]["spread20"] is None
     assert result["pairs"][0]["history"][-3]["value"] is None
+    assert all(row["drawdown60"] is None for row in result["defense"])
 
 
 def test_catalog_keeps_transport_subsegments_and_all_style_producers():

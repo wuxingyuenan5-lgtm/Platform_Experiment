@@ -8,10 +8,11 @@ import hashlib
 import io
 import json
 import re
+import sqlite3
 import ssl
 import threading
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -212,21 +213,24 @@ def source_specs():
                 "name": "国家统计局 / 东方财富 · PPI同比",
                 "url": EASTMONEY_URL,
                 "report": "RPT_ECONOMY_PPI",
-                "field": "BASE_SAME",
+                "kind": "macro_archive",
+                "archive": "cn_ppi_yoy",
             },
             {
                 "id": "cn_retail",
                 "name": "国家统计局 / 东方财富 · 社零同比",
                 "url": EASTMONEY_URL,
                 "report": "RPT_ECONOMY_TOTAL_RETAIL",
-                "field": "RETAIL_TOTAL_SAME",
+                "kind": "macro_archive",
+                "archive": "cn_retail_yoy",
             },
             {
                 "id": "cn_gdp",
                 "name": "国家统计局 / 东方财富 · 累计名义GDP",
                 "url": EASTMONEY_URL,
                 "report": "RPT_ECONOMY_GDP",
-                "field": "DOMESTICL_PRODUCT_BASE",
+                "kind": "macro_archive",
+                "archive": "cn_gdp_ytd_nominal",
             },
             {"id": "cn_tsf", "name": "商务部数据转载 · 新增社融", "url": TSF_URL, "kind": "tsf"},
             {"id": "cn_tsf_pbc", "name": "人民银行 · 新增社融", "url": PBC_URL, "kind": "pbc_tsf"},
@@ -278,17 +282,17 @@ def source_specs():
             "kind": "sina_hk",
         }
     )
-    for key, series, name in [
-        ("us_credit", "BAMLH0A0HYM2", "ICE BofA / FRED · 美国高收益债OAS"),
-        ("us_real_yield", "DFII10", "美联储 / FRED · 10年实际利率"),
+    for key, archive_id, series, name in [
+        ("us_credit", "us_hy_oas", "BAMLH0A0HYM2", "ICE BofA / FRED · 美国高收益债OAS"),
+        ("us_real_yield", "us_10y_real_yield", "DFII10", "美联储 / FRED · 10年实际利率"),
     ]:
         specs.append(
             {
                 "id": key,
                 "name": name,
-                "url": "https://fred.stlouisfed.org/graph/fredgraph.csv",
-                "params": {"id": series},
-                "kind": "fred",
+                "url": f"https://fred.stlouisfed.org/data/{series}",
+                "kind": "macro_archive",
+                "archive": archive_id,
                 "series": series,
             }
         )
@@ -298,11 +302,120 @@ def source_specs():
     return specs
 
 
+def _macro_rows(spec):
+    series_id = spec["archive"]
+    doc = read_local_json(f"public/v1/macro/series/{series_id}.json")
+    gdp = spec["id"] == "cn_gdp"
+    if spec.get("report"):
+        expected = ("quarterly", "cny_100million") if gdp else ("monthly", "percent")
+        url = urlparse(doc["sourceUrl"])
+        matches = (
+            url.hostname == urlparse(EASTMONEY_URL).hostname
+            and parse_qs(url.query).get("reportName") == [spec["report"]]
+        )
+    else:
+        expected = ("daily_business_day", "percent")
+        matches = doc.get("source") == "fred" and doc.get("sourceSeriesId") == spec["series"]
+    if not matches or doc["seriesId"] != series_id or (doc["frequency"], doc["unit"]) != expected:
+        raise ValueError("macro_series_mismatch")
+    if doc["status"] != "ready" or doc.get("isStale"):
+        raise ValueError("macro_series_stale")
+    rows = []
+    for point in doc["observations"]:
+        value = number(point["value"])
+        if value is None:
+            continue
+        day = datetime.strptime(point["date"], "%Y-%m-%d").date()
+        row = {"date": day.isoformat(), "value": str(value)}
+        if spec.get("report"):
+            row["date"] = day.strftime("%Y-%m")
+            row["period"] = day.strftime("%Y年%m月份")
+            if spec["id"] == "cn_retail" and day.month == 2:
+                row["period"] = "1—2月合计"
+            elif gdp:
+                if day.month % 3:
+                    raise ValueError("non_quarterly_gdp")
+                quarter = "1" if day.month == 3 else f"1-{day.month // 3}"
+                row["period"] = f"{day.year}年第{quarter}季度"
+        rows.append(row)
+    return rows, doc["retrievedAt"], doc["sourceUrl"], series_id
+
+
+def _market_rows(spec, old, now):
+    from app.research_a_share_repository import read_recent_market_closes, read_security_item
+
+    symbol = spec["symbol"]
+    batch = read_security_item("market_detail_us", symbol)
+    item = batch["item"] if batch else {}
+    if (
+        not batch
+        or batch["status"] == "stale"
+        or item.get("status") != "ready"
+        or item.get("source") != "Yahoo Finance"
+        or item.get("currency") != "USD"
+        or item.get("unit") != "index"
+        or item.get("symbol") != symbol
+    ):
+        raise ValueError("index_archive_unavailable")
+    # A live index quote is never a daily close, even on the same calendar date.
+    end = item["observationDate"]
+    if item["priceKind"] != "close":
+        end = (datetime.fromisoformat(end).date() - timedelta(days=1)).isoformat()
+    start = (now.date() - timedelta(days=3653)).isoformat()
+    if old.get("rows"):
+        start = min(start, old["rows"][0]["date"])
+    prices = read_recent_market_closes(symbol, "USD", end, limit=6000)
+    rows = [
+        {"date": day, "value": str(value)}
+        for day, value in prices
+        if day >= start and value.is_finite() and value > 0
+    ]
+    if item["priceKind"] == "close" and (not rows or rows[-1]["date"] != end):
+        raise ValueError("index_close_missing")
+    return rows, batch["fetched_at"], spec["url"], "market_price:Yahoo Finance:" + symbol
+
+
+def _collect_shared(key, spec, old, now):
+    """Keep the equity artifact contract, but never retry an upstream HTTP request here."""
+    doc = {**old, "id": spec["id"], "name": spec["name"], "attemptedAt": now.isoformat()}
+    try:
+        rows, fetched, url, series = (
+            _macro_rows(spec) if spec["kind"] == "macro_archive" else _market_rows(spec, old, now)
+        )
+        stamp = datetime.fromisoformat(fetched)
+        if not rows or stamp.tzinfo is None or stamp > now:
+            raise ValueError("invalid_archive")
+        dates = [r["date"] for r in rows]
+        if (
+            dates != sorted(set(dates))
+            or dates[-1] < old.get("observationDate", "")
+            or dates[-1] > now.date().isoformat()[: len(dates[-1])]
+        ):
+            raise ValueError("invalid_archive_dates")
+        # A rolling upstream window can lose its oldest days. Preserve only the
+        # same-source prefix. Missing observations inside the window stay missing.
+        prefix = [r for r in old.get("rows", []) if r["date"] < dates[0]]
+        doc.pop("rawSha256", None)
+        doc.update(
+            url=url, upstreamSeries=series, acquisitionMethod="platform_archive",
+            rows=(prefix + rows)[-6000:], observationDate=dates[-1], fetchedAt=fetched,
+            status="ready", error=None,
+        )
+    except (
+        KeyError, ValueError, TypeError, ArithmeticError, sqlite3.Error, ResearchProviderError
+    ) as exc:
+        doc.update(status="stale" if old.get("rows") else "error", error=type(exc).__name__)
+    publish_artifact(key, doc)
+    return doc
+
+
 async def collect_one(client, spec, *, force=False):
     key = "sources/" + spec["id"]
     old = await asyncio.to_thread(read_artifact, key)
     now = datetime.now(UTC)
     stamp = now.isoformat()
+    if spec.get("kind") in {"macro_archive", "market_archive"}:
+        return await asyncio.to_thread(_collect_shared, key, spec, old, now)
     if not force and old.get("attemptedAt"):
         elapsed = now - datetime.fromisoformat(old["attemptedAt"])
         if elapsed < timedelta(hours=6 if old.get("status") == "ready" else 1):
@@ -317,15 +430,6 @@ async def collect_one(client, spec, *, force=False):
             "indexCode": spec["code"],
             "startDate": start.strftime("%Y%m%d"),
             "endDate": local.strftime("%Y%m%d"),
-        }
-    if spec.get("report"):
-        params = {
-            "reportName": spec["report"],
-            "columns": "ALL",
-            "pageNumber": 1,
-            "pageSize": 1000,
-            "sortColumns": "REPORT_DATE",
-            "sortTypes": -1,
         }
     doc = {**old, "id": spec["id"], "name": spec["name"], "url": spec["url"], "attemptedAt": stamp}
     try:
@@ -410,14 +514,6 @@ async def collect_one(client, spec, *, force=False):
                     rows.append({"date": day, "value": number(value)})
         elif kind == "multpl":
             rows = parse_multpl(response.text)
-        elif kind == "fred":
-            frame = pd.read_csv(io.BytesIO(response.content), dtype=str)
-            if spec["series"] not in frame.columns:
-                raise ValueError("fred_schema_changed")
-            rows = [
-                {"date": str(row.iloc[0]), "value": number(row[spec["series"]])}
-                for _, row in frame.iterrows()
-            ]
         else:
             payload = json.loads(response.content, parse_float=str)
             if kind == "hkma":
@@ -436,18 +532,7 @@ async def collect_one(client, spec, *, force=False):
                     for r in payload
                 ]
             else:
-                if not payload.get("success"):
-                    raise ValueError("eastmoney_error")
-                rows = [
-                    {
-                        "date": r["REPORT_DATE"][:7],
-                        "value": number(r.get(spec["field"])),
-                        "period": "1—2月合计"
-                        if spec["id"] == "cn_retail" and r["REPORT_DATE"][5:7] == "02"
-                        else r.get("TIME"),
-                    }
-                    for r in payload["result"]["data"]
-                ]
+                raise ValueError("unsupported_equity_source")
         field = "pe" if kind in {"csi", "csi_history", "multpl", "ssga_index"} else "value"
 
         def valid_date(value):
@@ -528,6 +613,7 @@ async def collect_sources(*, force=False):
     await asyncio.to_thread(collect_industry_strength)
     await asyncio.to_thread(collect_shenwan_valuation)
     await asyncio.to_thread(
-        refresh_core_index_participation, daily.get("choice_index_000300", {}).get("observationDate")
+        refresh_core_index_participation,
+        daily.get("choice_index_000300", {}).get("observationDate"),
     )
     return {**documents, **daily, **monthly}

@@ -244,6 +244,9 @@ test('cross-asset entry uses real archive API, filters, charts, imports and acco
     el.scrollTop = 0;
   });
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.research-sidebar [aria-current="page"]')).toBeInViewport({
+    ratio: 0.98,
+  });
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
   ).toBe(true);

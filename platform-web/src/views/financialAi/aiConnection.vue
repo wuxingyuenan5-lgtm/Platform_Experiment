@@ -5,19 +5,24 @@
         <button
           class="mode-card"
           :class="{ active: form.mode === 'api' }"
+          :disabled="testing || saving"
           @click="selectMode('api')"
           ><span class="mode-copy"
-            ><b>API 接入</b
-            ><small>网页填写后由 platform-api 自动保存到本机；浏览器不保存密钥。</small></span
+            ><b>API 接入</b><small>使用本机保存的模型配置，浏览器不保存服务商密钥。</small></span
           ><i>{{ form.mode === 'api' ? '✓' : '' }}</i></button
         >
         <button
           class="mode-card"
           :class="{ active: form.mode === 'subscription' }"
+          :disabled="!canManageConnection || testing || saving"
           @click="selectMode('subscription')"
           ><span class="mode-copy"
             ><b>订阅接入</b
-            ><small>调用本机已登录的 Claude Code / Qwen / DeepSeek / Codex。</small></span
+            ><small>{{
+              canManageConnection
+                ? '调用已登录的 Claude Code 或 Codex。'
+                : '仅机器配置管理员可使用本机订阅。'
+            }}</small></span
           ><i>{{ form.mode === 'subscription' ? '✓' : '' }}</i></button
         >
       </section>
@@ -57,11 +62,10 @@
             :placeholder="deployment.hasApiKey ? '已保存在本机后端；留空保持原 Key' : 'sk-...'"
         /></label>
         <p class="hint full"
-          >{{ deployment.message }} 密钥保存在本机
-          <code>platform-api/data</code> 忽略目录，不返回浏览器、数据库、日志或仓库。</p
+          >{{ deployment.message }} 测试会使用已保存的模型发送一条简短请求，可能消耗额度。</p
         >
         <p v-if="!canManageConnection" class="hint full"
-          >当前账号可查看状态和使用已配置的分析能力，但无权修改机器级 API 配置。</p
+          >当前账号可使用已配置的 API。更改模型配置和使用订阅需要管理权限。</p
         >
       </section>
       <section v-else class="card"
@@ -72,11 +76,12 @@
             :key="item.key"
             class="cli-card"
             :class="{ selected: form.cli === item.key }"
+            :disabled="!canManageConnection || !supported(item.key)"
             @click="form.cli = item.key"
             ><b>{{ item.name }}</b
             ><small>{{ item.note }}</small
             ><span :class="capability(item.key)?.available ? 'ok' : 'muted'">{{
-              capability(item.key)?.status || '尚未检测'
+              supported(item.key) ? capability(item.key)?.status || '尚未检测' : '暂不可用'
             }}</span></button
           ></div
         ></section
@@ -119,20 +124,29 @@
           message || (form.mode === 'api' ? deployment.message : '请选择已登录的 CLI')
         }}</span
         ><div
-          ><button class="quiet" :disabled="testing" @click="test">{{
-            testing ? '测试中…' : '测试连接'
-          }}</button
+          ><button
+            class="quiet"
+            :disabled="testing || saving || clearing || !canUse"
+            @click="test"
+            >{{ testing ? '测试中…' : '测试连接' }}</button
           ><button
             v-if="form.mode === 'api' && deployment.hasApiKey && canManageConnection"
             class="quiet danger-text"
-            :disabled="clearing"
+            :disabled="clearing || testing || saving"
             @click="clearApiConnection"
             >{{ clearing ? '清除中…' : '清除本机配置' }}</button
           ><button
-            v-if="form.mode !== 'api' || canManageConnection"
+            v-if="canManageConnection || needsApiSwitch"
+            :disabled="saving || testing || clearing || !canUse"
             class="primary"
             @click="save"
-            >{{ form.mode === 'api' ? '保存到本机' : '保存接入方式' }}</button
+            >{{
+              saving
+                ? '保存中…'
+                : form.mode === 'api' && canManageConnection
+                ? '保存到本机'
+                : '保存接入方式'
+            }}</button
           ></div
         ></footer
       >
@@ -163,6 +177,13 @@
   const canManageConnection = computed(() =>
     hasPermission(userStore.getAuthentication?.permissions || [], 'settings.write'),
   );
+  const saving = ref(false);
+  const supported = (cli: string) => ['codex', 'claude'].includes(cli);
+  const canUse = computed(
+    () => form.mode === 'api' || (canManageConnection.value && supported(form.cli)),
+  );
+  const needsApiSwitch = ref(form.mode === 'subscription' && !canManageConnection.value);
+  if (needsApiSwitch.value) form.mode = 'api';
   const cliOptions = [
     { key: 'claude', name: 'Claude Code', note: 'Anthropic 订阅' },
     { key: 'qwen', name: 'Qwen Code', note: '通义订阅' },
@@ -197,6 +218,7 @@
     message.value = '';
   }
   function applyPreset() {
+    if (apiForm.preset === 'custom') apiForm.provider = 'custom';
     if (apiForm.preset === 'deepseek-v4-flash')
       Object.assign(apiForm, {
         provider: 'deepseek',
@@ -205,9 +227,11 @@
       });
   }
   async function save() {
-    saveFinancialAiConnection({ ...form });
-    if (form.mode === 'subscription') {
-      message.value = '订阅接入方式已保存。';
+    if (!canUse.value || saving.value) return;
+    if (form.mode === 'subscription' || needsApiSwitch.value) {
+      saveFinancialAiConnection({ ...form });
+      needsApiSwitch.value = false;
+      message.value = '接入方式已保存。';
       messageType.value = 'ok';
       return;
     }
@@ -216,24 +240,42 @@
       messageType.value = 'bad';
       return;
     }
+    saving.value = true;
     try {
       deployment.value = await saveFinancialAiApiConnection(apiForm);
+      saveFinancialAiConnection({ ...form });
       apiForm.apiKey = '';
       message.value = 'API 配置已保存到本机后端。';
       messageType.value = 'ok';
     } catch (reason) {
       message.value = reason instanceof Error ? reason.message : '本机配置保存失败。';
       messageType.value = 'bad';
+    } finally {
+      saving.value = false;
     }
   }
   function saveGateway() {
-    saveFinancialAiConnection({ ...form });
+    saveFinancialAiConnection({
+      ...loadFinancialAiConnection(),
+      backendAccessKey: form.backendAccessKey,
+    });
     message.value = form.backendAccessKey
       ? '后端访问密钥已保存到当前浏览器。'
       : '后端访问密钥已清除。';
     messageType.value = 'ok';
   }
   async function test() {
+    if (!canUse.value) return;
+    if (
+      form.mode === 'api' &&
+      (apiForm.apiKey ||
+        apiForm.baseUrl !== deployment.value.baseUrl ||
+        apiForm.model !== deployment.value.model)
+    ) {
+      message.value = '请先保存修改，再测试已保存的本机配置。';
+      messageType.value = 'bad';
+      return;
+    }
     testing.value = true;
     message.value = '';
     try {
@@ -248,7 +290,11 @@
     }
   }
   async function clearApiConnection() {
-    if (!canManageConnection.value) return;
+    if (
+      !canManageConnection.value ||
+      !window.confirm('清除本机模型配置后，使用此接入方式的账号将无法生成分析。确认清除？')
+    )
+      return;
     clearing.value = true;
     message.value = '';
     try {
@@ -279,13 +325,23 @@
   }
   onMounted(async () => {
     void purgeLegacyBrowserAiSecrets();
-    const saved = await getSavedFinancialAiConnection();
-    deployment.value = saved;
-    Object.assign(apiForm, {
-      provider: saved.provider,
-      baseUrl: saved.baseUrl,
-      model: saved.model,
-    });
+    try {
+      const saved = await getSavedFinancialAiConnection();
+      deployment.value = saved;
+      Object.assign(apiForm, {
+        preset:
+          saved.model === 'deepseek-v4-flash' && saved.baseUrl === 'https://api.deepseek.com'
+            ? 'deepseek-v4-flash'
+            : 'custom',
+        provider: saved.provider,
+        baseUrl: saved.baseUrl,
+        model: saved.model,
+      });
+    } catch (reason) {
+      deployment.value.message = '无法加载本机配置。';
+      message.value = reason instanceof Error ? reason.message : '读取配置失败';
+      messageType.value = 'bad';
+    }
   });
 </script>
 <style scoped lang="less">

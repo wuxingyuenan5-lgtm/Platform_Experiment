@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 from app.research_a_share_repository import (
@@ -34,7 +36,14 @@ async def refresh_market_details(
         return {"status": "busy"}
     results: dict[str, str] = {}
     async with _LOCK:
-        for market_id in MARKET_SYMBOLS if only_market is None else (only_market,):
+        markets = tuple(MARKET_SYMBOLS) if only_market is None else (only_market,)
+        counts = Counter(symbol for key in markets for symbol in MARKET_SYMBOLS[key].values())
+        # Prices are shared only within this run. Each market still applies its
+        # own session cutoff, ratio calculation, history limit and failure rules.
+        shared_charts: dict[str, dict | None] = {
+            symbol: None for symbol, count in counts.items() if count > 1
+        }
+        for market_id in markets:
             dataset = f"market_detail_{market_id}"
             metadata = await asyncio.to_thread(read_dataset_metadata, dataset)
             if not force and metadata:
@@ -51,11 +60,11 @@ async def refresh_market_details(
                 await asyncio.to_thread(start_refresh, run_id, None)
             error: Exception | None = None
             try:
-                prior = MarketDetailResponse.model_validate(previous) if previous else None
-                if market_id == "crypto":
-                    snapshot = await _PROVIDER._get_live_market_detail(market_id, previous=prior)
-                else:
-                    snapshot = await _PROVIDER._get_live_market_detail(market_id)
+                prior = MarketDetailResponse.from_snapshot(previous) if previous else None
+                inputs: dict[str, Any] = {"previous": prior} if market_id == "crypto" else {}
+                if shared_charts:
+                    inputs["shared_charts"] = shared_charts
+                snapshot = await _PROVIDER._get_live_market_detail(market_id, **inputs)
                 # Keep a failed symbol's last observation without relabelling its date.
                 present = {row.id for row in snapshot.rows}
                 if prior:
@@ -77,7 +86,7 @@ async def refresh_market_details(
             except Exception as exc:
                 error = exc
                 snapshot = (
-                    MarketDetailResponse.model_validate(previous)
+                    MarketDetailResponse.from_snapshot(previous)
                     if previous
                     else MarketDetailResponse(market_id=market_id, status="error")
                 )

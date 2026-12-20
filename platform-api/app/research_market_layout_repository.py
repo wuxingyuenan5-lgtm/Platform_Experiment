@@ -6,8 +6,22 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from app.database_connection import connection
+from app.database_connection import connection, read_only_connection
 from app.research_watchlist_repository import ResearchWatchlistConcurrentUpdateError
+
+
+def read_ashare_collection_rows() -> list[dict[str, Any]]:
+    """Resolve the collector's universe without exposing users or their group labels."""
+    with read_only_connection() as db:
+        layouts = db.execute(
+            "SELECT DISTINCT groups_json FROM user_research_market_layouts WHERE market_id='aShare'"
+        ).fetchall()
+    return [
+        {key: row.get(key) for key in ("id", "symbol", "tvSymbol")}
+        for layout in layouts
+        for group in json.loads(layout["groups_json"] or "null") or []
+        for row in group.get("rows", [])
+    ]
 
 
 def read_layout(user_id: str, market_id: str) -> dict[str, Any]:

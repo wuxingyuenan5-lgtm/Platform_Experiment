@@ -222,7 +222,19 @@ class Deriver:
                 if seen.get(key) == revision:
                     continue
                 flags = list(event.get("quality", []))
-                if key in seen:
+                previous = seen.get(key)
+                reply = p["response"]
+                # Only an explicit overlapping close from this instrument may supersede
+                # an earlier observation. Unscheduled conflicting history stays flagged.
+                rechecked = (
+                    p.get("recheckThroughMs") == item[0]
+                    and p.get("requestedFromMs") == item[0]
+                    and reply.get("retCode") == 0
+                    and reply["result"].get("symbol") == p["symbol"]
+                    and reply["result"].get("category") == p["category"]
+                    and int(reply.get("time") or 0) >= int(item[0]) + interval + 5000
+                )
+                if previous and not rechecked:
                     flags.append("history_revision")
                 try:
                     op, high, low, close = [decimal(x) for x in item[1:5]]
@@ -230,7 +242,8 @@ class Deriver:
                         flags.append("numeric_invalid")
                 except (ValueError, InvalidOperation):
                     flags.append("numeric_invalid")
-                seen[key] = revision
+                if not flags:
+                    seen[key] = revision
                 # Only the overlap/recent page needs cursor state; raw history lives in Parquet.
                 while len(seen) > 6000:
                     seen.pop(next(iter(seen)))
@@ -252,6 +265,11 @@ class Deriver:
                         "close": item[4],
                         "quality": flags,
                         "revision": revision,
+                        **(
+                            {"replacesRevision": previous}
+                            if previous and rechecked and not flags
+                            else {}
+                        ),
                         "ingestionMode": "backfill",
                         "availability": "historical_not_observed_quote",
                         "quoteScope": "public",

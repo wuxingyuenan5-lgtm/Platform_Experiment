@@ -4,6 +4,7 @@ import json
 
 from app.data_audit_calendar import cached_sessions
 from app.database_connection import read_only_connection
+from app.research_a_share_repository import read_yahoo_market_prices
 from app.research_local_data import read_local_json
 
 LOCAL = {
@@ -31,11 +32,7 @@ def read_seasonality(asset):
     if asset in US:
         symbol, label, unit = US[asset]
         with read_only_connection() as db:
-            rows = db.execute(
-                "SELECT observed_at,payload_json FROM research_a_share_history "
-                "WHERE dataset='market_price' AND entity_code=? ORDER BY observed_at LIMIT 40001",
-                ("Yahoo Finance:"+symbol,),
-            ).fetchall()
+            rows = read_yahoo_market_prices(db, symbol)
         if len(rows) > 40000:
             raise ValueError("seasonality_history_limit_reached")
         points = []

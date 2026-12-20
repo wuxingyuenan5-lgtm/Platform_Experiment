@@ -53,7 +53,6 @@ const sectors = [
     name: 'Meme',
     members: [
       ['crypto-doge-row', 'DOGE', '独立链'],
-      ['crypto-pepeusd', 'PEPE', '以太坊生态'],
       ['crypto-shibusd', 'SHIB', '以太坊生态'],
       ['crypto-bonkusd', 'BONK', 'Solana 生态'],
       ['crypto-wifusd', 'WIF', 'Solana 生态'],

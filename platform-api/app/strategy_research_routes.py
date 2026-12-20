@@ -27,6 +27,7 @@ from app.strategy_research_projection import (
     read_projection,
     second_statistics,
     spread_chart,
+    usable_indication,
 )
 from app.strategy_research_repository import (
     cancel_experiment,
@@ -79,13 +80,9 @@ def aggregate_funding_indications(rows, resolution_ms: int):
     for row in rows:
         payload = row.get("payload", {})
         rate = payload.get("fundingRate")
-        if rate in (None, ""):
+        if not usable_indication(row):
             continue
-        try:
-            observed = time_ms(row["receivedAt"])
-            Decimal(str(rate))
-        except (KeyError, TypeError, ValueError):
-            continue
+        observed = time_ms(row["receivedAt"])
         bucket = observed // resolution_ms * resolution_ms
         current = buckets.get(bucket)
         if current is None or observed >= current["observedMs"]:
@@ -93,7 +90,11 @@ def aggregate_funding_indications(rows, resolution_ms: int):
                 "observedMs": observed,
                 "at": datetime.fromtimestamp(bucket / 1000, UTC).isoformat(),
                 "rate": str(rate),
-                "source": "bybit_funding_indication",
+                "source": (
+                    "bybit_funding_scan"
+                    if row.get("kind") == "funding_scan"
+                    else "bybit_funding_indication"
+                ),
             }
     return [buckets[key] for key in sorted(buckets)]
 

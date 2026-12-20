@@ -1,6 +1,12 @@
 const path = require('path');
 
-const { chromium } = require(path.join(process.cwd(), 'node_modules', '@playwright', 'test'));
+const assert = require('node:assert/strict');
+const { chromium, expect } = require(path.join(
+  process.cwd(),
+  'node_modules',
+  '@playwright',
+  'test',
+));
 
 const origin = 'http://127.0.0.1:4373';
 
@@ -23,32 +29,63 @@ async function login(page) {
 (async () => {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 }, locale: 'zh-CN' });
-  await login(page);
-  await page.goto(`${origin}/#/hedge-board/crypto`, { waitUntil: 'domcontentloaded' });
-  const wealthPanel = page.getByTestId('crypto-wealth-panel');
-  await wealthPanel.waitFor();
-  for (const lock of ['short', 'mid', 'long']) {
-    await wealthPanel.locator('select').nth(2).selectOption(lock);
-    await page.waitForTimeout(200);
-    const count = await wealthPanel.locator('.wealth-row').count();
-    if (count < 1) throw new Error(`lock filter ${lock} returned no rows`);
-    const visibleLockTexts = await page
-      .locator('.wealth-row')
-      .evaluateAll((rows) => rows.map((row) => row.textContent || ''));
-    const expected = lock === 'short' ? '7 天以内' : lock === 'mid' ? '30 天以内' : '长期';
-    if (!visibleLockTexts.every((text) => text.includes(expected))) {
-      throw new Error(
-        `lock filter ${lock} included non-matching rows: ${visibleLockTexts.join(' | ')}`,
+  try {
+    await login(page);
+    const loaded = page.waitForResponse((r) =>
+      r.url().endsWith('/api/v1/research/crypto/barker-campaigns'),
+    );
+    await page.goto(`${origin}/#/hedge-board/crypto?view=wealth`, {
+      waitUntil: 'domcontentloaded',
+    });
+    const panel = page.getByTestId('crypto-wealth-panel');
+    await expect(panel).toBeVisible();
+    const response = await loaded;
+    assert.equal(response.status(), 200);
+    const { campaigns, status, source } = await response.json();
+    assert.equal(source, 'https://app.barker.money/campaigns');
+    assert.ok(
+      ['ready', 'stale'].includes(status) && campaigns.length,
+      'No Barker snapshot to test',
+    );
+    const active = campaigns.filter(
+      (item) => !item.expiresAt || Date.parse(item.expiresAt) > Date.now(),
+    );
+    const rows = panel.locator('.wealth-row');
+    await expect(rows).toHaveCount(active.length);
+    for (const [filter, match] of [
+      ['flex', (r) => r.lockDays === 0],
+      ['locked', (r) => r.lockDays > 0],
+      ['short', (r) => r.redemptionDays != null && r.redemptionDays <= 7],
+    ]) {
+      await panel.getByLabel('期限', { exact: true }).selectOption(filter);
+      const matches = active.filter(match);
+      await expect(rows).toHaveCount(matches.length);
+      const expected = matches
+        .map((item) => `https://app.barker.money/campaigns/${item.id}`)
+        .sort();
+      assert.deepEqual(
+        (await rows.locator('a').evaluateAll((links) => links.map((a) => a.href))).sort(),
+        expected,
       );
     }
+    await panel.getByRole('button', { name: '重置' }).click();
+    await panel.getByRole('button', { name: /年化收益率/ }).click();
+    await expect(panel.locator('th[aria-sort="ascending"]')).toContainText('年化收益率');
+    const rates = (await rows.locator('.apy').allTextContents()).map(parseFloat);
+    assert.deepEqual(
+      rates,
+      active.map((c) => Number(c.apyPct)).sort((a, b) => a - b),
+    );
+    await panel.getByLabel('搜索理财活动').fill('NO_MATCH_TERM');
+    await expect(panel.locator('.wealth-empty')).toBeVisible();
+    await panel.getByRole('button', { name: '清除条件' }).click();
+    await expect(rows).toHaveCount(active.length);
+    console.log(
+      `Barker ${status}: ${active.length} active cards, rates, source links and filters passed.`,
+    );
+  } finally {
+    await browser.close();
   }
-  await wealthPanel.locator('input[placeholder*="搜索"]').fill('NO_MATCH_TERM');
-  await page.waitForTimeout(200);
-  if (!(await wealthPanel.locator('.wealth-empty').isVisible())) {
-    throw new Error('wealth empty state is not visible');
-  }
-  await browser.close();
-  console.log('crypto wealth lock filters passed: short, mid, long, empty state');
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

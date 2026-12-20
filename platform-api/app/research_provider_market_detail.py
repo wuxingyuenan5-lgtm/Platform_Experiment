@@ -67,6 +67,20 @@ class MarketDetailResponse(ResearchApiModel):
     retrieved_at: datetime | None = None
     rows: list[MarketDetailRow] = Field(default_factory=list)
 
+    @classmethod
+    def from_snapshot(cls, document: dict) -> MarketDetailResponse:
+        """A discontinued Yahoo quote is not a temporarily missing quote."""
+        snapshot = cls.model_validate(document)
+        if snapshot.market_id == "crypto":
+            snapshot.rows = [
+                row
+                for row in snapshot.rows
+                if row.source != "Yahoo Finance"
+                or row.id in CRYPTO_YAHOO_SYMBOLS
+                or row.id in CRYPTO_DERIVED
+            ]
+        return snapshot
+
     def for_table(self) -> MarketDetailResponse:
         """Keep quotes, provenance and sparklines without unused full histories."""
         return self.model_copy(
@@ -108,7 +122,7 @@ class MarketDetailProvider:
             if document is None:
                 return MarketDetailResponse(market_id=market_id, status="no_data")
             try:
-                contract = MarketDetailResponse.model_validate(document)
+                contract = MarketDetailResponse.from_snapshot(document)
             except ValidationError as exc:
                 raise ResearchProviderError("market_detail_invalid_snapshot") from exc
             if contract.market_id != market_id:
@@ -153,7 +167,11 @@ class MarketDetailProvider:
             raise ResearchProviderError(f"market_detail_unavailable:{type(exc).__name__}") from exc
 
     async def _get_live_market_detail(
-        self, market_id: str, *, previous: MarketDetailResponse | None = None
+        self,
+        market_id: str,
+        *,
+        previous: MarketDetailResponse | None = None,
+        shared_charts: dict[str, dict | None] | None = None,
     ) -> MarketDetailResponse:
         yahoo_symbols = MARKET_SYMBOLS[market_id]
         previous_rows = {row.id: row for row in previous.rows} if previous else {}
@@ -169,7 +187,11 @@ class MarketDetailProvider:
 
                         return await fetch_imoex(client, self._user_agent)
                     return await self._fetch_yahoo_history(
-                        client, row_id, symbol, previous=previous_rows.get(row_id)
+                        client,
+                        row_id,
+                        symbol,
+                        previous=previous_rows.get(row_id),
+                        shared_charts=shared_charts,
                     )
 
             results = await asyncio.gather(
@@ -285,24 +307,30 @@ class MarketDetailProvider:
         *,
         full_history: bool = False,
         previous: MarketDetailRow | None = None,
+        shared_charts: dict[str, dict | None] | None = None,
     ) -> tuple[str, list[tuple[str, Decimal]], str, dict]:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-        response = await client.get(
-            url,
-            params=(
-                {
-                    "period1": 0,
-                    "period2": int(datetime.now(UTC).timestamp()),
-                    "interval": "1d",
-                    "events": "history",
-                }
-                if full_history
-                else {"range": "2y", "interval": "1d", "events": "history"}
-            ),
-            headers={"User-Agent": self._user_agent},
-        )
-        response.raise_for_status()
-        result = ((response.json().get("chart") or {}).get("result") or [None])[0] or {}
+        batch = None if full_history else shared_charts
+        result = batch.get(symbol) if batch else None
+        if result is None:
+            response = await client.get(
+                url,
+                params=(
+                    {
+                        "period1": 0,
+                        "period2": int(datetime.now(UTC).timestamp()),
+                        "interval": "1d",
+                        "events": "history",
+                    }
+                    if full_history
+                    else {"range": "2y", "interval": "1d", "events": "history"}
+                ),
+                headers={"User-Agent": self._user_agent},
+            )
+            response.raise_for_status()
+            result = ((response.json().get("chart") or {}).get("result") or [None])[0] or {}
+            if batch and symbol in batch and result.get("timestamp"):
+                batch[symbol] = result
         timestamps = result.get("timestamp") or []
         quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
         closes = quote.get("close") or []
@@ -606,13 +634,12 @@ CRYPTO_YAHOO_SYMBOLS = {
 CRYPTO_YAHOO_SYMBOLS.update(
     {
         f"crypto-{coin.lower()}usd": f"{coin}-USD"
-        for coin in ["AAVE", "UNI", "HUMA", "ONDO", "PLUME", "PEPE", "SUI", "NEAR", "USDT"]
+        for coin in ["AAVE", "UNI", "HUMA", "ONDO", "PLUME", "SUI", "NEAR", "USDT"]
     }
 )
 CRYPTO_YAHOO_SYMBOLS.update(
     {
         "crypto-uniusd": "UNI7083-USD",
-        "crypto-pepeusd": "PEPE24478-USD",
         "crypto-suiusd": "SUI20947-USD",
     }
 )

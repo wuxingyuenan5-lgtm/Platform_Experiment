@@ -145,14 +145,18 @@ test('halving range and legend selections survive refresh and keep the cursor vi
   let lastDay = 1200;
   const s = setup(
     'components/BitcoinHalvingPanel.vue',
-    'selectWindow, ChartRangeSelector, rangeStart, rangeEnd, maxDay, cursorDay, path, cycles, visibleCycles, toggleCycle, compareOngoing',
+    'selectWindow, ChartRangeSelector, rangeStart, rangeEnd, maxDay, cursorDay, path, cycles, visibleCycles, toggleCycle, compareOngoing, cutoff',
     {
+      '@/utils/lib/svgChartNavigation': require('./load-strategy-module.cjs')()(
+        'src/utils/lib/svgChartNavigation.ts',
+      ),
       '../charts/chartRange': { renderChartRangeSelector: (options) => options },
       '@/api/hedgeResearch': {
         getCryptoDashboardV1: async () => ({
           groups: {
             halvingCycles: [2012, 2016, 2020, 2024].map((year) => ({
               seriesId: `btc_halving_${year}`,
+              asOf: '2099-12-31',
               qualityFlags: [`base_date:${year}-01-01`, 'halving_block:210000'],
               observations: [0, 10, 20, lastDay].map((day, i) => ({
                 date: new Date(Date.UTC(year, 0, 1) + day * 86400000).toISOString().slice(0, 10),
@@ -168,6 +172,7 @@ test('halving range and legend selections survive refresh and keep the cursor vi
     await s.hooks.refresh();
     await vue.nextTick();
     assert.equal(s.visibleCycles.value.length, 3);
+    assert.equal(s.cutoff.value, s.cycles.value[3].points.at(-1).date);
     assert.ok(Math.abs(s.cycles.value[3].byDay.get(20).maxDrawdown + 20) < 1e-9);
     assert.ok(Math.abs(s.cycles.value[3].byDay.get(lastDay).maxDrawdown + 20) < 1e-9);
     assert.equal(s.visibleCycles.value.some((cycle) => cycle.seriesId === 'btc_halving_2012'), false);

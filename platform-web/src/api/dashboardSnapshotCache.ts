@@ -11,9 +11,14 @@ export function loadDashboardSnapshot<T>(
     snapshots.clear();
     sessionScope = scope;
   }
+  const now = Date.now();
+  // A newly opened group also retires expired payloads from groups no longer visited.
+  for (const [id, snapshot] of snapshots) {
+    if (snapshot.expiresAt <= now) snapshots.delete(id);
+  }
   const existing = snapshots.get(key);
-  if (existing && Date.now() < existing.expiresAt) return existing.request as Promise<T>;
-  const expiresAt = Date.now() + 60_000;
+  if (existing) return existing.request as Promise<T>;
+  const expiresAt = now + 60_000;
   const entry = {
     expiresAt: Infinity,
     request: undefined as unknown as Promise<T>,

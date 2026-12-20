@@ -94,6 +94,65 @@ def test_market_read_no_network_when_missing(db, monkeypatch):
     assert result.status == "no_data" and result.rows == []
 
 
+@pytest.mark.parametrize("failed", [True, False])
+def test_crypto_snapshot_does_not_reinstate_deleted_asset(db, monkeypatch, failed):
+    from app import research_a_share_repository as repo
+    from app.research_provider_market_detail import CRYPTO_YAHOO_SYMBOLS
+
+    assert "crypto-pepeusd" not in CRYPTO_YAHOO_SYMBOLS
+    assert "PEPE24478-USD" not in CRYPTO_YAHOO_SYMBOLS.values()
+    monkeypatch.setattr(refresh, "MARKET_SYMBOLS", {"crypto": CRYPTO_YAHOO_SYMBOLS})
+    day = "2026-12-07"
+    original = snapshot()
+    original.market_id = "crypto"
+    original.rows = [
+        original.rows[0].model_copy(update={"id": name, "symbol": symbol})
+        for name, symbol in [
+            ("crypto-pepeusd", "PEPE24478-USD"),
+            ("crypto-shibusd", "SHIB-USD"),
+            ("crypto-ratio-ethbtc", "crypto-ratio-ethbtc"),
+        ]
+    ]
+    repo.start_refresh("fixture", None)
+    repo.write_dataset(
+        "market_detail_crypto", original.model_dump(mode="json", by_alias=True),
+        source="fixture", run_id="fixture",
+    )
+    repo.write_history_points(
+        "fixture", "market_price",
+        [(day, "Yahoo Finance:" + row.symbol, {"close": "1"}) for row in original.rows[:2]],
+        source="fixture",
+    )
+    provider = MarketDetailProvider(timeout_seconds=1, user_agent="test")
+    expected = ["crypto-shibusd", "crypto-ratio-ethbtc"]
+    assert [row.id for row in asyncio.run(provider.get("crypto")).rows] == expected
+
+    async def fetch(_market, previous):
+        assert [row.id for row in previous.rows] == expected
+        if failed:
+            raise ResearchProviderError("upstream_failed")
+        return previous.model_copy(update={"rows": previous.rows[:1]})
+
+    monkeypatch.setattr(refresh._PROVIDER, "_get_live_market_detail", fetch)
+    if failed:
+        metadata = read_dataset_metadata("market_detail_crypto")
+        with pytest.raises(ValueError):
+            repo.retire_crypto_quote("crypto-shibusd", "SHIB-USD")
+        with pytest.raises(ValueError):
+            repo.retire_crypto_quote("crypto-pepeusd", "MISMATCH-USD")
+        assert repo.retire_crypto_quote("crypto-pepeusd", "PEPE24478-USD") == (2, 1)
+        assert read_dataset_metadata("market_detail_crypto") == metadata
+        from app.database_connection import read_only_connection
+
+        with read_only_connection() as conn:
+            assert [row[0] for row in conn.execute(
+                "SELECT entity_code FROM research_a_share_history WHERE dataset='market_price'"
+            )] == ["Yahoo Finance:SHIB-USD"]
+    result = asyncio.run(refresh.refresh_market_details(force=True))
+    assert result["crypto"] == ("stale" if failed else "partial")
+    assert [r["id"] for r in repo.read_dataset("market_detail_crypto")["rows"]] == expected
+
+
 def test_partial_refresh_keeps_missing_symbol_stale(db, monkeypatch):
     first = snapshot()
     first.rows.append(first.rows[0].model_copy(update={"id": "us-qqq", "symbol": "QQQ"}))
@@ -170,17 +229,18 @@ def test_short_history_does_not_invent_full_period_returns():
     assert _change_from_period_start(points, date(2026, 7, 5)) == Decimal("20.0")
 
 
-def test_iv_retry_is_not_skipped_when_only_term_succeeded(db, monkeypatch):
+def test_iv_retry_is_not_skipped_when_only_term_succeeded(db, monkeypatch, tmp_path):
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
     monkeypatch.setattr(overseas, "RESEARCH_DB_WRITE_LOCK", asyncio.Lock())
     monkeypatch.setattr(overseas, "_already_refreshed_today", lambda ds: ds == "crypto_iv_term")
-    monkeypatch.setattr(overseas, "fetch_deribit_iv", lambda: {"index": 1, "term": []})
     calls = []
     monkeypatch.setattr(
         overseas,
         "fetch_btc_iv_snapshot",
         lambda: (
             calls.append(True)
-            or {"index": 1, "dvol": 2, "observedAt": datetime.now(UTC).isoformat(), "tenors": []}
+            or {"index": 1, "dvol": 2, "observedAt": datetime.now(UTC).date().isoformat(),
+                "term": [], "tenors": []}
         ),
     )
     assert asyncio.run(overseas._collect_deribit_iv(False))[0] == "ready"

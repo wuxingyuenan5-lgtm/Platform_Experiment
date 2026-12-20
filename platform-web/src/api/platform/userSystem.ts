@@ -240,6 +240,7 @@ const sessionMemoryChannel =
     : null;
 
 let csrfToken = '';
+let sessionRevision = 0;
 let authenticationRefresh: Promise<AuthenticationState> | null = null;
 
 sessionMemoryChannel?.addEventListener('message', (event: MessageEvent<SessionMemoryMessage>) => {
@@ -249,7 +250,10 @@ sessionMemoryChannel?.addEventListener('message', (event: MessageEvent<SessionMe
 });
 
 function updateUserSystemCsrfToken(value: string, broadcast: boolean): void {
-  if (value !== csrfToken) authenticationRefresh = null;
+  if (value !== csrfToken) {
+    authenticationRefresh = null;
+    sessionRevision++;
+  }
   csrfToken = value;
   if (broadcast) {
     sessionMemoryChannel?.postMessage({ type: 'csrf', value } satisfies SessionMemoryMessage);
@@ -308,32 +312,50 @@ function invalidatesBrowserSession(error: UserSystemApiError): boolean {
   return (
     error.status === 401 ||
     SESSION_INVALIDATION_CODES.has(error.code || '') ||
-    (error.status === 403 && /CSRF token|browser session/.test(error.message))
+    (!error.code && error.status === 403 && /CSRF token|browser session/.test(error.message))
   );
 }
 
-client.interceptors.response.use(
-  (response) => response,
-  (error: AxiosError) => {
+// Capture only a revision. A late response must never invalidate another tab's newer login.
+export async function requestSessionData<T>(
+  transport: AxiosInstance,
+  config: AxiosRequestConfig,
+  fallbackMessage: string,
+): Promise<T> {
+  const revision = sessionRevision;
+  const verifying = config.url === '/auth/me';
+  let response;
+  try {
+    response = await transport.request<T>(config);
+  } catch (cause) {
+    const error = cause as AxiosError;
     const payload = error.response?.data as
       | { detail?: UserSystemErrorBody | string; message?: string }
       | undefined;
     const detail = payload?.detail;
     const body = typeof detail === 'object' && detail ? detail : undefined;
-    const status = error.response?.status;
     const message =
       body?.message ||
       (typeof detail === 'string' ? detail : undefined) ||
       payload?.message ||
       error.message ||
-      '用户系统请求失败';
-    const rejection = new UserSystemApiError(message, status, body?.code);
-    if (error.config?.url !== '/auth/me' && invalidatesBrowserSession(rejection)) {
+      fallbackMessage;
+    const rejection = new UserSystemApiError(message, error.response?.status, body?.code);
+    if (!verifying && revision === sessionRevision && invalidatesBrowserSession(rejection)) {
       clearUserSystemSessionMemory();
     }
-    return Promise.reject(rejection);
-  },
-);
+    throw rejection;
+  }
+  // /auth/me handles its own in-flight promise. Preserve write acknowledgements as received.
+  if (
+    !verifying &&
+    revision !== sessionRevision &&
+    SAFE_METHODS.has((config.method || 'GET').toUpperCase())
+  ) {
+    throw new UserSystemApiError('登录状态已变更，请重新加载。');
+  }
+  return response.data;
+}
 
 function shouldWaitForAuthenticationRefresh(config: AxiosRequestConfig): boolean {
   const method = String(config.method || 'GET').toUpperCase();
@@ -345,8 +367,7 @@ async function request<T>(config: AxiosRequestConfig): Promise<T> {
   if (authenticationRefresh && shouldWaitForAuthenticationRefresh(config)) {
     await authenticationRefresh;
   }
-  const response = await client.request<T>(config);
-  return response.data;
+  return requestSessionData<T>(client, config, '用户系统请求失败');
 }
 
 function acceptAuthenticationState(state: AuthenticationState): AuthenticationState {

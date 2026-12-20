@@ -183,13 +183,14 @@ def write(rows):
         return db.total_changes
 
 
-def seed_tickers(bybit, now):
-    tickers = bybit.get("tickers", category="linear")["list"]
+def seed_tickers(bybit, now, symbols, *, single_symbol=None):
+    params = {"symbol": single_symbol + "USDT"} if single_symbol else {}
+    tickers = bybit.get("tickers", category="linear", **params)["list"]
     rows = []
     with connection() as db:
         for ticker in tickers:
             symbol = ticker["symbol"]
-            if symbol.removesuffix("USDT") in FUNDING_RESEARCH_SYMBOLS and ticker.get(
+            if symbol.removesuffix("USDT") in symbols and ticker.get(
                 "fundingRate"
             ):
                 payload = json.dumps(
@@ -258,12 +259,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--backup", type=Path, required=True)
+    parser.add_argument("--symbol", type=str.upper, choices=sorted(FUNDING_RESEARCH_SYMBOLS))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--settlements-only", action="store_true")
     mode.add_argument("--five-minute-only", action="store_true")
     mode.add_argument("--extend-five-minute", action="store_true")
     mode.add_argument("--extend-open-interest", action="store_true")
     args = parser.parse_args()
+    symbols = [args.symbol] if args.symbol else sorted(FUNDING_RESEARCH_SYMBOLS)
     backup_research_db(args.backup)
     now = datetime.now(UTC)
     hi = int(now.timestamp() * 1000)
@@ -271,9 +274,11 @@ def main():
         print(f"archived funding rows added: {write(import_archive(args.archive, hi))}", flush=True)
     with httpx.Client(timeout=15, trust_env=True) as client:
         bybit = Bybit(client)
-        spot = {r["symbol"] for r in bybit.get("instruments-info", category="spot")["list"]}
+        params = {"symbol": args.symbol + "USDT"} if args.symbol else {}
+        spot = {r["symbol"] for r in bybit.get("instruments-info", category="spot", **params)["list"]}
         if not (args.five_minute_only or args.extend_five_minute or args.extend_open_interest):
-            print(f"current funding contracts: {seed_tickers(bybit, now)}", flush=True)
+            count = seed_tickers(bybit, now, symbols, single_symbol=args.symbol)
+            print(f"current funding contracts: {count}", flush=True)
 
         def collect(base):
             symbol = base + "USDT"
@@ -343,7 +348,7 @@ def main():
             return not errors
 
         with ThreadPoolExecutor(max_workers=8 if args.extend_five_minute else 4) as workers:
-            outcomes = list(workers.map(collect, sorted(FUNDING_RESEARCH_SYMBOLS)))
+            outcomes = list(workers.map(collect, symbols))
         if not all(outcomes):
             raise SystemExit("partial backfill; see failed sources above")
 

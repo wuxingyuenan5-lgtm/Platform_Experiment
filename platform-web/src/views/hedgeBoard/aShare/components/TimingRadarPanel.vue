@@ -5,15 +5,28 @@
         ><h2>择时雷达</h2
         ><span v-if="payload">{{ coverage }}/{{ payload.factors.length }} 项有分数</span></div
       >
-      <label v-if="payload?.dates.length" class="timing-controls"
-        >观察日
-        <input
-          type="date"
-          :min="payload.dates[0]"
-          :max="payload.dates.at(-1)"
-          :value="observationDate"
-          @change="pickDate"
-      /></label>
+      <div v-if="payload?.dates.length" class="timing-controls">
+        <button :disabled="dayIndex <= 0" @click="chosenDate = payload.dates[dayIndex - 1]"
+          >上一交易日</button
+        >
+        <label class="timing-controls"
+          >观察日
+          <input
+            type="date"
+            :min="payload.dates[0]"
+            :max="payload.dates.at(-1)"
+            :value="observationDate"
+            @change="pickDate"
+        /></label>
+        <button
+          :disabled="dayIndex >= payload.dates.length - 1"
+          @click="chosenDate = payload.dates[dayIndex + 1]"
+          >下一交易日</button
+        >
+        <button :disabled="dayIndex >= payload.dates.length - 1" @click="chosenDate = ''"
+          >最新</button
+        >
+      </div>
     </header>
     <p v-if="error" class="timing-card" role="alert"
       >{{ error }} <button @click="load">重试</button></p
@@ -24,10 +37,23 @@
         <article class="timing-card score-card">
           <h3>综合择时分数</h3>
           <strong :data-tone="tone(overall)">{{ score(overall) }}</strong>
-          <span v-if="overall === null">待 {{ payload.factors.length }} 项同日分数齐全</span>
+          <span v-if="overall === null"
+            >尚缺 {{ payload.factors.length - coverage }} 项同日分数</span
+          >
           <span v-else
             >较上周 {{ signed(overallPrevious === null ? null : overall - overallPrevious) }}</span
           >
+          <span>与上周可比 {{ comparable }} 项</span>
+          <div v-if="movers.length" class="radar-movers">
+            <b>周变化较大</b>
+            <button
+              v-for="{ factor, i } in movers"
+              :key="factor.key"
+              @click="openFactor(factor.key)"
+            >
+              {{ factor.name }} <span :data-tone="tone(delta(i))">{{ signed(delta(i)) }}</span>
+            </button>
+          </div>
           <details class="score-method">
             <summary>评分口径</summary>
             <p
@@ -84,28 +110,42 @@
       <section class="timing-card">
         <header class="timing-card-header">
           <h3>21 项因子评分</h3>
+          <div class="timing-controls" aria-label="按因子状态筛选">
+            <button
+              v-for="(name, key) in filterNames"
+              :key="key"
+              :aria-pressed="filter === key"
+              @click="filter = key"
+            >
+              {{ name }}
+              {{
+                key === 'all' ? factors.length : factors.filter((row) => row.state === key).length
+              }}
+            </button>
+          </div>
         </header>
         <div class="timing-table-scroll">
           <table class="timing-table">
             <thead
               ><tr
                 ><th>维度</th><th>因子</th><th>分类</th><th>原始读数</th
-                ><th>上周 {{ previousDate }}</th
+                ><th>上周 {{ previousDate || '—' }}</th
                 ><th>当前 {{ observationDate }}</th
-                ><th>变化</th></tr
+                ><th>变化</th><th v-if="filter === 'missing'">最近有分日期</th></tr
               ></thead
             >
             <tbody>
               <tr
-                v-for="(factor, i) in payload.factors"
+                v-for="({ factor, i }, position) in filtered"
                 :key="factor.key"
                 :class="{
                   selected: factor.key === selectedKey,
-                  divider: i === 0 || payload.factors[i - 1].dimension !== factor.dimension,
+                  divider:
+                    position === 0 || filtered[position - 1].factor.dimension !== factor.dimension,
                 }"
               >
                 <td>{{
-                  i === 0 || payload.factors[i - 1].dimension !== factor.dimension
+                  position === 0 || filtered[position - 1].factor.dimension !== factor.dimension
                     ? payload.dimensions[factor.dimension]
                     : ''
                 }}</td>
@@ -123,7 +163,11 @@
                   ><b>{{ score(current[i]) }}</b></td
                 >
                 <td :data-tone="tone(delta(i))">{{ signed(delta(i)) }}</td>
+                <td v-if="filter === 'missing'">{{
+                  latestHistoryDate('scores', factor) || '暂无'
+                }}</td>
               </tr>
+              <tr v-if="!filtered.length"><td colspan="8">当日无匹配因子</td></tr>
             </tbody>
           </table>
         </div>
@@ -303,10 +347,8 @@
     return payload.value!.dates.findLastIndex((day) => day >= start && day <= end);
   });
   const previousDate = computed(() => payload.value?.dates[priorIndex.value]);
-  function latestHistoryDate(key: 'values' | 'scores') {
-    const index = selected.value?.[key].findLastIndex(
-      (value, i) => i <= dayIndex.value && value !== null,
-    );
+  function latestHistoryDate(key: 'values' | 'scores', factor = selected.value) {
+    const index = factor?.[key].findLastIndex((value, i) => i <= dayIndex.value && value != null);
     return payload.value?.dates[index ?? -1];
   }
   const latestReadingDate = computed(() => latestHistoryDate('values'));
@@ -349,6 +391,41 @@
       b = previous.value[index];
     return a == null || b == null ? null : a - b;
   }
+  const filterNames = {
+    all: '全部',
+    up: '上升',
+    down: '下降',
+    flat: '持平',
+    new: '上周缺分',
+    missing: '当日缺分',
+  };
+  const filter = ref<keyof typeof filterNames>('all');
+  const factors = computed(() =>
+    (payload.value?.factors || []).map((factor, i) => {
+      const value = delta(i);
+      const state =
+        current.value[i] === null
+          ? 'missing'
+          : value == null
+          ? 'new'
+          : Math.abs(value) < 0.005
+          ? 'flat'
+          : value > 0
+          ? 'up'
+          : 'down';
+      return { factor, i, state, amount: value == null ? null : Math.abs(value) };
+    }),
+  );
+  const comparable = computed(() => factors.value.filter((row) => row.amount != null).length);
+  const filtered = computed(() =>
+    factors.value.filter((row) => filter.value === 'all' || row.state === filter.value),
+  );
+  const movers = computed(() =>
+    factors.value
+      .filter((row) => row.amount != null && row.amount >= 0.005)
+      .sort((a, b) => b.amount! - a.amount!)
+      .slice(0, 3),
+  );
   const score = (value: Value | undefined) =>
     value == null ? '—' : Math.abs(value) < 0.005 ? '0.00' : value.toFixed(2);
   const signed = (value: Value) =>
@@ -358,7 +435,10 @@
   const tone = (value: Value | undefined) =>
     value == null ? '' : value > 0.005 ? 'positive' : value < -0.005 ? 'negative' : '';
   function pickDate(event: Event) {
-    chosenDate.value = (event.target as HTMLInputElement).value;
+    const input = event.target as HTMLInputElement;
+    const dates = payload.value?.dates || [];
+    chosenDate.value = input.value ? dates.findLast((date) => date <= input.value) || dates[0] : '';
+    input.value = observationDate.value;
   }
   function openFactor(key: string) {
     selectedKey.value = key;
@@ -562,6 +642,26 @@
     align-items: flex-start;
     justify-content: center;
     gap: 8px;
+  }
+
+  .radar-movers {
+    display: grid;
+    width: 100%;
+    font-size: 12px;
+    gap: 4px;
+  }
+
+  .timing-card .radar-movers button {
+    display: flex;
+    justify-content: space-between;
+    padding: 3px 0;
+    border: 0;
+    background: none;
+    color: var(--strategy-accent);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+    gap: 6px;
   }
 
   .score-card strong {

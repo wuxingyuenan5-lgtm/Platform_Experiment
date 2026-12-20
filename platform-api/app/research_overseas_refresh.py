@@ -19,6 +19,7 @@ from fastapi import FastAPI
 
 from app.config import get_settings
 from app.research_a_share_repository import finish_refresh, start_refresh
+from app.research_barker import refresh_campaigns
 from app.research_cumulative_volatility import commit_cumulative_refresh, prepare_cumulative_refresh
 from app.research_equity_observatory import run_periodic as run_equity_periodic
 from app.research_etf_observation import run_periodic as run_etf_observation_periodic
@@ -39,6 +40,7 @@ from app.research_overseas_repository import (
 )
 from app.research_provider_overseas import (
     fetch_btc_iv_snapshot,
+    fetch_deribit_dvol,
     fetch_etf_flow,
     fetch_fedwatch,
 )
@@ -130,6 +132,7 @@ async def _collect_fedwatch(force: bool) -> tuple[str, str]:
                         "probabilityUnit",
                         "quoteAsOf",
                         "contractQuoteTimes",
+                        "effrInput",
                         "missingMeetings",
                     )
                 },
@@ -232,7 +235,9 @@ async def _collect_deribit_iv(force: bool) -> tuple[str, str]:
     already_done = _already_refreshed_today(dataset_term) and _already_refreshed_today(dataset_snap)
     if not force and already_done:
         current = await asyncio.to_thread(read_latest_series, dataset_snap)
-        if _IV_TENORS <= current.keys() or _already_refreshed_within(dataset_term, timedelta(hours=2)):
+        if _IV_TENORS <= current.keys() or _already_refreshed_within(
+            dataset_term, timedelta(hours=2)
+        ):
             return "up_to_date", ""
         health = await asyncio.to_thread(read_dataset_health, dataset_snap)
         failed_at = (health["lastError"] or {}).get("startedAt")
@@ -245,8 +250,26 @@ async def _collect_deribit_iv(force: bool) -> tuple[str, str]:
         # Both projections share one native option-book snapshot.
         snap = await asyncio.to_thread(fetch_btc_iv_snapshot)
         today = snap["observedAt"]
+        captured = snap.get("capturedAt")
+        if captured:
+            latest = await asyncio.to_thread(read_latest_fetched_at, dataset_term)
+            if latest and datetime.fromisoformat(latest) > datetime.fromisoformat(captured):
+                raise ValueError("deribit_capture_regressed")
+            # DVOL in the snapshot is hourly. The shared daily close is a different
+            # observation. Only enrich the first capture, using its exact UTC hour.
+            if not _already_refreshed_today(dataset_snap):
+                hour = datetime.fromisoformat(captured).replace(minute=0, second=0, microsecond=0)
+                try:
+                    hourly = await asyncio.to_thread(fetch_deribit_dvol, 1)
+                    hour_ms = int(hour.timestamp()) * 1000
+                    snap["dvol"] = next(
+                        (p["value"] for p in hourly["history"] if p["ts"] == hour_ms),
+                        None,
+                    )
+                except Exception:
+                    logging.getLogger(__name__).warning("Optional Deribit hourly DVOL unavailable")
         term_data = {'index': snap['index'], 'term': snap['term']}
-        series = {"__meta__": {"index": term_data["index"]}}
+        series = {"__meta__": {"index": term_data["index"], **snap.get("archive", {})}}
         for point in term_data["term"]:
             series[point["expiry"]] = {
                 "daysToExpiry": point["daysToExpiry"],
@@ -255,7 +278,8 @@ async def _collect_deribit_iv(force: bool) -> tuple[str, str]:
             }
         async with RESEARCH_DB_WRITE_LOCK:
             await asyncio.to_thread(
-                write_overseas_series, run_id, dataset_term, today, series, source=_SOURCE_IV
+                write_overseas_series, run_id, dataset_term, today, series, source=_SOURCE_IV,
+                fetched_at=captured,
             )
         # Store the four major tenors from that same capture.
         async with RESEARCH_DB_WRITE_LOCK:
@@ -297,7 +321,7 @@ async def _recover_recent_iv(run_id: str, today: str) -> int:
         missing = _IV_TENORS - existing.get(day.isoformat(), set())
         if not missing:
             continue
-        candidates = await asyncio.to_thread(lambda: list(iter_iv_archive(day)))
+        candidates = await asyncio.to_thread(lambda day=day: list(iter_iv_archive(day)))
         for snapshot, captured, book_name, index_name in candidates:
             if not any(item["tenor"] in missing for item in snapshot["tenors"]):
                 continue
@@ -465,6 +489,10 @@ async def _run_periodic(interval_seconds: float) -> None:
             await asyncio.to_thread(refresh_fomc)
         except Exception:
             logging.getLogger(__name__).exception("FOMC refresh failed")
+        try:
+            await asyncio.to_thread(refresh_campaigns)
+        except Exception:
+            logging.getLogger(__name__).exception("Barker campaign refresh failed")
         # Intraday candles are a separate five-minute production cadence. The
         # daily overseas sources still remain gated/idempotent inside
         # refresh_overseas(), so this does not refetch them on every tick.

@@ -111,16 +111,22 @@ assert(
 );
 assert(
   hedgeBoardSource.includes('<HedgeResearchModule') &&
-    hedgeBoardSource.includes('HedgeResearchModule from'),
-  'Hedge board page must use HedgeResearchModule for research section rendering.',
+    /const HedgeResearchModule = defineAsyncComponent\(\s*\(\) => import\('\.\/components\/HedgeResearchModule\.vue'\)/.test(
+      hedgeBoardSource,
+    ),
+  'Hedge board page must lazy-load HedgeResearchModule for research section rendering.',
 );
 assert(
-  hedgeBoardSource.includes('<ToolGroupSection') &&
-    hedgeBoardSource.includes('ToolGroupSection from'),
-  'Hedge board trading tools must use ToolGroupSection.',
+  tradingToolsPageSource.includes('<ToolGroupSection') &&
+    tradingToolsPageSource.includes("ToolGroupSection from './components/ToolGroupSection.vue'"),
+  'The dedicated tool library must render its groups through ToolGroupSection.',
 );
+const lazyChartWidget =
+  /const LocalChartWidget = defineAsyncComponent\(\s*\(\) => import\('\.\/charts\/LocalChartWidget'\)/.test(
+    hedgeBoardSource,
+  );
 assert(
-  hedgeBoardSource.includes('LocalChartWidget from') &&
+  lazyChartWidget &&
     hedgeBoardSource.includes(':local-chart-widget="LocalChartWidget"') &&
     localChartWidgetSource.includes('return h(GoldMarketDetailPanel') &&
     localChartWidgetSource.includes('return h(MacroMarketDetailPanel') &&
@@ -154,7 +160,7 @@ assert(
   'WidgetErrorBoundary must preserve the original error isolation, root class and fallback copy.',
 );
 assert(
-  hedgeBoardSource.includes('LocalChartWidget from') &&
+  lazyChartWidget &&
     (!localChartWidgetSource.includes("import DualAxisChart from './DualAxisChart';") ||
       (dualAxisChartSource.includes("import MetricStrip from '../components/MetricStrip';") &&
         dualAxisChartSource.includes('h(MetricStrip'))) &&
@@ -173,7 +179,7 @@ assert(
   'MetricStrip must preserve its prop type, root class, item hierarchy and stable key.',
 );
 assert(
-  hedgeBoardSource.includes('LocalChartWidget from') &&
+  lazyChartWidget &&
     localChartWidgetSource.includes("'central-bank-holders': {") &&
     localChartWidgetSource.includes("'central-bank-buyers': {") &&
     localChartWidgetSource.includes('return renderExternalGoldResearch(key);') &&
@@ -271,9 +277,13 @@ assert(
   'Trading tool catalog must lazy-load marketTools instead of statically importing generated data.',
 );
 assert(
-  !tradingToolsPageSource.includes('tradingToolCategoryMap') &&
-    tradingToolsPageSource.includes('loadTradingToolCategory'),
-  'Trading tools page must load categories through the lazy catalog API.',
+  routeSource.includes("component: () => import('@/views/hedgeBoard/tradingTools/index.vue')") &&
+    ![hedgeBoardSource, hedgeBoardPageComposableSource, routeSource].some((source) =>
+      source.includes('data/marketTools'),
+    ) &&
+    tradingToolsPageSource.includes('route.query.category') &&
+    tradingToolsPageSource.includes('tradingToolCategoryMap[category.value].groups'),
+  'Keep generated links inside the lazy tool library route and render the URL-selected category.',
 );
 
 assert(

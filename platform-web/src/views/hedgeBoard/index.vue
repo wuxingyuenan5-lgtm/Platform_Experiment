@@ -32,10 +32,7 @@
                 },
               }"
               :aria-current="activeView === item.key ? 'page' : undefined"
-              >{{ item.label
-              }}<small v-if="item.key === 'expectations'" class="pending-detail"
-                >待开发</small
-              ></RouterLink
+              >{{ item.label }}</RouterLink
             >
           </nav>
           <nav
@@ -92,7 +89,7 @@
           >
         </nav>
         <div v-if="activeCategory === 'macro' && activeView === 'cycles'" class="cycle-navigation">
-          <h2>周期分析 <small class="pending-detail">待开发</small></h2>
+          <h2>周期分析</h2>
           <nav aria-label="周期分析分类">
             <RouterLink
               v-for="item in macroCycleViews"
@@ -120,7 +117,7 @@
               :to="{ query: { view: 'cycles', section: 'china-six-cycle' } }"
               :aria-current="cycleSection === 'china-six-cycle' ? 'page' : undefined"
             >
-              中国经济六周期<small class="pending-detail">待开发</small>
+              中国经济六周期
             </RouterLink>
           </nav>
         </div>
@@ -181,7 +178,7 @@
           v-else-if="activeCategory === 'macro' && activeView === 'viewpoints'"
         />
         <MacroExpectationPanel v-else-if="activeView === 'expectations'" initially-expanded />
-        <WealthInformationPanel v-else-if="activeView === 'wealth'" initially-expanded />
+        <WealthInformationPanel v-else-if="activeView === 'wealth'" />
         <template v-else-if="activeView === 'cycles' && cycleSection !== 'crypto'">
           <MacroCyclePanel
             v-if="cycleSection === 'macro'"
@@ -455,7 +452,7 @@
     ...visibleSections.value
       .filter((section) => !['macro-market', 'macro-inflation'].includes(section.id))
       .map((section) => ({ key: section.id, label: getSectionTitle(section.id, section.title) })),
-    { key: 'expectations', label: 'polymarket' },
+    { key: 'expectations', label: 'Polymarket' },
   ]);
   const pages = computed(() => {
     if (activeCategory.value === 'macro')
@@ -463,8 +460,8 @@
         { key: 'macro-market', label: '市场总览' },
         { key: 'narratives', label: '宏观主题' },
         { key: 'macro-details', label: '宏观详情' },
-        { key: 'cycles', label: '周期分析', pending: true },
-        { key: 'cross-asset-screening', label: '跨资产筛选', pending: true },
+        { key: 'cycles', label: '周期分析' },
+        { key: 'cross-asset-screening', label: '跨资产筛选' },
         { key: 'viewpoints', label: '观点跟踪', pending: true },
         { key: 'global', label: '全球市场' },
       ];
@@ -485,9 +482,7 @@
     }
     return [
       ...sectionPages,
-      ...(activeCategory.value === 'crypto'
-        ? [{ key: 'wealth', label: '理财信息', pending: true }]
-        : []),
+      ...(activeCategory.value === 'crypto' ? [{ key: 'wealth', label: '理财信息' }] : []),
     ];
   });
   const activeView = computed(() => {
@@ -581,12 +576,6 @@
 <style scoped lang="less">
   .crypto-market-structure {
     margin-top: 16px;
-  }
-
-  .pending-detail {
-    margin-left: 4px;
-    color: var(--strategy-text-3);
-    font-size: 10px;
   }
 
   .us-valuation-reference {

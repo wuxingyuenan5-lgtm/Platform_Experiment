@@ -30,9 +30,11 @@ def rows(result):
 
 
 def batched(c, codes, fields, options):
+    from choice_usage import check_history_batch, measured
+    check_history_batch("css", codes, fields)
     for left in range(0, len(codes), 500):
         batch = codes[left:left + 500]
-        data = rows(c.css(",".join(batch), fields, options + ",RECVtimeout=35,Ispandas=1"))
+        data = rows(measured(c, "css", "global.north", ",".join(batch), fields, options + ",RECVtimeout=35,Ispandas=1", history=True))
         if {r["CODES"] for r in data} != set(batch):
             raise ValueError("choice_snapshot_coverage_changed")
         yield from data
@@ -96,6 +98,8 @@ def aggregate_north(data, quarter, trade_day, allowed_industries):
 
 
 def collect_north(c, work, as_of, market_days, industries, limit):
+    from choice_usage import Deferred
+
     reports = 0
     errors = []
     for quarter in completed_quarters(as_of):
@@ -111,9 +115,9 @@ def collect_north(c, work, as_of, market_days, industries, limit):
             temporary.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
             temporary.replace(target)
             print(f"north-industry {day}: {result['coveredCount']}/{result['eligibleCount']}", flush=True)
-        except ValueError as exc:
+        except (Deferred, ValueError) as exc:
             errors.append(f"{day}: {exc}")
             print(errors[-1], flush=True)
-            if "10001029" in str(exc):
+            if isinstance(exc, Deferred) or "10001029" in str(exc):
                 break
     return errors

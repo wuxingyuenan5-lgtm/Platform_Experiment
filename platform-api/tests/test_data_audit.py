@@ -98,12 +98,159 @@ def test_auditor_stall_is_not_healthy(store):
     assert audit.read_report()["monitorStale"]
 
 
+def test_disclosure_retires_only_old_timeout_for_verified_balance(store):
+    now = datetime.now(UTC)
+    day = "2026-12-06"
+    stamp = "2026-12-06T04:00:00+00:00"
+    ev = dict(frequency="disclosure_balance", sourceDate=day, lastSuccessAt=stamp)
+    audit.persist_report([audit.check("x", "x", "x", "error", deadlineHours=48, **ev)], now)
+    item = audit.check(
+        "x", "x", "x", "info", **ev, source="CoinGecko", dashboardGroups=["treasuryHoldingsHistory"]
+    )
+    older = {**item, "evidence": {**item["evidence"], "sourceDate": "2026-12-05"}}
+    audit.persist_report([older], now + timedelta(seconds=1))
+    assert audit.read_report()["alerts"][0]["status"] == "open"
+    audit.persist_report([item], now + timedelta(seconds=2))
+    alert = audit.read_report()["alerts"][0]
+    assert alert["status"] == "closed" and "披露日" in alert["resolution_reason"]
+    audit.persist_report(
+        [audit.check("x", "x", "x", "warning", reason="value_conflict", **ev)],
+        now + timedelta(seconds=3),
+    )
+    audit.persist_report([item], now + timedelta(seconds=4))
+    assert audit.read_report()["alerts"][0]["status"] == "open"
+
+
+def test_event_recovery_requires_later_success_and_same_source():
+    import json
+
+    evidence = dict(frequency="meeting", sourceDate="2026-12-09", source="events")
+    previous = json.dumps(
+        dict(**evidence, retrievedAt="2026-12-12T10:00:00Z", reason="source_stale")
+    )
+    item = audit.check("x", "x", "x", "info", **evidence, lastSuccessAt="2026-12-12T10:00:00Z")
+    assert not audit.information_resolution(item, previous)
+    item["evidence"]["lastSuccessAt"] = "2026-12-14T10:00:00Z"
+    assert audit.information_resolution(item, previous)
+    item["evidence"]["source"] = "another"
+    assert not audit.information_resolution(item, previous)
+    assert not audit.information_resolution(item, "bad json")
+
+
+def test_retired_stream_requires_live_replacement_keeps_decision_and_can_reopen(store):
+    now = datetime.now(UTC)
+    obsolete = "source.bybit:spot:orderbook.50.BTCUSDT"
+    current = obsolete.replace(".50.", ".1.")
+    original = audit.check(obsolete, "old", "策略行情", "warning")
+    audit.persist_report([original], now)
+    audit.persist_report(
+        [audit.check(current, "live", "策略行情", "warning")], now + timedelta(seconds=1)
+    )
+    rows = {r["key"]: r for r in audit.read_report()["checks"]}
+    assert rows[obsolete]["evidence"]["reviewPending"]
+    active = audit.check(current, "live", "策略行情", sourceStatus="received")
+    audit.persist_report([active], now + timedelta(seconds=2))
+    audit.persist_report([active], now + timedelta(seconds=3))
+    rows = {r["key"]: r for r in audit.read_report()["checks"]}
+    assert rows[obsolete]["status"] == "info"
+    assert rows[obsolete]["checkedAt"] == (now + timedelta(seconds=2)).isoformat()
+    assert rows[obsolete]["evidence"]["currentCheck"] == current
+    assert all(a["status"] == "closed" for a in audit.read_report()["alerts"])
+    audit.persist_report([original, active], now + timedelta(seconds=4))
+    assert audit.read_report()["summary"]["warning"] == 1
+
+
+def test_discontinued_archive_requires_original_file_date_value_and_flag(monkeypatch):
+    from app import data_audit_retired as retired
+
+    sid = "eth_reserve_cm" + "a" * 23
+    old = audit.check(
+        "artifact.crypto." + sid, sid, "研究文件库", "warning", sourceDate="2026-08-27"
+    )
+    checks = {
+        "artifact.crypto": {"status": "healthy"},
+        "artifact.crypto.eth_reserve_coinstats_test": {
+            "evidence": {"source": "CoinStats", "dashboardGroups": ["ethReserves"]}
+        },
+    }
+    doc = dict(
+        seriesId=sid,
+        source="Strategic ETH Reserve",
+        observationDate="2026-08-27",
+        observations=[dict(date="2026-08-27", value=0)],
+        qualityFlags=["source_discontinued"],
+    )
+    monkeypatch.setattr(retired, "read_local_json", lambda _: doc)
+    assert retired.retirement(old, checks)
+    for name, value in (
+        ("seriesId", "different"),
+        ("observationDate", "2026-08-28"),
+        ("qualityFlags", []),
+        ("observations", [{"date": "2026-08-27", "value": None}]),
+    ):
+        with monkeypatch.context() as m:
+            m.setitem(doc, name, value)
+            assert retired.retirement(old, checks) is None
+    assert retired.retirement(old, {}) is None
+    assert retired.retirement(old, {**checks, old["key"]: old}) is None
+
+
+def test_wgc_missing_disclosure_distinguishes_zero_from_null():
+    now = datetime(2026, 12, 19, tzinfo=UTC)
+    row = dict(
+        seriesId="wgc_reserves_example",
+        source="World Gold Council / IMF IFS",
+        status="no_data",
+        observationDate="2026-09-30",
+        frequency="quarterly",
+        qualityFlags=["source_value_missing"],
+        observations=[dict(date="2026-06-30", value=0), dict(date="2026-09-30", value=None)],
+    )
+    checked = audit._series_check("x", row, now, [], None)
+    assert checked["status"] == "warning"
+    assert checked["evidence"]["lastValidDate"] == "2026-06-30"
+    assert checked["evidence"]["issueKey"] == "wgc.reserves.2026-09-30"
+    row["observations"][-1]["value"] = 0
+    assert "issueKey" not in audit._series_check("x", row, now, [], None)["evidence"]
+
+
+@pytest.mark.parametrize(
+    "adapters,expected",
+    [
+        ([], "error"),
+        ([None], "error"),
+        ([{"adapter": "x", "operational": "false"}], "error"),
+        (
+            [{"adapter": "x", "accountStatuses": [{"accountId": "a", "operational": False}]}],
+            "healthy",
+        ),
+    ],
+)
+def test_runtime_capabilities_checks_transport_separately_from_accounts(
+    monkeypatch, adapters, expected
+):
+    class Reply:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"adapters": adapters, "status": "disabled"}
+
+    monkeypatch.setattr(audit.runtime_transport, "get", lambda *args, **kwargs: Reply())
+    rows = {r["key"]: r for r in audit.inspect_runtime(datetime.now(UTC))}
+    assert rows["runtime.capabilities"]["status"] == expected
+    if expected == "healthy":
+        assert rows["runtime.adapter.account.a"]["status"] == "error"
+
+
 def test_header_summary_keeps_counts_and_staleness_without_detailed_report(store):
     now = datetime.now(UTC) - timedelta(minutes=20)
     audit.persist_report([audit.check("x", "test", "test", "error", "stopped")], now)
     full = audit.read_report()
     small = audit.read_report(summary_only=True)
-    assert small == {key: full[key] for key in ("checkedAt", "summary", "monitorStale", "issueCount")}
+    assert small == {
+        key: full[key] for key in ("checkedAt", "summary", "monitorStale", "issueCount")
+    }
     assert small["issueCount"] == 1
     assert small["summary"]["error"] == 1 and small["monitorStale"] is True
     assert "checks" not in small and "alerts" not in small
@@ -337,8 +484,13 @@ def test_weekly_released_daily_fx_uses_publication_tolerance(monkeypatch):
 
 def test_retrieving_an_old_week_again_does_not_clear_observation_lag():
     now = datetime(2026, 12, 12, 10, tzinfo=UTC)
-    row = {"seriesId": "wgc_etf_weekly_global", "frequency": "weekly", "status": "ready",
-           "observationDate": "2026-11-27", "retrievedAt": now.isoformat()}
+    row = {
+        "seriesId": "wgc_etf_weekly_global",
+        "frequency": "weekly",
+        "status": "ready",
+        "observationDate": "2026-11-27",
+        "retrievedAt": now.isoformat(),
+    }
     check = audit.observation_freshness("example", row, now, [])
     assert check["status"] == "warning"
     assert check["evidence"]["sourceDate"] == "2026-11-27"

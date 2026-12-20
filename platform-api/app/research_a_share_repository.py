@@ -13,6 +13,7 @@ from app.database import connection
 from app.research_data_schemas import (
     AShareDashboardResponse,
     AShareIndexHistoryPoint,
+    AShareIndexSnapshot,
     ResearchModuleResult,
 )
 from app.research_provider_market_detail import market_spark_360d, moving_average_signals
@@ -445,6 +446,127 @@ def write_price_archive(row: dict[str, Any], *, db: sqlite3.Connection | None = 
         return "conflict"
 
 
+def _verified_choice_close(db: sqlite3.Connection, conflict_id: int) -> tuple[str, str, str]:
+    """Require both stored Choice responses and unambiguous, non-overlapping refresh runs."""
+    record = db.execute(
+        """SELECT * FROM research_a_share_archive_conflicts WHERE id=?
+        AND table_name='price' AND reason='natural_key_conflict'""",
+        (conflict_id,),
+    ).fetchone()
+    if record is None:
+        raise ValueError(f"Missing unresolved price conflict {conflict_id}")
+    code, day, source, definition, level = record["natural_key"].split(":")
+    if (
+        code != "801102.SWI"
+        or level != "swi-l1"
+        or source != record["source_name"]
+        or (source, definition) not in {
+            ("choice-css-close-801102.SWI", "choice-css-daily-close-v1"),
+            ("choice-csd-close-801102.SWI", "choice-csd-daily-close-v1"),
+        }
+    ):
+        raise ValueError(f"Not a supported Choice close for {day}")
+    current = db.execute(
+        "SELECT * FROM research_a_share_price_history WHERE instrument_code=? AND trade_date=?",
+        (code, day),
+    ).fetchall()
+    alternatives = db.execute(
+        """SELECT COUNT(*) FROM research_a_share_archive_conflicts
+        WHERE table_name='price' AND natural_key LIKE ?""",
+        (f"{code}:{day}:%",),
+    ).fetchone()[0]
+    if len(current) != 1 or alternatives != 1:
+        raise ValueError(f"Ambiguous Choice closes for {day}")
+    row = current[0]
+    fields = (
+        "close", "source_name", "definition_version", "industry_level", "payload_json",
+        "quality_status",
+    )
+    old = json.loads(record["existing_payload_json"])
+    new = json.loads(record["incoming_payload_json"])
+    if json.loads(_conflict_evidence(row, fields)) != old:
+        raise ValueError(f"Choice archive changed for {day}")
+    for response in (old, new):
+        close = response["close"]
+        if not isinstance(close, str) or response != {
+            "close": close,
+            "source_name": source,
+            "definition_version": definition,
+            "industry_level": level,
+            "quality_status": "ready",
+            "payload": {"close": close, "instrumentCode": code, "tradeDate": day},
+        }:
+            raise ValueError(f"Choice response mismatch for {day}")
+    # Restrict this one-off repair to the observed provisional/settled precision change.
+    a, b = Decimal(old["close"]), Decimal(new["close"])
+    if not (
+        a.is_finite() and b.is_finite() and a > 0 and b > 0
+        and a.as_tuple().exponent == -3 and b.as_tuple().exponent in (-1, -2)
+        and 0 < abs(a - b) < Decimal("0.01")
+    ):
+        raise ValueError(f"Unexpected Choice price difference for {day}")
+
+    window = datetime.fromisoformat(day + "T16:15:00").replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+    for stamp, early in ((row["imported_at"], True), (record["observed_at"], False)):
+        runs = db.execute(
+            """SELECT started_at,finished_at,status,message,error_code
+            FROM research_a_share_refresh_runs WHERE run_id LIKE 'a-share-%'
+            AND target_trade_date=? AND started_at<=? AND finished_at BETWEEN ? AND ?""",
+            (day, stamp, stamp, day + "T23:59:59.999999Z"),
+        ).fetchall()
+        if len(runs) != 1:
+            raise ValueError(f"Missing unique Choice refresh for {day}")
+        run = runs[0]
+        start = datetime.fromisoformat(run["started_at"])
+        observed = datetime.fromisoformat(stamp)
+        end = datetime.fromisoformat(run["finished_at"])
+        if (
+            run["status"] not in ("ready", "partial")
+            or run["error_code"]
+            or "801102.SWI" in (run["message"] or "")
+            or any(
+                t.tzinfo is None or t.astimezone(window.tzinfo).date() != window.date()
+                for t in (start, observed, end)
+            )
+            or not start <= observed <= end
+            or (end >= window if early else start < window)
+        ):
+            raise ValueError(f"Unconfirmed Choice refresh window for {day}")
+    return day, old["close"], new["close"]
+
+
+def repair_premature_choice_closes(
+    conflict_ids: tuple[int, ...], *, dry_run: bool = True
+) -> dict[int, tuple[str, str, str]]:
+    """Offline after backup. Preview/verify all selected conflicts before changing any row."""
+    from app.database_connection import read_only_connection
+
+    if not isinstance(dry_run, bool):
+        raise ValueError("Expected explicit dry_run boolean")
+    if not conflict_ids or len(set(conflict_ids)) != len(conflict_ids):
+        raise ValueError("Select distinct Choice price conflicts")
+    with read_only_connection() if dry_run else connection() as db:
+        db.execute("BEGIN" if dry_run else "BEGIN IMMEDIATE")
+        verified = {key: _verified_choice_close(db, key) for key in conflict_ids}
+        if not dry_run:
+            for key, (day, old, new) in verified.items():
+                updated = db.execute(
+                    """UPDATE research_a_share_price_history
+                    SET close=?,payload_json=json_set(payload_json, '$.close', ?)
+                    WHERE instrument_code='801102.SWI' AND trade_date=? AND close=?""",
+                    (new, new, day, old),
+                )
+                marked = db.execute(
+                    """UPDATE research_a_share_archive_conflicts
+                    SET reason='premature_close_corrected'
+                    WHERE id=? AND reason='natural_key_conflict'""",
+                    (key,),
+                )
+                if updated.rowcount != 1 or marked.rowcount != 1:
+                    raise ValueError(f"Choice correction failed for {day}")
+        return verified
+
+
 def archive_a_share_audit() -> dict[str, Any]:
     with connection() as db:
         result: dict[str, Any] = {"market": {}, "prices": {}}
@@ -626,7 +748,8 @@ def write_dashboard(
         for dataset, module in modules.items():
             meta = module.meta
             existing = db.execute(
-                "SELECT payload_json,status FROM research_a_share_dataset_snapshots WHERE dataset=?",
+                "SELECT payload_json,status FROM research_a_share_dataset_snapshots "
+                "WHERE dataset=?",
                 (dataset,),
             ).fetchone()
             if (
@@ -705,7 +828,11 @@ def write_dashboard(
                         ),
                     )
         breadth = dashboard.breadth.data
-        if not retain_closed_snapshots and breadth is not None and getattr(breadth, "trade_date", None):
+        if (
+            not retain_closed_snapshots
+            and breadth is not None
+            and getattr(breadth, "trade_date", None)
+        ):
             observed = breadth.trade_date.isoformat()
             payload = {
                 "up": breadth.up,
@@ -886,6 +1013,18 @@ def read_dashboard() -> AShareDashboardResponse | None:
         archive_rows = db.execute(
             "SELECT * FROM research_a_share_market_archive ORDER BY trade_date"
         ).fetchall()
+        disputed_down = {
+            row["natural_key"]
+            for row in db.execute(
+                """SELECT natural_key FROM research_a_share_archive_conflicts
+                WHERE table_name='market' AND reason='natural_key_conflict'
+                AND CASE WHEN json_valid(existing_payload_json)
+                    AND json_valid(incoming_payload_json)
+                    THEN json_extract(existing_payload_json,'$.limit_down')
+                      IS NOT json_extract(incoming_payload_json,'$.limit_down')
+                    ELSE 1 END"""
+            )
+        }
         price_rows = db.execute(
             """SELECT instrument_code,trade_date,close,source_name,quality_status
             FROM research_a_share_price_history
@@ -943,7 +1082,9 @@ def read_dashboard() -> AShareDashboardResponse | None:
             item = by_date[row["trade_date"]]
             item["totalAmountYuan"] = row["amount_yuan"]
             item["allALimitUp"] = row["limit_up"]
-            item["allALimitDown"] = row["limit_down"]
+            item["allALimitDown"] = (
+                None if f"all_a:{row['trade_date']}" in disputed_down else row["limit_down"]
+            )
             item["source"] = _display_source(row["source_name"])
 
     market_history = [by_date[key] for key in sorted(by_date)]
@@ -1156,6 +1297,32 @@ def summarize_stock_pool(payload: dict[str, Any]) -> dict[str, Any]:
     return _attach_default_stock_pool_baskets(payload)
 
 
+def read_industry_comparison_inputs(
+    db: sqlite3.Connection, start: str, end: str
+) -> tuple[list[dict[str, Any]], list[sqlite3.Row], list[sqlite3.Row]] | None:
+    """Use the stock pool caller's connection for the entire comparison window."""
+    membership = db.execute(
+        "SELECT payload_json FROM research_a_share_dataset_snapshots WHERE dataset='memberships'"
+    ).fetchone()
+    if not membership:
+        return None
+    members = json.loads(membership[0])
+    benchmarks = db.execute(
+        """SELECT instrument_code,trade_date,close,quality_status
+           FROM research_a_share_price_history
+           WHERE instrument_code LIKE '%.SWI' AND trade_date BETWEEN ? AND ?""",
+        (start, end),
+    ).fetchall()
+    if not benchmarks:
+        return None
+    stocks = db.execute(
+        """SELECT entity_code,observed_at,payload_json FROM research_a_share_history
+           WHERE dataset='stock' AND observed_at BETWEEN ? AND ?""",
+        (start, end),
+    ).fetchall()
+    return members, benchmarks, stocks
+
+
 def read_stock_pool(extra_codes: list[str] | None = None) -> dict[str, Any]:
     # Configuration is independent of collection; edits never advance quote time.
     with connection() as db:
@@ -1213,7 +1380,11 @@ def read_stock_pool(extra_codes: list[str] | None = None) -> dict[str, Any]:
     from app.research_stock_comparison import add_industry_comparisons
 
     with connection() as db:
-        add_industry_comparisons(db, payload["stocks"] + payload["focusStocks"], payload.get("meta", {}).get("report_date"))
+        add_industry_comparisons(
+            db,
+            payload["stocks"] + payload["focusStocks"],
+            payload.get("meta", {}).get("report_date"),
+        )
     return summarize_stock_pool(payload)
 
 
@@ -1255,6 +1426,108 @@ def read_dataset(dataset: str) -> Any:
             (dataset,),
         ).fetchone()
     return json.loads(row["payload_json"]) if row and row["payload_json"] else None
+
+
+def read_security_item(dataset: str, symbol: str) -> dict[str, Any] | None:
+    """Read one exact instrument with the metadata of the same published batch."""
+    from app.database_connection import read_only_connection
+
+    if dataset in {"stocks", "memberships"}:
+        items, key = "$", "$.securityCode"
+    elif dataset == "stock_pool":
+        items, key = "$.stocks", "$.code"
+    elif dataset in {
+        "market_detail_us", "market_detail_global", "market_detail_crypto", "market_detail_gold"
+    }:
+        items, key = "$.rows", "$.symbol"
+    else:
+        raise ValueError("Unsupported instrument dataset")
+    with read_only_connection() as db:
+        row = db.execute(
+            """SELECT s.source, s.status, s.fetched_at, s.observed_at, i.value AS item
+               FROM research_a_share_dataset_snapshots AS s, json_each(s.payload_json, ?) AS i
+               WHERE s.dataset=? AND json_extract(i.value, ?)=? LIMIT 1""",
+            (items, dataset, key, symbol),
+        ).fetchone()
+    if not row:
+        return None
+    return {**dict(row), "item": json.loads(row["item"], parse_float=Decimal)}
+
+
+def retire_crypto_quote(row_id: str, symbol: str) -> tuple[int, int]:
+    """Offline maintenance after backup. Keep raw files, audit records and collection times."""
+    from app.research_provider_market_detail import MARKET_SYMBOLS
+
+    if (
+        not row_id.startswith("crypto-")
+        or not symbol.endswith("-USD")
+        or row_id in MARKET_SYMBOLS["crypto"]
+        or any(symbol in quotes.values() for quotes in MARKET_SYMBOLS.values())
+    ):
+        raise ValueError("Expected a discontinued crypto quote")
+    with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute(
+            "SELECT payload_json FROM research_a_share_dataset_snapshots "
+            "WHERE dataset='market_detail_crypto'"
+        ).fetchone()
+        if not current:
+            raise ValueError("Missing crypto snapshot")
+        snapshot = json.loads(current["payload_json"])
+        matches = [
+            (index, row)
+            for index, row in enumerate(snapshot["rows"])
+            if row["id"] == row_id or row["symbol"] == symbol
+        ]
+        if len(matches) != 1:
+            raise ValueError("Expected exactly one matching crypto quote")
+        index, quote = matches[0]
+        if (quote["id"], quote["symbol"], quote["source"]) != (row_id, symbol, "Yahoo Finance"):
+            raise ValueError("Crypto quote identity mismatch")
+        db.execute(
+            "UPDATE research_a_share_dataset_snapshots "
+            "SET payload_json=json_remove(payload_json, ?) "
+            "WHERE dataset='market_detail_crypto'",
+            (f"$.rows[{index}]",),
+        )
+        removed = db.execute(
+            "DELETE FROM research_a_share_history WHERE dataset='market_price' AND entity_code=?",
+            (f"Yahoo Finance:{symbol}",),
+        ).rowcount
+        return len(snapshot["rows"]) - 1, removed
+
+
+def read_yahoo_market_prices(db: sqlite3.Connection, symbol: str) -> list[sqlite3.Row]:
+    """Include one extra row so the caller can reject a truncated seasonality history."""
+    return db.execute(
+        "SELECT observed_at,payload_json FROM research_a_share_history "
+        "WHERE dataset='market_price' AND entity_code=? ORDER BY observed_at LIMIT 40001",
+        ("Yahoo Finance:" + symbol,),
+    ).fetchall()
+
+
+def read_recent_market_closes(symbol: str, currency: str | None, through: str, *, limit: int = 300):
+    """Return native, unadjusted daily prices from one instrument and currency only."""
+    from app.database_connection import read_only_connection
+
+    with read_only_connection() as db:
+        rows = db.execute(
+            """SELECT observed_at,payload_json FROM research_a_share_history
+               WHERE dataset='market_price' AND entity_code=? AND observed_at<=?
+               ORDER BY observed_at DESC LIMIT ?""",
+            ("Yahoo Finance:" + symbol, through, limit),
+        ).fetchall()
+    points = []
+    for day, data in reversed(rows):
+        raw = json.loads(data)
+        if (
+            raw.get("symbol") == symbol
+            and raw.get("source") == "Yahoo Finance"
+            and raw.get("currency") == currency
+            and raw.get("close") is not None
+        ):
+            points.append((day, Decimal(str(raw["close"]))))
+    return points
 
 
 def read_us_price_history(symbol: str) -> list[dict[str, str]]:
@@ -1344,9 +1617,12 @@ def write_history_points(
     *,
     source: str,
     db: sqlite3.Connection | None = None,
+    fetched_at: str | None = None,
 ) -> None:
     """Upsert a validated historical series in a single SQLite transaction."""
-    now = _now()
+    now = fetched_at or _now()
+    if fetched_at and datetime.fromisoformat(fetched_at).tzinfo is None:
+        raise ValueError("history capture requires a timezone")
     with nullcontext(db) if db is not None else connection() as db:
         for observed_at, entity_code, payload in points:
             db.execute(
@@ -1365,6 +1641,42 @@ def write_history_points(
                     run_id,
                 ),
             )
+
+
+def publish_new_market_rows(run_id: str, rows: list[AShareIndexSnapshot]) -> None:
+    """Add missing layout instruments and their histories to the current snapshot atomically."""
+    with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        snapshot = db.execute(
+            "SELECT payload_json, source, observed_at, status "
+            "FROM research_a_share_dataset_snapshots WHERE dataset='market_detail'"
+        ).fetchone()
+        if snapshot is None:
+            return
+        quotes = {row["code"]: row for row in json.loads(snapshot["payload_json"] or "[]")}
+        for row in rows:
+            if row.code in quotes:
+                continue
+            quotes[row.code] = row.model_dump(mode="json", by_alias=True)
+            write_history_points(
+                run_id,
+                "index",
+                [
+                    (p.observed_at.isoformat(), row.code, p.model_dump(mode="json", by_alias=True))
+                    for p in row.history
+                ],
+                source=row.history[-1].source_name or snapshot["source"],
+                db=db,
+            )
+        write_dataset(
+            "market_detail",
+            list(quotes.values()),
+            source=snapshot["source"],
+            run_id=run_id,
+            observed_at=snapshot["observed_at"],
+            status=snapshot["status"],
+            db=db,
+        )
 
 
 def publish_refresh(
@@ -1387,7 +1699,8 @@ def publish_refresh(
         if retain_closed_snapshots:
             ready = {row["dataset"] for row in db.execute(
                 "SELECT dataset FROM research_a_share_dataset_snapshots "
-                "WHERE dataset IN ('stock_pool','stocks') AND status='ready' AND payload_json IS NOT NULL"
+                "WHERE dataset IN ('stock_pool','stocks') AND status='ready' "
+                "AND payload_json IS NOT NULL"
             )}
         if "stock_pool" not in ready:
             write_stock_pool(run_id, pool, db=db, market="CN")
@@ -1435,7 +1748,9 @@ def read_tracked_codes() -> list[str]:
     )
 
 
-def read_stored_stock_histories(codes: list[str], *, limit_per_code=300) -> dict[str, list[AShareIndexHistoryPoint]]:
+def read_stored_stock_histories(
+    codes: list[str], *, limit_per_code=300, qfq_only: bool = False
+) -> dict[str, list[AShareIndexHistoryPoint]]:
     if not codes:
         return {}
     placeholders = ",".join("?" for _ in codes)
@@ -1447,9 +1762,11 @@ def read_stored_stock_histories(codes: list[str], *, limit_per_code=300) -> dict
                 SELECT entity_code,observed_at,payload_json,
                 ROW_NUMBER() OVER(PARTITION BY entity_code ORDER BY observed_at DESC) AS rank
                 FROM research_a_share_history WHERE dataset='stock'
-                AND entity_code IN ({placeholders})) WHERE rank<=?
+                AND entity_code IN ({placeholders})
+                AND (?=0 OR json_extract(payload_json, '$.priceAdjustment')='qfq'))
+                WHERE rank<=?
                 ORDER BY entity_code,observed_at""",
-            [*codes, max(1, min(int(limit_per_code), 5000))],
+            [*codes, int(qfq_only), max(1, min(int(limit_per_code), 5000))],
         ).fetchall()
     result: dict[str, list[AShareIndexHistoryPoint]] = {}
     for row in rows:
@@ -1473,8 +1790,10 @@ def read_theme_amount_history() -> list[tuple[str, str, dict[str, Any]]]:
             """SELECT observed_at,entity_code,payload_json FROM research_a_share_history
             WHERE dataset IN ('theme_amount','theme_amount_public') AND observed_at IN (
                 SELECT DISTINCT observed_at FROM research_a_share_history
-                WHERE dataset IN ('theme_amount','theme_amount_public') ORDER BY observed_at DESC LIMIT 1500)
-            ORDER BY observed_at,entity_code,CASE dataset WHEN 'theme_amount_public' THEN 0 ELSE 1 END"""
+                WHERE dataset IN ('theme_amount','theme_amount_public')
+                ORDER BY observed_at DESC LIMIT 1500)
+            ORDER BY observed_at,entity_code,
+                     CASE dataset WHEN 'theme_amount_public' THEN 0 ELSE 1 END"""
         ).fetchall()
     return [(r["observed_at"], r["entity_code"], json.loads(r["payload_json"])) for r in rows]
 
@@ -1500,7 +1819,9 @@ def read_stock_detail(code: str) -> dict[str, Any]:
 
 
 def read_index_history(code: str) -> list[dict[str, Any]]:
-    with connection() as db:
+    from app.database_connection import read_only_connection
+
+    with read_only_connection() as db:
         rows = db.execute(
             (
                 "SELECT observed_at,payload_json FROM research_a_share_history WHERE dataset="
@@ -1544,5 +1865,8 @@ def read_crowding_market_history() -> dict[str, list[dict[str, Any]]]:
 
 def read_theme_market_amounts():
     with connection() as db:
-        rows = db.execute("SELECT trade_date,amount_yuan FROM research_a_share_market_archive WHERE universe_key='all_a' AND quality_status<>'conflict' AND amount_yuan IS NOT NULL").fetchall()
+        rows = db.execute(
+            "SELECT trade_date,amount_yuan FROM research_a_share_market_archive "
+            "WHERE universe_key='all_a' AND quality_status<>'conflict' AND amount_yuan IS NOT NULL"
+        ).fetchall()
     return [(r["trade_date"], "__market__", {"amountYuan":r["amount_yuan"]}) for r in rows]

@@ -42,7 +42,8 @@ def valuation_specs():
             id="us_price_" + key,
             name=name,
             url="https://query1.finance.yahoo.com/v8/finance/chart/" + symbol,
-            kind="yahoo",
+            kind="market_archive" if symbol in {"^NDX", "^DJI"} else "yahoo",
+            symbol=symbol,
             params={"range": "10y", "interval": "1d"},
         )
         for key, name, symbol in US_INDICES
@@ -202,10 +203,11 @@ def parse_russell(content, target="Russell 2000"):
 CHOICE_CHILD = r"""
 import json,sys,pandas as pd
 from EmQuantAPI import c
+from choice_usage import measured
 try:
     login=c.start()
     if login.ErrorCode: raise RuntimeError('Choice login:'+str(login.ErrorCode))
-    result=c.csd(
+    result=measured(c, "csd", "global.shenwan" if sys.argv[4]=="3" else "global.valuations",
         sys.argv[3],
         'CLOSE,PETTM,PELYR,PBMRQ,PSTTM,PCFTTM,DIVIDENDYIELDTTM',sys.argv[1],sys.argv[2],
         'Period='+sys.argv[4]+',AdjustFlag=1,Order=1,Market=CNSESH,FillData=0,'
@@ -364,9 +366,13 @@ def choice_window_start(old, due, end):
 
 def choice_source_due(document, now):
     attempt = document.get("attemptedAt")
-    retry_hours = 20 if "10001029" in document.get("error", "") else 1
     if attempt and document.get("status") != "ready":
-        if timedelta(0) <= now - datetime.fromisoformat(attempt) < timedelta(hours=retry_hours):
+        last = datetime.fromisoformat(attempt)
+        if "10001029" in (document.get("error") or ""):
+            zone = ZoneInfo("Asia/Shanghai")
+            if last.astimezone(zone).isocalendar()[:2] == now.astimezone(zone).isocalendar()[:2]:
+                return False
+        elif timedelta(0) <= now - last < timedelta(hours=1):
             return False
     fetched = document.get("fetchedAt")
     local = now.astimezone(ZoneInfo("Asia/Shanghai"))
@@ -473,7 +479,9 @@ def build_valuation_charts(sources, market):
             prices = closing_prices(document)
             metrics = [
                 {
-                    **pair_with_prices(metric(document, key, label, key, unit), prices, shared=True),
+                    **pair_with_prices(
+                        metric(document, key, label, key, unit), prices, shared=True
+                    ),
                     "rankFrequency": "month",
                 }
                 for key, label, unit in (

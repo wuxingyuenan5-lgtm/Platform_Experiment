@@ -185,6 +185,41 @@ export function economicRegimes(growth: SeasonalPoint[], inflation: SeasonalPoin
       };
     });
 }
+/** Consecutive months only. A gap or flat boundary cannot establish a turn. */
+export function phaseHistory<T extends { month: string; regime: number }>(
+  rows: T[],
+  firstYear: number,
+  entriesOnly: boolean,
+  focus: number,
+  count = 4,
+) {
+  const previous = new Map(rows.map((row) => [row.month, row.regime]));
+  const usable = (value: number | undefined): value is number =>
+    value != null && value >= 0 && value < count;
+  const observations = rows.filter((row) => {
+    if (Number(row.month.slice(0, 4)) < firstYear || !usable(row.regime)) return false;
+    if (!entriesOnly) return true;
+    const before = previous.get(shiftMonth(row.month, -1));
+    return usable(before) && before !== row.regime;
+  });
+  const frequencies = Array<number>(count).fill(0);
+  for (const row of observations) {
+    if (row.regime !== focus) continue;
+    const after = previous.get(shiftMonth(row.month, 1));
+    if (usable(after)) frequencies[after]++;
+  }
+  const latest = rows.at(-1);
+  let duration = 0;
+  if (latest && usable(latest.regime)) {
+    while (previous.get(shiftMonth(latest.month, -duration)) === latest.regime) duration++;
+  }
+  return {
+    observations,
+    frequencies,
+    transitions: frequencies.reduce((sum, n) => sum + n, 0),
+    duration,
+  };
+}
 export function monthReturn(
   prices: SeasonalPoint[],
   month: string,

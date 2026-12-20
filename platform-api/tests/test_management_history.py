@@ -1,8 +1,11 @@
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from threading import Barrier
 
 import pytest
 
+from app import management_history_repository as repository
 from app.database import connection, initialize_database
 from app.management_history import (
     advance_history,
@@ -10,6 +13,7 @@ from app.management_history import (
     history_for_projection,
     history_revisions,
     prepare_store,
+    prune_applied_changes,
     store,
 )
 
@@ -22,7 +26,7 @@ def seed_rate(db, account, at, rate):
 
 
 def test_private_json_roundtrip_and_mixed_history():
-    from app.management_history import _write_rows
+    from app.management_history_repository import _write_rows
 
     initialize_database()
     prepare_store()
@@ -123,6 +127,63 @@ def test_restored_source_is_detected_before_publishing():
         db.execute("UPDATE management_history_source SET generation='restored'")
     with pytest.raises(RuntimeError, match="restored or replaced"):
         advance_history()
+    with pytest.raises(RuntimeError, match="restored or replaced"):
+        prune_applied_changes()
+
+
+def test_concurrent_preparation_keeps_one_private_store_and_read_scope(monkeypatch):
+    initialize_database()
+    with connection() as source:
+        mode = source.execute("PRAGMA journal_mode").fetchone()[0]
+    gate = Barrier(2, timeout=10)
+    original = repository.read_initial_snapshot
+
+    def read_snapshot():
+        snapshot = original()
+        gate.wait()
+        return snapshot
+
+    monkeypatch.setattr(repository, "read_initial_snapshot", read_snapshot)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = [pool.submit(prepare_store) for _ in range(2)]
+        for task in tasks:
+            task.result(timeout=15)
+    source_path = history_revisions()[0]
+    with history_for_projection(), history_connection() as view:
+        assert history_revisions()[0] != source_path
+        assert view.execute("SELECT count(*) FROM management_history_state").fetchone()[0] == 1
+        assert view.execute("PRAGMA query_only").fetchone()[0] == 1
+        assert [r[1] for r in view.execute("PRAGMA database_list")] == ["main", "temp"]
+    assert history_revisions()[0] == source_path
+    with history_connection() as source:
+        assert source.execute("PRAGMA journal_mode").fetchone()[0] == mode
+        assert source.execute("PRAGMA query_only").fetchone()[0] == 1
+
+
+def test_failed_replay_rolls_back_rows_and_cursor_together():
+    initialize_database()
+    prepare_store()
+    assert advance_history().phase == "ready"
+    state, _ = repository.read_progress()
+    with connection() as source:
+        account = source.execute("SELECT id FROM accounts LIMIT 1").fetchone()[0]
+        seed_rate(source, account, "2026-12-01T01:00:00Z", "88888.123400")
+    with store() as db:
+        db.execute(
+            "CREATE TRIGGER stop_cursor BEFORE UPDATE OF cursor ON management_history_state "
+            "BEGIN SELECT RAISE(ABORT, 'reject cursor'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="reject cursor"):
+        advance_history()
+    assert repository.read_progress()[0]["cursor"] == state["cursor"]
+    with store() as db:
+        assert db.execute("SELECT count(*) FROM account_valuation_rates").fetchone()[0] == 0
+        db.execute("DROP TRIGGER stop_cursor")
+    assert advance_history().phase == "ready"
+    with store(read_only=True) as db:
+        assert db.execute("SELECT usd_rate FROM account_valuation_rates").fetchone()[0] == (
+            "88888.123400"
+        )
 
 
 def test_cross_revision_marks_only_the_affected_reporting_days():

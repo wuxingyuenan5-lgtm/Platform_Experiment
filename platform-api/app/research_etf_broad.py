@@ -90,6 +90,7 @@ def quality_snapshot(catalog, rows, market_docs, fund_docs, listing_dates, failu
         quotes = {r["date"]: r for r in market.get("rows", [])}
         fund = fund_docs.get(code, {})
         cash = {r["date"]: r for r in fund.get("rows", [])}
+        close = quotes.get(day, {})
         members.append(
             {
                 "code": code,
@@ -103,6 +104,14 @@ def quality_snapshot(catalog, rows, market_docs, fund_docs, listing_dates, failu
                 "sourceUrl": market.get("sourceUrl"),
                 "sourceRetrievedAt": market.get("retrievedAt"),
                 "sourceError": failed.get(symbol) or failed.get(code),
+                **(
+                    {
+                        "primarySourceUrl": close["primarySourceUrl"],
+                        "sourceSha256": close.get("sourceSha256"),
+                    }
+                    if close.get("primarySourceUrl") and failed.get(symbol)
+                    else {}
+                ),
             }
         )
     return {

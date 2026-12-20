@@ -113,7 +113,8 @@ def read_liquidity_lens():
     sources = {}
     for key, *_ in SPECS:
         try:
-            sources[key] = read_local_json(f"public/v1/macro/series/{key}.json")
+            series_id = "cboe_vix_close" if key == "vix" else key
+            sources[key] = read_local_json(f"public/v1/macro/series/{series_id}.json")
         except ResearchProviderError:
             sources[key] = {}
     return build_lens(sources)

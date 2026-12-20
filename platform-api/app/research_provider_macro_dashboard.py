@@ -70,7 +70,9 @@ class MacroDashboardResponse(ResearchApiModel):
                 for key, value in self.groups.items()
                 if key in selected
             },
-            "option_distribution": self.option_distribution if "optionDistribution" in selected else {},
+            "option_distribution": (
+                self.option_distribution if "optionDistribution" in selected else {}
+            ),
             "option_exposure": self.option_exposure if "optionExposure" in selected else {},
         })
 
@@ -97,6 +99,9 @@ class MacroDashboardResponse(ResearchApiModel):
                 continue  # Expired contracts are historical observations, not a current feed.
             for series in group:
                 if series.status in {"error", "no_data"}:
+                    continue
+                if group_id == "halvingCycles" and "closed_cycle" in series.quality_flags:
+                    # A completed cycle has a fixed end date. Preserve its producer status.
                     continue
                 if series.series_id.startswith("okx_usdt_cny_") and (
                     series.retrieved_at is None or now - series.retrieved_at > timedelta(hours=12)
@@ -164,7 +169,9 @@ class DashboardGroupReader:
         revision = local_json_revision(self.path)
         if revision is None or revision != self.revision or self.document is None:
             document = read_local_json(self.path)
-            if document.get("schemaVersion") != "1.0" or not any(document.get("groups", {}).values()):
+            if document.get("schemaVersion") != "1.0" or not any(
+                document.get("groups", {}).values()
+            ):
                 raise ResearchProviderError(self.domain + "_dashboard_invalid_artifact")
             self.document, self.revision = document, revision
         key = tuple(sorted(set(groups.split(","))))
@@ -173,9 +180,16 @@ class DashboardGroupReader:
             value = cached[1]
         else:
             document = self.document
-            selected = {**document, "groups": {k:v for k,v in document["groups"].items() if k in key},
-                "optionDistribution": document.get("optionDistribution", {}) if "optionDistribution" in key else {},
-                "optionExposure": document.get("optionExposure", {}) if "optionExposure" in key else {}}
+            selected = {
+                **document,
+                "groups": {k: v for k, v in document["groups"].items() if k in key},
+                "optionDistribution": (
+                    document.get("optionDistribution", {}) if "optionDistribution" in key else {}
+                ),
+                "optionExposure": (
+                    document.get("optionExposure", {}) if "optionExposure" in key else {}
+                ),
+            }
             value = MacroDashboardResponse.model_validate(selected)
             self.views[key] = (revision, value)
         self.views.move_to_end(key)
@@ -201,7 +215,11 @@ def _load_actual_inflation_momentum() -> list[MacroDashboardSeries]:
             )
         except ResearchProviderError:
             continue
-        if source.source_series_id != symbol or source.frequency != "monthly" or source.unit != "index":
+        if (
+            source.source_series_id != symbol
+            or source.frequency != "monthly"
+            or source.unit != "index"
+        ):
             continue
         observations = []
         previous_month = None

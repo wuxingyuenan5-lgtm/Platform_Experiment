@@ -51,7 +51,7 @@
         <button type="button" @click="navigate(-1)"
           >‹ {{ mode === 'week' ? '前七天' : '上月' }}</button
         >
-        <button type="button" @click="anchor = today">{{
+        <button type="button" @click="anchor = null">{{
           mode === 'week' ? '回到今天' : '本月'
         }}</button>
         <button type="button" @click="navigate(1)"
@@ -149,7 +149,16 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+  import {
+    computed,
+    onActivated,
+    onBeforeUnmount,
+    onDeactivated,
+    onMounted,
+    ref,
+    shallowRef,
+    watch,
+  } from 'vue';
   import {
     getMacroCalendar,
     type MacroCalendarResponse,
@@ -170,7 +179,27 @@
     hour12: false,
     timeZone,
   });
-  const today = beijingDay.format(new Date());
+  const today = ref(beijingDay.format(new Date()));
+  let midnightTimer: number | undefined;
+  function syncDay() {
+    window.clearTimeout(midnightTimer);
+    if (document.visibilityState === 'hidden') return;
+    const now = new Date();
+    today.value = beijingDay.format(now);
+    const midnight = Date.parse(shiftCalendarDay(today.value, 1) + 'T00:00:00+08:00');
+    midnightTimer = window.setTimeout(syncDay, midnight - now.getTime());
+  }
+  function startClock() {
+    document.addEventListener('visibilitychange', syncDay);
+    syncDay();
+  }
+  function stopClock() {
+    document.removeEventListener('visibilitychange', syncDay);
+    window.clearTimeout(midnightTimer);
+  }
+  onMounted(startClock);
+  onActivated(startClock);
+  onDeactivated(stopClock);
   const weekday = (day: string) => shortWeekday.format(new Date(day + 'T00:00:00Z'));
   const shortDate = (day: string) => day.slice(5).replace('-', '/');
   function calendarValue(value: string | number | null | undefined) {
@@ -185,7 +214,8 @@
   }
 
   const mode = useResearchViewState<'week' | 'month'>('economic-calendar-range-mode', 'week');
-  const anchor = useResearchViewState('economic-calendar-range-anchor', today);
+  // Persist manual navigation only. Returning to this workspace tomorrow should follow Beijing time.
+  const anchor = useResearchViewState<string | null>('economic-calendar-range-anchor', null);
   const region = useResearchViewState('economic-calendar-region', 'cn-us');
   const customRegions = useResearchViewState<string[]>('economic-calendar-custom-regions', [
     '中国',
@@ -202,7 +232,7 @@
   const failed = ref(false);
   let ongoing: AbortController | null = null;
 
-  const windows = computed(() => calendarWindows(mode.value, anchor.value));
+  const windows = computed(() => calendarWindows(mode.value, anchor.value ?? today.value));
   const range = computed(() => ({
     start: windows.value[0].start,
     end: windows.value.at(-1)!.end,
@@ -293,11 +323,14 @@
     return snapshot.value?.stale ? '当前显示最近取得的事件。' : '';
   });
   function navigate(direction: number) {
-    if (mode.value === 'week') anchor.value = shiftCalendarDay(anchor.value, direction * 7);
-    else {
+    if (mode.value === 'week') {
+      const next = shiftCalendarDay(range.value.start, direction * 7);
+      anchor.value = next === today.value ? null : next;
+    } else {
       const date = new Date(range.value.start + 'T00:00:00Z');
       date.setUTCMonth(date.getUTCMonth() + direction);
-      anchor.value = date.toISOString().slice(0, 10);
+      const next = date.toISOString().slice(0, 10);
+      anchor.value = next.slice(0, 7) === today.value.slice(0, 7) ? null : next;
     }
   }
   async function load() {
@@ -361,6 +394,7 @@
     { immediate: true },
   );
   onBeforeUnmount(() => {
+    stopClock();
     ongoing?.abort();
     ongoing = null;
   });

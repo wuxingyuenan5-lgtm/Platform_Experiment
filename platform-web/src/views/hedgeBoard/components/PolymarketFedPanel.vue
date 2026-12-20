@@ -43,10 +43,12 @@
         </button>
       </div>
       <p
-        v-if="feed?.fomcStatus === 'stale' || meeting.status === 'stale'"
+        v-if="meeting.status === 'stale' || (!meeting.closed && feed?.fomcStatus === 'stale')"
         class="object-source"
         role="status"
-        >历史数据待更新</p
+        >历史数据待更新{{
+          lastObservation ? ' · 最近观测 ' + lastObservation + ' 北京时间' : ''
+        }}</p
       >
     </template>
     <div
@@ -66,21 +68,31 @@
           rel="noopener noreferrer"
           >Polymarket 市场 ↗</a
         >
-        <span v-if="observedAt">更新 {{ observedAt }} 北京时间</span>
+        <span v-if="updatedAt">报价更新 {{ updatedAt }} 北京时间</span>
       </footer>
     </template>
   </div>
 </template>
 <script setup lang="ts">
-  import { computed, nextTick, onMounted, ref, watch, type Ref } from 'vue';
+  import {
+    computed,
+    nextTick,
+    onBeforeUnmount,
+    onMounted,
+    ref,
+    shallowRef,
+    watch,
+    type Ref,
+  } from 'vue';
   import type { EChartsOption } from 'echarts';
   import { getMacroExpectations, type MacroExpectationResponse } from '@/api/hedgeResearch';
   import { useECharts } from '@/hooks/web/useECharts';
   import { useResearchViewState } from '../composables/researchWorkspace';
+  import { formatTime, probabilityValue } from '../macro/probabilityHistory';
 
   const loading = ref(true);
   const error = ref('');
-  const feed = ref<MacroExpectationResponse | null>(null);
+  const feed = shallowRef<MacroExpectationResponse | null>(null);
   const selectedId = useResearchViewState('fomc-path:meeting', '');
   const selectedDays = useResearchViewState('fomc-path:days', 0);
   const hidden = ref(new Set<string>());
@@ -115,41 +127,38 @@
       hidden.value = new Set();
     },
   );
-  const observedAt = computed(() => {
+  const updatedAt = computed(() => {
     const time = Date.parse(meeting.value?.updatedAt || '');
-    return Number.isFinite(time)
-      ? new Date(time).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
-      : '';
+    return Number.isFinite(time) ? formatTime(time) : '';
   });
-  const lines = computed(() => {
-    const inputs = meeting.value?.outcomes ?? [];
-    const lastSeen = inputs.reduce(
-      (last, line) =>
-        line.history.reduce(
-          (latest, point) => Math.max(latest, Date.parse(point.observedAt) || -Infinity),
-          last,
-        ),
-      -Infinity,
-    );
-    const cutoff = selectedDays.value ? lastSeen - selectedDays.value * 86400000 : -Infinity;
-    return inputs
+  const histories = computed(() =>
+    (meeting.value?.outcomes ?? [])
       .map((line) => {
         const [name, color] = outcomes[line.label] ?? [line.label, '#7387a0'];
         const data = line.history
           .flatMap((point) => {
             const time = Date.parse(point.observedAt);
-            const value = Number(point.probability);
-            return Number.isFinite(time) &&
-              time >= cutoff &&
-              String(point.probability).trim() &&
-              Number.isFinite(value)
-              ? [[time, value]]
-              : [];
+            const value = probabilityValue(point.probability);
+            return Number.isFinite(time) && value !== null ? [[time, value]] : [];
           })
           .sort(([a], [b]) => a - b);
         return { id: line.id, name, color, probability: line.probability, data };
       })
-      .sort((a, b) => b.probability - a.probability);
+      .sort((a, b) => b.probability - a.probability),
+  );
+  const lastSeen = computed(() =>
+    Math.max(...histories.value.map((line) => line.data.at(-1)?.[0] ?? -Infinity)),
+  );
+  const lastObservation = computed(() =>
+    Number.isFinite(lastSeen.value) ? formatTime(lastSeen.value) : '',
+  );
+  const lines = computed(() => {
+    if (!selectedDays.value) return histories.value;
+    const cutoff = lastSeen.value - selectedDays.value * 86400000;
+    return histories.value.map((line) => ({
+      ...line,
+      data: line.data.filter(([time]) => time >= cutoff),
+    }));
   });
   const hasHistory = computed(() => lines.value.some((line) => line.data.length > 0));
   const chartHost = ref<HTMLDivElement | null>(null);
@@ -175,7 +184,7 @@
                 marker?: string;
               }>;
               if (!items[0]?.data) return '';
-              const date = new Date(items[0].data[0]).toISOString().slice(0, 10);
+              const date = formatTime(items[0].data[0]) + ' 北京时间';
               return [
                 date,
                 ...items
@@ -214,19 +223,29 @@
     { flush: 'post' },
   );
   function pct(value: number) {
-    if (!Number.isFinite(value)) return '—';
-    return value > 0 && value < 1 ? value.toFixed(2) + '%' : value.toFixed(1) + '%';
+    const parsed = probabilityValue(value);
+    if (parsed === null) return '—';
+    return parsed.toFixed(parsed > 0 && parsed < 1 ? 2 : 1) + '%';
   }
   function toggle(id: string) {
     const next = new Set(hidden.value);
     next.has(id) ? next.delete(id) : next.add(id);
     hidden.value = next;
   }
+  const controller = new AbortController();
+  onBeforeUnmount(() => controller.abort());
   onMounted(async () => {
     try {
-      feed.value = await getMacroExpectations();
+      const result = await getMacroExpectations({ signal: controller.signal, includeFomc: true });
+      if (controller.signal.aborted) return;
+      if (
+        result.fomcStatus === 'error' ||
+        (result.status === 'error' && !result.fomcMeetings?.length)
+      )
+        error.value = '会议概率读取失败';
+      else feed.value = result;
     } catch {
-      error.value = '会议概率读取失败';
+      if (!controller.signal.aborted) error.value = '会议概率读取失败';
     } finally {
       loading.value = false;
     }
@@ -269,7 +288,7 @@
   }
 
   .outcomes button[aria-pressed='false'] {
-    background: white;
+    background: var(--strategy-surface, #fff);
     color: var(--strategy-text-3);
   }
 

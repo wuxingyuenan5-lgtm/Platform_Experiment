@@ -231,6 +231,105 @@ def parse_market(rows, closed_before):
     return result
 
 
+_QUOTE_LINES = re.compile(r'v_((?:sh|sz)\d{6})="([^"\r\n]*)";')
+
+
+def _tencent_close(symbol, raw, day):
+    fields = raw.split("~")
+    if len(fields) < 38 or fields[2] != symbol[2:]:
+        return None
+    try:
+        observed = datetime.strptime(fields[30], "%Y%m%d%H%M%S")
+        price, lots, yuan = fields[35].split("/")
+        close, volume, amount = number(fields[3]), number(lots), number(yuan)
+        if (
+            observed.date().isoformat() != day
+            or observed.time() < time(15)
+            or close <= 0
+            or close != number(price)
+            or volume != number(fields[36])
+            or volume != volume.to_integral_value()
+            or min(volume, amount) < 0
+            or (volume == 0) != (amount == 0)
+            or abs(amount - number(fields[37]) * 10000) > 10000
+        ):
+            return None
+    except (InvalidOperation, ValueError):
+        return None
+    return {
+        "date": day,
+        "close": str(close),
+        "amount": str(amount),
+        "volume": str(volume * 100),
+        "quoteObservedAt": observed.replace(tzinfo=CHINA).isoformat(),
+    }
+
+
+def repair_archived_basket_quotes(symbols, day, *, quote_sha256=None):
+    """Recover absent daily basket closes from a verified local Tencent receipt only."""
+    from app.research_etf_observation import LIVE_SYMBOLS
+
+    pending = set(symbols) & set(LIVE_SYMBOLS[1:])
+    if not pending:
+        return set()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise ValueError("Invalid ETF session")
+    try:
+        history = read_local_json(f"history/research/etf-observation/{day}.json")
+        # Older observations predate the digest link. Only replay them by explicit SHA.
+        digest = history.get("quoteSha256") or quote_sha256
+        if not digest:
+            return set()
+        if not re.fullmatch(r"[0-9a-f]{64}", digest) or quote_sha256 not in (None, digest):
+            raise ValueError("Invalid ETF quote digest")
+        doc = read_local_json(f"raw/research/etf-observation/quotes/{digest}.json")
+        retrieved = datetime.fromisoformat(doc["observedAt"])
+        lines = _QUOTE_LINES.findall(doc["body"])
+        if (
+            doc["sourceUrl"] != TENCENT_DAILY_QUOTE + ",".join(LIVE_SYMBOLS)
+            or doc["encoding"] != "gbk"
+            or doc["sha256"] != digest
+            or hashlib.sha256(doc["body"].encode("gbk")).hexdigest() != digest
+            or history["observationDate"] != day
+            or history["retrievedAt"] != doc["observedAt"]
+            or retrieved.tzinfo is None
+            or retrieved > datetime.now(UTC)
+            or len(lines) != len(LIVE_SYMBOLS)
+            or {s for s, _ in lines} != set(LIVE_SYMBOLS)
+        ):
+            raise ValueError("ETF quote archive does not match its receipt")
+    except (ResearchProviderError, KeyError, TypeError, ValueError) as exc:
+        logging.getLogger(__name__).warning("ETF quote archive %s: %s", day, exc)
+        return set()
+    provenance = {
+        "sourceUrl": doc["sourceUrl"],
+        "retrievedAt": doc["observedAt"],
+        "sourceSha256": digest,
+    }
+    recovered = set()
+    for symbol, raw in lines:
+        if symbol not in pending:
+            continue
+        row = _tencent_close(symbol, raw, day)
+        if not row or datetime.fromisoformat(row["quoteObservedAt"]) > retrieved:
+            continue
+        previous = read("market/" + symbol)
+        rows = previous.get("rows", [])
+        if not rows or rows[-1]["date"] >= day:
+            continue
+        write_local_json(
+            ROOT + "market/" + symbol + ".json",
+            {
+                **previous,
+                "rows": [*rows, {**row, **provenance, "primarySourceUrl": DAILY_MARKET}],
+                **provenance,
+                "status": "ready",
+            },
+        )
+        recovered.add(symbol)
+    return recovered
+
+
 def repair_latest_market_quotes(client, symbols, day, stamp, *, recheck=False):
     """Fill the latest closed ETF session from Tencent's dated yuan turnover field."""
     pending = {}
@@ -249,45 +348,17 @@ def repair_latest_market_quotes(client, symbols, day, stamp, *, recheck=False):
             response = get(client, TENCENT_DAILY_QUOTE + ",".join(batch))
         except httpx.HTTPError:
             continue
-        for symbol, raw in re.findall(
-            r'v_((?:sh|sz)\d{6})="([^"\r\n]*)";', response.content.decode("gbk", errors="replace")
-        ):
-            fields = raw.split("~")
-            if (
-                symbol not in batch
-                or symbol in updated
-                or len(fields) < 38
-                or fields[2] != symbol[2:]
-            ):
+        for symbol, raw in _QUOTE_LINES.findall(response.content.decode("gbk", errors="replace")):
+            if symbol not in batch or symbol in updated:
                 continue
-            try:
-                observed = datetime.strptime(fields[30], "%Y%m%d%H%M%S")
-                price, lots, yuan = fields[35].split("/")
-                close, volume, amount = number(fields[3]), number(lots), number(yuan)
-                if (
-                    observed.date().isoformat() != day
-                    or observed.time() < time(15)
-                    or close <= 0
-                    or close != number(price)
-                    or volume != number(fields[36])
-                    or min(volume, amount) < 0
-                    or abs(amount - number(fields[37]) * 10000) > 10000
-                ):
-                    continue
-            except (InvalidOperation, ValueError):
+            row = _tencent_close(symbol, raw, day)
+            if not row:
                 continue
             provenance = {"sourceUrl": str(response.url), "retrievedAt": stamp}
-            row = {
-                "date": day,
-                "close": str(close),
-                "amount": str(amount),
-                "volume": str(volume * 100),
-                **provenance,
-            }
             write_local_json(
                 ROOT + "market/" + symbol + ".json",
                 {
-                    "rows": [*pending[symbol], row],
+                    "rows": [*pending[symbol], {**row, **provenance}],
                     "status": "ready",
                     **provenance,
                 },
@@ -367,7 +438,7 @@ def maintain_broad_inputs(action, state, quality, now):
         if not symbol or not re.fullmatch(r"(?:sh|sz)\d{6}", symbol):
             continue
         if action == "refresh":
-            if symbol not in SYMBOLS and (symbol in failed or not member.get("turnoverReady")):
+            if not member.get("turnoverReady") or (symbol not in SYMBOLS and symbol in failed):
                 pending[symbol] = {sessions[-1]}
         else:
             missing = set(member.get("missingDates", [])) & set(sessions[:-1])
@@ -375,6 +446,14 @@ def maintain_broad_inputs(action, state, quality, now):
                 pending[symbol] = missing
     if not pending:
         return {"message": "最近交易日内没有可处理的行情缺口"}
+    other_symbols = pending.keys() - set(SYMBOLS)
+    archived = set()
+    if action == "refresh":
+        archived = repair_archived_basket_quotes(pending, sessions[-1])
+        if not other_symbols:
+            if archived:
+                refresh_projection(state["catalog"], sessions, shares, failures)
+            return {"message": f"同日收盘归档核验通过 {len(archived)} / {len(pending)} 只"}
     with httpx.Client(
         timeout=8,
         follow_redirects=True,
@@ -383,10 +462,10 @@ def maintain_broad_inputs(action, state, quality, now):
     ) as client:
         if action == "refresh":
             verified = repair_latest_market_quotes(
-                client, pending, sessions[-1], now.isoformat(), recheck=True
+                client, other_symbols, sessions[-1], now.isoformat(), recheck=True
             )
             failures = [f for f in failures if f.get("source") not in verified]
-            count = len(verified)
+            count = len(verified) + len(archived)
             message = f"复核通过 {count} / {len(pending)} 只，未通过的保留原记录"
         else:
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -779,6 +858,11 @@ def refresh(universe, basket, *, pending_only=False):
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(collect_market, sorted(symbols)))
+
+        # Preserve every failed primary attempt, even when the same close is archived.
+        repair_archived_basket_quotes(
+            {f["source"] for f in failures} & set(basket[1:]), sessions[-1]
+        )
 
         for member in read("broad-quality").get("members", []):
             dates = set(member.get("missingDates", [])) & set(sessions[:-1])

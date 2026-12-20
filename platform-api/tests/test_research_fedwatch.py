@@ -1,5 +1,6 @@
+import json
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -93,12 +94,158 @@ def test_fetch_publishes_method_and_input_snapshot_with_missing_tail(tmp_path, m
         "_fetch_fed_fund_settlements",
         lambda: (PRICES, "test curve", {"quoteAsOf": "2026-10-16T20:00:00+00:00"}),
     )
-    monkeypatch.setattr(provider, "_fetch_fred_series", lambda _: 3.88)
+    metadata = {"observationDate": "2026-10-15", "via": "macro_series"}
+    monkeypatch.setattr(provider, "_fetch_effr", lambda _: (3.88, metadata))
     result = provider.fetch_fedwatch()
     assert result["methodology"] == "cme_aggregated_v1" and result["probabilityUnit"] == "percent"
     assert result["missingMeetings"] == ["2027-09-15", "2027-10-27"]
     assert result["meetings"][1]["probabilities"] == EXPECTED[1]
-    assert list((tmp_path / "history/research/fedwatch").glob("*.json"))
+    archive, = (tmp_path / "history/research/fedwatch").glob("*.json")
+    assert json.loads(archive.read_text(encoding="utf-8"))["effrInput"] == metadata
+    assert result["effrInput"] == metadata
+
+
+@pytest.mark.parametrize(
+    ("now", "observed", "release"),
+    [
+        ("2026-12-19T05:00:00Z", "2026-12-17", "2026-12-18"),  # Saturday in New York
+        ("2026-12-21T13:59:59Z", "2026-12-17", "2026-12-18"),  # Monday before release
+        ("2026-12-21T14:00:00Z", "2026-12-18", "2026-12-21"),
+        ("2026-11-26T18:30:00Z", "2026-11-24", "2026-11-25"),  # Thanksgiving
+        ("2026-11-27T15:00:00Z", "2026-11-25", "2026-11-27"),
+        ("2026-07-06T13:00:00Z", "2026-07-03", "2026-07-06"),  # July 4 on Saturday
+        ("2027-07-06T14:00:00Z", "2027-07-02", "2027-07-06"),  # July 4 on Sunday
+        ("2027-01-04T15:00:00Z", "2026-12-31", "2027-01-04"),
+    ],
+)
+def test_effr_release_dates_are_separate_from_cme_trading_dates(now, observed, release):
+    assert provider._effr_dates(datetime.fromisoformat(now)) == (
+        date.fromisoformat(observed),
+        date.fromisoformat(release),
+    )
+
+
+WEEKEND = datetime.fromisoformat("2026-12-19T05:01:00Z")
+
+
+def macro_effr(tmp_path, monkeypatch, **changes):
+    from app.research_local_data import write_local_json
+
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    series = {
+        "seriesId": "effr",
+        "source": "fred",
+        "sourceSeriesId": "EFFR",
+        "unit": "percent",
+        "frequency": "daily_business_day",
+        "timezone": "America/New_York",
+        "observationDate": "2026-12-17",
+        "retrievedAt": "2026-12-18T16:21:18Z",
+        "status": "ready",
+        "isStale": False,
+        "latestValue": 4.14,
+        **changes,
+    }
+    series.setdefault(
+        "observations",
+        [{"date": series["observationDate"], "value": series["latestValue"]}],
+    )
+    write_local_json("public/v1/macro/series/effr.json", series)
+
+
+def test_fedwatch_shares_todays_fred_observation_without_a_second_request(tmp_path, monkeypatch):
+    macro_effr(tmp_path, monkeypatch)
+    monkeypatch.setattr(provider, "_get", lambda *a, **kw: pytest.fail("duplicate request"))
+    value, meta = provider._fetch_effr(WEEKEND)
+    assert value == 4.14
+    assert meta == {
+        "source": "fred",
+        "sourceSeriesId": "EFFR",
+        "unit": "percent",
+        "observationDate": "2026-12-17",
+        "via": "macro_series",
+        "retrievedAt": "2026-12-18T16:21:18Z",
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"sourceSeriesId": "DFF"},
+        {"source": "other"},
+        {"unit": "basis_points"},
+        {"observations": [{"date": "2026-12-17", "value": 1.23}]},
+        {"observationDate": "2026-12-18"},
+        {"retrievedAt": "2026-12-19T09:00:00Z"},
+        {"retrievedAt": "2026-12-18T16:30:00"},
+        {"latestValue": None},
+        {"latestValue": "Infinity"},
+    ],
+)
+def test_effr_rejects_invalid_rate_or_wrong_identity(tmp_path, monkeypatch, changes):
+    macro_effr(tmp_path, monkeypatch, **changes)
+    monkeypatch.setattr(provider, "_get", lambda *a, **kw: pytest.fail("unexpected request"))
+    with pytest.raises(ResearchProviderError):
+        provider._fetch_effr(WEEKEND)
+
+
+class FredResponse:
+    def __init__(self, text):
+        self.text = text
+
+    def raise_for_status(self):
+        pass
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"observationDate": "2026-12-16"},
+        {"isStale": True},
+        {"status": "degraded"},
+        {"qualityFlags": ["upstream_refresh_failed"]},
+    ],
+)
+def test_effr_requires_same_release_if_local_source_has_not_updated(tmp_path, monkeypatch, changes):
+    macro_effr(tmp_path, monkeypatch, **changes)
+
+    def get(url, *, params):
+        assert url == provider._FRED_CSV_URL
+        assert params == {"id": "EFFR", "cosd": "2026-12-17", "coed": "2026-12-19"}
+        return FredResponse("observation_date,EFFR\r\n2026-12-17,4.15\r\n")
+
+    monkeypatch.setattr(provider, "_get", get)
+    value, meta = provider._fetch_effr(WEEKEND)
+    assert value == 4.15
+    assert meta["via"] == "fred_csv"
+    assert meta["observationDate"] == "2026-12-17"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DATE,DFF\n2026-12-17,4.14",
+        "DATE,EFFR\n2026-12-16,4.14\n2026-12-17,.",
+        "DATE,EFFR\n2026-12-17,4.14\n2026-12-17,4.13",
+        "DATE,EFFR\n2026-12-17,NaN",
+    ],
+)
+def test_effr_rejects_unconfirmed_csv_when_local_artifact_is_absent(tmp_path, monkeypatch, text):
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(provider, "_get", lambda *a, **kw: FredResponse(text))
+    with pytest.raises(ResearchProviderError):
+        provider._fetch_effr(WEEKEND)
+
+
+def test_effr_never_uses_an_old_value_after_upstream_failure(tmp_path, monkeypatch):
+    macro_effr(tmp_path, monkeypatch, observationDate="2026-12-16")
+
+    def forbidden(*args, **kwargs):
+        raise ResearchProviderError("403 Forbidden")
+
+    monkeypatch.setattr(provider, "_get", forbidden)
+    with pytest.raises(ResearchProviderError, match="403 Forbidden"):
+        provider._fetch_effr(WEEKEND)
 
 
 def test_yahoo_source_retains_native_quote_time_and_extra_anchor_month(monkeypatch):

@@ -5,8 +5,15 @@ import sqlite3
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
+
+from app.database import connection, initialize_database
 from app.database_bootstrap import bootstrap_database
-from app.research_a_share_repository import write_market_archive, write_price_archive
+from app.research_a_share_repository import (
+    repair_premature_choice_closes,
+    write_market_archive,
+    write_price_archive,
+)
 from app.research_provider_choice import choice_daily_close
 from app.schema_migrations import apply_migrations
 from scripts.import_vibe_a_share_history import _market_record, _price_record
@@ -125,6 +132,80 @@ def test_price_archive_treats_equal_decimal_representations_as_idempotent() -> N
         == "skipped"
     )
     assert db.execute("SELECT COUNT(*) FROM research_a_share_archive_conflicts").fetchone()[0] == 0
+
+
+@pytest.fixture
+def choice_conflict(monkeypatch):
+    initialize_database()
+    day = "2026-12-07"
+    with connection() as db:
+        for hour, value in (("07", "5393.986"), ("09", "5393.98")):
+            prefix = f"{day}T{hour}:10:"
+            db.execute(
+                "INSERT INTO research_a_share_refresh_runs VALUES(?,?,?,?,'partial',NULL,NULL)",
+                (f"a-share-{hour}", day, prefix + "00+00:00", prefix + "30+00:00"),
+            )
+            monkeypatch.setattr(
+                "app.research_a_share_repository._now", lambda at=prefix: at + "10+00:00"
+            )
+            write_price_archive(
+                {
+                    "instrument_code": "801102.SWI",
+                    "trade_date": day,
+                    "close": value,
+                    "source_name": "choice-css-close-801102.SWI",
+                    "definition_version": "choice-css-daily-close-v1",
+                    "industry_level": "swi-l1",
+                    "payload": {"instrumentCode": "801102.SWI", "tradeDate": day, "close": value},
+                },
+                db=db,
+            )
+        return dict(db.execute("SELECT * FROM research_a_share_archive_conflicts").fetchone())
+
+
+def test_choice_correction_preserves_times_and_both_responses(choice_conflict):
+    key = choice_conflict["id"]
+    preview = repair_premature_choice_closes((key,))
+    assert preview == {key: ("2026-12-07", "5393.986", "5393.98")}
+    with connection() as db:
+        assert db.execute("SELECT close FROM research_a_share_price_history").fetchone()[0] == (
+            "5393.986"
+        )
+    assert repair_premature_choice_closes((key,), dry_run=False) == preview
+    with connection() as db:
+        price = db.execute("SELECT * FROM research_a_share_price_history").fetchone()
+        assert price["close"] == json.loads(price["payload_json"])["close"] == "5393.98"
+        assert price["imported_at"] == "2026-12-07T07:10:10+00:00"
+        evidence = db.execute("SELECT * FROM research_a_share_archive_conflicts").fetchone()
+        assert dict(evidence) == {**choice_conflict, "reason": "premature_close_corrected"}
+    with pytest.raises(ValueError):
+        repair_premature_choice_closes((key,), dry_run=False)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "DELETE FROM research_a_share_refresh_runs WHERE run_id='a-share-09'",
+        "UPDATE research_a_share_refresh_runs SET started_at='2026-12-07T08:14:59+00:00' "
+        "WHERE run_id='a-share-09'",
+        "UPDATE research_a_share_price_history SET close='5393.987'",
+        "UPDATE research_a_share_archive_conflicts SET incoming_payload_json="
+        "json_set(incoming_payload_json,'$.source_name','other')",
+        "UPDATE research_a_share_archive_conflicts SET incoming_payload_json="
+        "json_set(incoming_payload_json,'$.payload.tradeDate','2026-12-06')",
+        "INSERT INTO research_a_share_archive_conflicts SELECT NULL,table_name,natural_key,"
+        "existing_payload_json,'{}',source_name,reason,observed_at "
+        "FROM research_a_share_archive_conflicts",
+    ],
+)
+def test_choice_correction_rejects_uncertain_inputs(choice_conflict, invalid):
+    with connection() as db:
+        db.execute(invalid)
+    with pytest.raises(ValueError):
+        repair_premature_choice_closes((choice_conflict["id"],), dry_run=False)
+    with connection() as db:
+        reason = db.execute("SELECT reason FROM research_a_share_archive_conflicts").fetchone()[0]
+        assert reason == "natural_key_conflict"
 
 
 def test_choice_provider_is_timeout_safe_and_does_not_forward_child_output(

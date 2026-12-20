@@ -29,6 +29,7 @@ PROVINCES = dict(
 QUERY = r"""
 import json, sys
 from EmQuantAPI import c
+from choice_usage import measured
 day=sys.argv[1]
 login=c.start()
 if login.ErrorCode: raise RuntimeError("Choice login: "+str(login.ErrorCode))
@@ -39,7 +40,7 @@ try:
     rows={}
     for i in range(0,len(codes),400):
         batch=codes[i:i+400]
-        q=c.css(",".join(batch),"BLHSWSINDCODE,BLGAINIANCODE_HIS,DIFFERRANGE,VOLUME,NAME,ADMINISTRATIVE_DIVISIONCODE",
+        q=measured(c, "css", "global.limit_members", ",".join(batch),"BLHSWSINDCODE,BLGAINIANCODE_HIS,DIFFERRANGE,VOLUME,NAME,ADMINISTRATIVE_DIVISIONCODE",
                 "EndDate="+day+",TradeDate="+day+",ClassiFication=2,RECVtimeout=120")
         if q.ErrorCode: raise RuntimeError("Choice stock snapshot: "+str(q.ErrorCode))
         rows.update(q.Data)

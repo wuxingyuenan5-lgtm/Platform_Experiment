@@ -66,7 +66,8 @@ test('macro details groups six topics, preserves links and aligns paired cards',
   expect(
     await links.evaluateAll((items) => items.map((item) => item.getAttribute('aria-label'))),
   ).toEqual(['市场总览', '宏观主题', '宏观详情', '周期分析', '跨资产筛选', '观点跟踪', '全球市场']);
-  await expect(sidebar.getByRole('link', { name: '跨资产筛选', exact: true })).toContainText(
+  await expect(sidebar.locator('.pending')).toHaveCount(1);
+  await expect(sidebar.getByRole('link', { name: '观点跟踪', exact: true })).toContainText(
     '待开发',
   );
   const tabs = page.getByRole('navigation', { name: '宏观详情分类' });
@@ -80,7 +81,7 @@ test('macro details groups six topics, preserves links and aligns paired cards',
   ];
   await expect(tabs.getByRole('link')).toHaveText([
     ...topics.map(([, label]) => label),
-    /polymarket\s*待开发/,
+    'Polymarket',
   ]);
   await expect(tabs.getByRole('link', { name: '经济与通胀', exact: true })).toHaveAttribute(
     'aria-current',
@@ -111,7 +112,9 @@ test('macro details groups six topics, preserves links and aligns paired cards',
     }
     if (id === 'macro-rates') {
       await expect(subtabs.getByRole('link')).toHaveText(['美国', '中国']);
-      const treasury = page.locator('#macro-rates .widget-card').first();
+      const treasury = page.locator('#macro-rates .widget-card').filter({
+        has: page.getByRole('heading', { name: '美债收益率与期限利差', exact: true }),
+      });
       await expect(treasury.getByRole('heading')).toHaveText('美债收益率与期限利差');
       await treasury.scrollIntoViewIfNeeded();
       await expect(treasury.locator('.source-series-plot svg')).toBeVisible();
@@ -128,7 +131,9 @@ test('macro details groups six topics, preserves links and aligns paired cards',
       await expect.poll(() => groups.includes('realYield')).toBe(true);
       await expect(treasury.locator('.source-series-plot svg')).toBeVisible();
       await treasury.getByRole('button', { name: '收益率与期限利差', exact: true }).click();
-      const corridor = page.locator('#macro-rates .widget-card').nth(1);
+      const corridor = page.locator('#macro-rates .widget-card').filter({
+        has: page.getByRole('heading', { name: '短期利率走廊', exact: true }),
+      });
       await expect(corridor.getByRole('heading')).toHaveText('短期利率走廊');
       await corridor.scrollIntoViewIfNeeded();
       await expect(corridor.getByRole('button', { name: '利率走廊', exact: true })).toHaveAttribute(
@@ -259,9 +264,9 @@ test('macro details groups six topics, preserves links and aligns paired cards',
     'aria-current',
     'page',
   );
-  await tabs.getByRole('link', { name: /polymarket.*待开发/ }).click();
+  await tabs.getByRole('link', { name: 'Polymarket' }).click();
   await expect(page).toHaveURL(/view=macro-details&section=expectations/);
-  await expect(page.getByRole('heading', { name: 'polymarket', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Polymarket', exact: true })).toBeVisible();
   await expect(subtabs).toHaveCount(0);
   await expect(page.locator('.chart-section')).toHaveCount(0);
   await expect(sidebar.getByRole('link', { name: '宏观详情', exact: true })).toHaveAttribute(
@@ -269,13 +274,13 @@ test('macro details groups six topics, preserves links and aligns paired cards',
     'page',
   );
   await page.reload();
-  await expect(tabs.getByRole('link', { name: /polymarket.*待开发/ })).toHaveAttribute(
+  await expect(tabs.getByRole('link', { name: 'Polymarket' })).toHaveAttribute(
     'aria-current',
     'page',
   );
   await page.goto('/#/hedge-board/macro?view=expectations');
-  await expect(page.getByRole('heading', { name: 'polymarket', exact: true })).toBeVisible();
-  await expect(tabs.getByRole('link', { name: /polymarket.*待开发/ })).toHaveAttribute(
+  await expect(page.getByRole('heading', { name: 'Polymarket', exact: true })).toBeVisible();
+  await expect(tabs.getByRole('link', { name: 'Polymarket' })).toHaveAttribute(
     'aria-current',
     'page',
   );
@@ -285,14 +290,16 @@ test('macro details groups six topics, preserves links and aligns paired cards',
     'page',
   );
   await page.setViewportSize({ width: 390, height: 844 });
-  await page
-    .locator('.ant-drawer-open')
-    .getByRole('button', { name: 'Close', exact: true })
-    .click();
+  await expect(tabs).toBeInViewport();
   await tabs.getByRole('link', { name: '经济与通胀', exact: true }).click();
   await expect(page.locator('#macro-growth')).toBeVisible();
   await subtabs.getByRole('link', { name: '中国', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '中国景气调查', exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: '中国经济活动与消费', exact: true }),
+  ).toBeVisible();
+  const survey = page.getByRole('button', { name: '景气调查', exact: true });
+  await survey.click();
+  await expect(survey).toHaveAttribute('aria-pressed', 'true');
   const tabBounds = (await page.locator('.macro-detail-navigation').boundingBox())!;
   expect(tabBounds.x).toBeGreaterThanOrEqual(0);
   expect(tabBounds.x + tabBounds.width).toBeLessThanOrEqual(390);

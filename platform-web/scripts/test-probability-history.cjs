@@ -8,7 +8,7 @@ const source = fs.readFileSync(path.join(__dirname, '../src/views/hedgeBoard/mac
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
 const output = { exports: {} };
 vm.runInNewContext(`(function(exports){${compiled}\n})`, {})(output.exports);
-const { probabilityHistory } = output.exports;
+const { probabilityHistory, probabilityValue, formatTime } = output.exports;
 const point = (day, value) => ({ observedAt: `2026-10-${String(day).padStart(2, '0')}T00:00:00Z`, probability: value });
 
 test('history uses elapsed time and preserves real zero while excluding missing values', () => {
@@ -31,4 +31,20 @@ test('daily changes use the last observation at or before the comparison time', 
   const result = probabilityHistory([point(1, 20), point(7, 40), point(8, 42)]);
   assert.equal(result.change1d, 2);
   assert.equal(result.change7d, 22);
+});
+
+test('probability readout follows observation times, bounds and Beijing midnight', () => {
+  for (const invalid of [null, undefined, '', ' ', false, true, NaN, Infinity, -1, 101]) {
+    assert.equal(probabilityValue(invalid), null);
+  }
+  assert.equal(probabilityValue('0'), 0);
+  assert.equal(probabilityValue(100), 100);
+  assert.equal(formatTime(Date.parse('2026-12-31T16:03:00Z')), '2027-01-01 00:03');
+  const result = probabilityHistory([point(11, 45), point(1, 0), point(2, 20), point(3, null)]);
+  assert.equal(result.coordinates[result.nearest(0.1)].value, 20);
+  assert.equal(result.coordinates[result.nearest(0.51)].value, 20);
+  assert.equal(result.coordinates[result.nearest(0.56)].value, 45);
+  assert.equal(result.nearest(-1), 0);
+  assert.equal(result.nearest(2), 2);
+  assert.equal(probabilityHistory([]).nearest(0.5), -1);
 });

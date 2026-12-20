@@ -1,4 +1,4 @@
-"""Recover recent IV gaps from contemporaneous native Deribit option-book and index files."""
+"""Read the paired native Deribit option-book and index files used by all IV projections."""
 
 import json
 from collections.abc import Iterator
@@ -29,11 +29,12 @@ def iter_iv_archive(day: date) -> Iterator[tuple[dict, str, str, str]]:
     indexes = _captures(root / "deribit_index", day)
     if not indexes:
         return
-    for captured, book_path in _captures(root / "deribit_distribution", day):
-        if captured.astimezone(china).date() != day:
+    books = _captures(root / "deribit", day) + _captures(root / "deribit_distribution", day)
+    for captured, book_path in sorted(books, reverse=True):
+        if captured.astimezone(china).date() != day or captured > datetime.now(UTC):
             continue
         index_time, index_path = min(indexes, key=lambda item: abs(item[0] - captured))
-        if abs(index_time - captured) > timedelta(seconds=120):
+        if abs(index_time - captured) > timedelta(seconds=120) or index_time > datetime.now(UTC):
             continue
         try:
             book = json.loads(book_path.read_bytes())["result"]
@@ -41,10 +42,13 @@ def iter_iv_archive(day: date) -> Iterator[tuple[dict, str, str, str]]:
                 continue
             latest = max(item["creation_timestamp"] for item in book)
             source_stamp = datetime.fromtimestamp(latest / 1000, UTC)
-            if source_stamp.astimezone(china).date() != day or abs(source_stamp - captured) > timedelta(minutes=5):
+            if (
+                source_stamp.astimezone(china).date() != day
+                or abs(source_stamp - captured) > timedelta(minutes=5)
+            ):
                 continue
             index = float(json.loads(index_path.read_bytes())["result"]["index_price"])
             snapshot = build_btc_iv_snapshot(index, book, day)
-        except (OSError, ValueError, KeyError, TypeError, ResearchProviderError):
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, ResearchProviderError):
             continue
         yield snapshot, captured.isoformat(), book_path.name, index_path.name

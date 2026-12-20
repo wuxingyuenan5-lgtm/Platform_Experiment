@@ -8,6 +8,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
+from app import research_stock_archive
 from app.a_share_research_policy import aggregate_shenwan_level2
 from app.research_a_share_repository import (
     read_dashboard,
@@ -36,6 +37,7 @@ from app.research_data_schemas import (
     StockSnapshotResponse,
 )
 from app.research_macro_history import MacroProbabilityHistoryStore
+from app.research_provider_stock_akshare import forecast_metrics
 from app.research_providers import FreeResearchProvider
 
 DEFAULT_THRESHOLD_YUAN = Decimal("10000000000")
@@ -575,107 +577,140 @@ def _stock_lock(code: str) -> asyncio.Lock:
     return _STOCK_LOCKS.setdefault(code, asyncio.Lock())
 
 
-async def get_stock_snapshot(code: str) -> StockSnapshotResponse:
-    normalized = code.strip()
-    if not re.fullmatch(r"\d{6}", normalized):
+_NEWS_MODULES = frozenset({"announcements", "news", "financials", "consensus"})
+
+
+def _stock_result(code, name, modules, generated_at) -> StockSnapshotResponse:
+    available = sum(
+        module.meta.status == "ready" and _meaningful(module.data) for module in modules.values()
+    )
+    completeness = (Decimal(available) / Decimal(len(modules)) * 100).quantize(
+        PCT_QUANT, rounding=ROUND_HALF_UP
+    )
+    return StockSnapshotResponse(
+        security_code=code,
+        security_name=name,
+        generated_at=generated_at,
+        completeness_pct=completeness,
+        modules=modules,
+    )
+
+
+async def get_stock_snapshot(code: str, *, news_only: bool = False) -> StockSnapshotResponse:
+    code = code.strip()
+    if not re.fullmatch(r"\d{6}", code):
         raise ResearchServiceError(
             "invalid_security_code",
             "A股代码必须为6位数字",
             status_code=422,
         )
-    cached = _STOCK_CACHE.get_fresh(normalized)
-    if cached is not None:
-        return cached.value
-
-    async with _stock_lock(normalized):
-        cached = _STOCK_CACHE.get_fresh(normalized)
+    news_key = f"news:{code}"
+    async with _stock_lock(code):
+        cached = _STOCK_CACHE.get_fresh(code)
         if cached is not None:
-            return cached.value
-        try:
-            quote = _require_mapping(
-                await _provider_call(_PROVIDER.stock_quote(normalized)),
-                "腾讯财经",
+            if not news_only:
+                return cached.value
+            full = cached.value
+            return _stock_result(
+                code,
+                full.security_name,
+                {k: v for k, v in full.modules.items() if k in _NEWS_MODULES},
+                full.generated_at,
             )
-        except Exception as exc:
-            stale = _STOCK_CACHE.get(normalized)
-            if stale is not None:
-                return _mark_stock_stale(stale.value)
-            raise ResearchServiceError(
-                "stock_quote_unavailable",
-                f"未能读取{normalized}的基础行情: {exc}",
-            ) from exc
+        recent = _STOCK_CACHE.get_fresh(news_key)
+        if news_only and recent:
+            return recent.value
+        modules: dict[str, ResearchModuleResult] = {}
+        if recent:
+            modules.update(
+                {
+                    k: v
+                    for k, v in recent.value.modules.items()
+                    if v.meta.status == "ready" and k != "consensus"
+                }
+            )
+        quote = await asyncio.to_thread(research_stock_archive.stock_quote, code)
+        if not news_only:
+            if quote is None:
+                try:
+                    data = _require_mapping(
+                        await _provider_call(_PROVIDER.stock_quote(code)), "腾讯财经"
+                    )
+                    quote = _module(source="腾讯财经", data=data)
+                except Exception as exc:
+                    stale = _STOCK_CACHE.get(code)
+                    if stale is not None:
+                        return _mark_stock_stale(stale.value)
+                    raise ResearchServiceError(
+                        "stock_quote_unavailable", f"未能读取{code}的基础行情: {exc}"
+                    ) from exc
+            modules["quoteValuation"] = quote
+            membership = await asyncio.to_thread(research_stock_archive.stock_industry, code)
+            if membership is not None:
+                modules["shenwan"] = membership
 
-        price = quote.get("price")
-        calls: tuple[tuple[str, str, Awaitable[Any]], ...] = (
-            (
-                "consensus",
-                "同花顺一致预期（AKShare适配）",
-                _PROVIDER.stock_forecast(normalized, price),
-            ),
-            (
-                "financials",
-                "同花顺财务摘要（AKShare适配）",
-                _PROVIDER.stock_financials(normalized),
-            ),
-            (
-                "valuationPercentile",
-                "百度股市通估值历史（AKShare适配）",
-                _PROVIDER.stock_valuation_percentile(normalized),
-            ),
-            ("reports", "东方财富研报中心", _PROVIDER.stock_reports(normalized)),
-            (
-                "announcements",
-                "东方财富公告中心",
-                _PROVIDER.stock_announcements(normalized),
-            ),
-            ("news", "东方财富个股新闻（AKShare适配）", _PROVIDER.stock_news(normalized)),
-            ("margin", "东方财富数据中心", _PROVIDER.stock_margin(normalized)),
-            ("holders", "东方财富数据中心", _PROVIDER.stock_holders(normalized)),
-            ("fundFlow", "东方财富资金流", _PROVIDER.stock_fund_flow(normalized)),
-            ("dividends", "东方财富数据中心", _PROVIDER.stock_dividends(normalized)),
-            (
-                "blockTrades",
-                "东方财富数据中心",
-                _PROVIDER.stock_block_trades(normalized),
-            ),
-            ("dragonTiger", "东方财富龙虎榜", _PROVIDER.stock_dragon_tiger(normalized)),
-            ("lockup", "东方财富限售解禁", _PROVIDER.stock_lockup(normalized)),
-            (
-                "investorQa",
-                "巨潮资讯互动易",
-                _PROVIDER.stock_investor_qa(normalized),
-            ),
-            ("shenwan", "申万宏源行业分类（AKShare适配）", _stock_membership(normalized)),
-        )
-        results = await asyncio.gather(
-            *(_provider_call(item[2]) for item in calls),
-            return_exceptions=True,
-        )
-        modules: dict[str, ResearchModuleResult] = {
-            "quoteValuation": _module(source="腾讯财经", data=quote)
-        }
-        for (key, source, _), result in zip(calls, results, strict=True):
-            modules[key] = (
-                _error_module(source, result)
-                if isinstance(result, BaseException)
-                else _module(source=source, data=result)
+        price = quote.data.get("price") if quote else None
+        consensus = recent.value.modules.get("consensus") if recent else None
+        if (
+            consensus
+            and consensus.meta.status == "ready"
+            and isinstance(consensus.data, dict)
+            and isinstance(consensus.data.get("forecasts"), list)
+        ):
+            modules["consensus"] = consensus.model_copy(
+                update={"data": forecast_metrics(consensus.data["forecasts"], price)}
             )
-        available = sum(
-            1
-            for module in modules.values()
-            if module.meta.status == "ready" and _meaningful(module.data)
-        )
-        completeness = (Decimal(available) / Decimal(len(modules)) * Decimal("100")).quantize(
-            PCT_QUANT, rounding=ROUND_HALF_UP
-        )
-        response = StockSnapshotResponse(
-            security_code=normalized,
-            security_name=str(quote.get("name") or "") or None,
-            generated_at=_now(),
-            completeness_pct=completeness,
-            modules=modules,
-        )
-        _STOCK_CACHE.store(normalized, response)
+        calls: dict[str, tuple[str, Callable[[], Awaitable[Any]]]] = {
+            "announcements": ("东方财富公告中心", lambda: _PROVIDER.stock_announcements(code)),
+            "news": ("东方财富个股新闻（AKShare适配）", lambda: _PROVIDER.stock_news(code)),
+            "consensus": (
+                "同花顺一致预期（AKShare适配）",
+                lambda: _PROVIDER.stock_forecast(code, price),
+            ),
+            "financials": (
+                "同花顺财务摘要（AKShare适配）",
+                lambda: _PROVIDER.stock_financials(code),
+            ),
+            "valuationPercentile": (
+                "百度股市通估值历史（AKShare适配）",
+                lambda: _PROVIDER.stock_valuation_percentile(code),
+            ),
+            "reports": ("东方财富研报中心", lambda: _PROVIDER.stock_reports(code)),
+            "margin": ("东方财富数据中心", lambda: _PROVIDER.stock_margin(code)),
+            "holders": ("东方财富数据中心", lambda: _PROVIDER.stock_holders(code)),
+            "fundFlow": ("东方财富资金流", lambda: _PROVIDER.stock_fund_flow(code)),
+            "dividends": ("东方财富数据中心", lambda: _PROVIDER.stock_dividends(code)),
+            "blockTrades": ("东方财富数据中心", lambda: _PROVIDER.stock_block_trades(code)),
+            "dragonTiger": ("东方财富龙虎榜", lambda: _PROVIDER.stock_dragon_tiger(code)),
+            "lockup": ("东方财富限售解禁", lambda: _PROVIDER.stock_lockup(code)),
+            "investorQa": ("巨潮资讯互动易", lambda: _PROVIDER.stock_investor_qa(code)),
+            "shenwan": ("申万宏源行业分类（AKShare适配）", lambda: _stock_membership(code)),
+        }
+
+        async def collect(keys):
+            pending = [k for k in keys if k not in modules]
+            results = await asyncio.gather(
+                *(_provider_call(calls[k][1]()) for k in pending), return_exceptions=True
+            )
+            for key, value in zip(pending, results, strict=True):
+                source = calls[key][0]
+                modules[key] = (
+                    _error_module(source, value)
+                    if isinstance(value, BaseException)
+                    else _module(source=source, data=value)
+                )
+
+        if news_only:
+            await collect(("announcements", "news"))
+            notices = modules["announcements"].data or []
+            if any(re.search("半年度报告|半年报|中期报告", str(r.get("title"))) for r in notices):
+                await collect(("financials", "consensus"))
+        else:
+            await collect(calls)
+        name = quote.data.get("name") if quote else None
+        response = _stock_result(code, name, modules, _now())
+        if not news_only or any(m.meta.status == "ready" for m in modules.values()):
+            _STOCK_CACHE.store(news_key if news_only else code, response)
         return response
 
 

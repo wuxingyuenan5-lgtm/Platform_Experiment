@@ -4,7 +4,7 @@ import type { SeasonalPoint } from './seasonality';
 export const relationshipAssets = [
   { id: 'us-gld', label: '黄金 GLD' },
   { id: 'us-spy', label: '美股 SPY' },
-  { id: 'btc-usd', label: 'BTC' },
+  { id: 'btc-usdt', label: 'BTC/USDT' },
 ] as const;
 
 export const relationshipPairs = [

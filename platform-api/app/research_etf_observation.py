@@ -396,6 +396,35 @@ def _trading_window(local):
     return calendar is None or local.date().isoformat() in calendar["days"]
 
 
+def publish_reference(old, observed):
+    """Rebuild the ETF reference from local native inputs without any network I/O."""
+    from app.research_etf_native import build_reference
+    from app.research_etf_native import read as read_native
+
+    data = build_reference(old.get("data", {}), SYMBOLS)
+    state = read_native("refresh")
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    write_local_json(
+        ROOT + "reference.json",
+        {
+            "data": data,
+            "sourceUrl": "https://query.sse.com.cn/commonQuery.do",
+            "sourceLabel": "沪深交易所份额 / 基金单位净值 / 东方财富日行情、腾讯收盘报价",
+            "inputRetrievedAt": state["retrievedAt"],
+            "nativeFrom": data.get("nativeFrom"),
+            "sha256": digest,
+            "status": "ready"
+            if data["dailyData"]["netflow"][-1] is not None
+            and data["dailyData"]["amount"][-1] is not None
+            and data["broadData"]["total"][-1] is not None
+            and data.get("nativeStatus", "ready") == "ready"
+            else "partial",
+            "retrievedAt": observed,
+            "attemptedAt": observed,
+        },
+    )
+
+
 def refresh(*, force=False):
     if not _LOCK.acquire(blocking=False):
         return "busy"
@@ -410,31 +439,7 @@ def refresh(*, force=False):
             old = _read("reference")
             if force or not _recent(old, now, 300 if old.get("status") == "ready" else 60):
                 try:
-                    from app.research_etf_native import build_reference
-                    from app.research_etf_native import read as read_native
-
-                    data = build_reference(old.get("data", {}), SYMBOLS)
-                    state = read_native("refresh")
-                    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-                    write_local_json(
-                        ROOT + "reference.json",
-                        {
-                            "data": data,
-                            "sourceUrl": "https://query.sse.com.cn/commonQuery.do",
-                            "sourceLabel": "沪深交易所份额 / 基金单位净值 / 东方财富日行情",
-                            "inputRetrievedAt": state["retrievedAt"],
-                            "nativeFrom": data.get("nativeFrom"),
-                            "sha256": digest,
-                            "status": "ready"
-                            if data["dailyData"]["netflow"][-1] is not None
-                            and data["dailyData"]["amount"][-1] is not None
-                            and data["broadData"]["total"][-1] is not None
-                            and data.get("nativeStatus", "ready") == "ready"
-                            else "partial",
-                            "retrievedAt": observed,
-                            "attemptedAt": observed,
-                        },
-                    )
+                    publish_reference(old, observed)
                 except Exception as exc:
                     _failed("reference", old, observed, exc)
                     logging.getLogger(__name__).warning(
@@ -495,7 +500,7 @@ def refresh(*, force=False):
                             symbol, minutes[symbol], row
                         ):
                             raise ValueError("quote and retained minute sessions disagree")
-                _archive("quotes", response, observed)
+                quote_digest = _archive("quotes", response, observed)
                 complete = all(not c["missingTimes"] for c in minute_checks.values())
                 payload = {
                     "data": {"klines": minutes, "hq": snapshot},
@@ -504,6 +509,7 @@ def refresh(*, force=False):
                     "minuteSourceUrls": {s: c["sourceUrl"] for s, c in minute_checks.items()},
                     "minuteCoverage": minute_checks,
                     "quoteSourceUrl": QUOTE_SOURCE,
+                    "quoteSha256": quote_digest,
                     "sourceLabel": "新浪／东方财富分钟行情 / 腾讯行情快照",
                     "observationTime": latest,
                     "observationDate": next(iter(days)),

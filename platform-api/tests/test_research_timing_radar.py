@@ -64,6 +64,30 @@ def test_missing_total_return_does_not_remove_a_price_index_session(monkeypatch)
     assert cds["values"] == [None, 33, None]
 
 
+def test_pb_follows_index_valuation_without_second_feed_or_carry_forward(monkeypatch):
+    days = ["2026-12-16", "2026-12-17", "2026-12-18"]
+    files = {
+        DAILY["price"][0]: {"observations": [{"date": d, "value": 100} for d in days]},
+        "public/v1/equity/sources/choice_index_000906.json": {
+            "rows": [{"date": days[0], "pb": "1.4352"}, {"date": days[2], "pb": "1.4331"}]
+        },
+    }
+    reads = []
+
+    def read(path):
+        reads.append(path)
+        return files.get(path, {})
+
+    monkeypatch.setattr(radar, "read_local_json", read)
+    result = radar._read.__wrapped__(())
+    assert next(f for f in result["factors"] if f["key"] == "pb")["values"] == [
+        1.4352,
+        None,
+        1.4331,
+    ]
+    assert not any("timing_csi800_pb" in path for path in reads)
+
+
 def test_21_factor_paths_keep_scores_bounded_and_inputs_unmixed():
     dates = [(date(2025, 1, 1) + timedelta(days=i)).isoformat() for i in range(390)]
     daily = {key: {} for key in DAILY}

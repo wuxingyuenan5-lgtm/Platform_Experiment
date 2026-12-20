@@ -450,11 +450,13 @@ def test_fedwatch_collect_persists_an_hourly_utc_bucket(
     overseas_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured: dict[str, object] = {}
+    effr_input = {"observationDate": "2026-09-17", "via": "macro_series"}
     monkeypatch.setattr(
         refresh,
         "fetch_fedwatch",
         lambda: {
             "effr": 4.33,
+            "effrInput": effr_input,
             "currentTarget": "4.25%-4.50%",
             "observedAt": "2026-09-20",
             "zqPricing": [],
@@ -472,6 +474,7 @@ def test_fedwatch_collect_persists_an_hourly_utc_bucket(
     observed_at = str(captured["observed_at"])
     assert observed_at.endswith(":00+00:00")
     assert captured["series"]["__meta__"]["observedAt"] == observed_at
+    assert captured["series"]["__meta__"]["effrInput"] == effr_input
 
 
 @pytest.mark.unit
