@@ -5,6 +5,7 @@ as an unbiased historical all-A census or silently mixed into the report model.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -19,6 +20,7 @@ import truststore
 from app.data_audit_calendar import cached_sessions
 from app.research_equity_sources import archive, publish_artifact, read_artifact
 from app.research_local_data import hedge_board_data_root
+from app.research_raw_cache import archive_writer, cached_price, store_raw
 
 ARTIFACT = "cn-crowding-price-breadth"
 HISTORY_ARTIFACT = "cn-crowding-price-breadth-history"
@@ -151,11 +153,61 @@ async def collect_price_breadth(force=False):
             return old
         stamp = now.isoformat()
         cache = hedge_board_data_root() / "raw/equity/crowding_price_cache" / today
-        cache.mkdir(parents=True, exist_ok=True)
         try:
             sessions = cached_sessions(today)
             if not sessions:
                 raise ValueError("independent_calendar_missing")
+            # No new session close on weekends, holidays or before the close.
+            closed = [
+                d
+                for d in sessions
+                if d < today or (d == today and (now + timedelta(hours=8)).hour >= 15)
+            ]
+            if (
+                not force
+                and closed
+                and old.get("priceSession") == max(closed)
+                and old.get("manifest")
+                and not old.get("failures")
+                and not old.get("error")
+            ):
+                return old
+            if (
+                not force
+                and old.get("manifest")
+                and today in sessions
+                and (now + timedelta(hours=8)).hour < 15
+            ):
+                return old
+            cache.mkdir(parents=True, exist_ok=True)
+            pending = {}
+            # Never treat a pre-close legacy run as the cache of today's closed session.
+            prior_run = (
+                datetime.fromisoformat(old["generatedAt"]) if old.get("generatedAt") else None
+            )
+            refresh_close = (
+                prior_run
+                and old.get("universeDate") == today
+                and today in closed
+                and (prior_run.astimezone(UTC) + timedelta(hours=8)).hour < 15
+            )
+
+            def load_price(path):
+                return None if refresh_close else cached_price(path)
+
+            def flush_cache():
+                if not pending:
+                    return
+                with archive_writer(cache.parents[1] / "crowding-prices.sqlite3") as db:
+                    for name, content in pending.items():
+                        store_raw(db, name, content)
+                pending.clear()
+
+            def retain(path, content):
+                pending[path.relative_to(cache.parents[1]).as_posix()] = content
+                if len(pending) >= 128:
+                    flush_cache()
+
             async with httpx.AsyncClient(
                 verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
                 timeout=httpx.Timeout(20, connect=8),
@@ -163,8 +215,9 @@ async def collect_price_breadth(force=False):
                 headers={"User-Agent": "Mozilla/5.0"},
             ) as client:
                 universe_path = cache / "universe.json"
-                if universe_path.exists():
-                    universe = json.loads(universe_path.read_text(encoding="utf8"))
+                saved_universe = load_price(universe_path)
+                if saved_universe:
+                    universe = json.loads(saved_universe)
                 else:
                     r = await client.get(LIST_URL + "getHQNodeStockCount", params={"node": "hs_a"})
                     r.raise_for_status()
@@ -204,7 +257,7 @@ async def collect_price_breadth(force=False):
                 histories, failures, manifest = {}, [], []
                 # A challenge disables further Tencent requests for this run;
                 # the independent Sina source has separately archived provenance.
-                tencent_blocked = (cache / "tencent-unavailable.json").exists()
+                tencent_blocked = load_price(cache / "tencent-unavailable.json") is not None
                 sina_blocked = False
 
                 async def fetch(row):
@@ -214,9 +267,8 @@ async def collect_price_breadth(force=False):
                         network_requested = False
                         try:
                             path = cache / (symbol + ".json")
-                            if path.exists():
-                                content = path.read_bytes()
-                            elif not tencent_blocked:
+                            content = load_price(path)
+                            if content is None and not tencent_blocked:
                                 network_requested = True
                                 r = await client.get(
                                     PRICE_URL, params={"param": f"{symbol},day,,{today},640,qfq"}
@@ -231,16 +283,15 @@ async def collect_price_breadth(force=False):
                                 else:
                                     r.raise_for_status()
                                     content = r.content
-                            else:
-                                content = None
                             if content is not None:
                                 prices = parse_prices(json.loads(content), symbol)
-                                path.write_bytes(content)
+                                if network_requested:
+                                    retain(path, content)
                                 manifest.append(
                                     {
                                         "symbol": symbol,
                                         "provider": "tencent",
-                                        "sha256": archive("crowding_prices", content, stamp),
+                                        "sha256": hashlib.sha256(content).hexdigest(),
                                     }
                                 )
                             else:
@@ -252,9 +303,8 @@ async def collect_price_breadth(force=False):
                                 for path, suffix in zip(
                                     paths, ("hisdata_klc2/klc_kl.js", "qfq.js"), strict=True
                                 ):
-                                    if path.exists():
-                                        blob = path.read_bytes()
-                                    else:
+                                    blob = load_price(path)
+                                    if blob is None:
                                         if sina_blocked:
                                             raise ValueError("sina_source_unavailable")
                                         network_requested = True
@@ -265,7 +315,7 @@ async def collect_price_breadth(force=False):
                                             sina_blocked = True
                                         r.raise_for_status()
                                         blob = r.content
-                                        path.write_bytes(blob)
+                                        retain(path, blob)
                                     blobs.append(blob)
                                 prices = await asyncio.to_thread(decode_sina, *blobs)
                                 # Align public-source history depth; no old unadjusted splice.
@@ -274,9 +324,7 @@ async def collect_price_breadth(force=False):
                                     {
                                         "symbol": symbol,
                                         "provider": "sina",
-                                        "sha256": [
-                                            archive("crowding_sina_prices", b, stamp) for b in blobs
-                                        ],
+                                        "sha256": [hashlib.sha256(b).hexdigest() for b in blobs],
                                     }
                                 )
                             histories[symbol] = prices
@@ -286,11 +334,12 @@ async def collect_price_breadth(force=False):
                             await asyncio.sleep(0.25)
 
                 await asyncio.gather(*(fetch(r) for r in universe))
+                flush_cache()
             # A source outage cannot publish a tiny successful subset as a market.
             if len(histories) < len(universe) * Decimal("0.95"):
                 raise ValueError(f"price_fetch_coverage:{len(histories)}/{len(universe)}")
             computed = await asyncio.to_thread(
-                price_breadth, histories, sessions, today, len(universe)
+                price_breadth, histories, sessions, max(closed), len(universe)
             )
             doc = {
                 "generatedAt": stamp,
@@ -300,6 +349,7 @@ async def collect_price_breadth(force=False):
                 "fetchedCount": len(histories),
                 "failures": failures,
                 "manifest": manifest,
+                "priceSession": max(closed) if closed else None,
                 "sources": {},
             }
             for key, rows in computed.items():

@@ -1,11 +1,19 @@
+import re
 from decimal import Decimal
+from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Query, Request
+import httpx
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
 
+from app import runtime_transport
 from app.account_read_service import get_pnl as read_pnl
 from app.account_read_service import get_position as read_position
-from app.auth import require_principal
+from app.auth import Principal, require_human_session, require_permission, require_principal
 from app.catalog import (
+    BETA_INSTANCE,
+    beta_account_code,
+    bind_beta_monitor,
     get_account,
     get_instrument,
     get_latest_balance,
@@ -20,6 +28,7 @@ from app.catalog import (
     list_strategy_management_overview,
     run_nav_snapshot,
 )
+from app.config import get_settings
 from app.controlled_strategy_write_guard import reject_controlled_strategy_write_bypass
 from app.schemas import (
     AccountResponse,
@@ -47,6 +56,11 @@ from app.strategies.instruction_service import (
 )
 from app.strategy_runs import create_strategy_run, list_strategy_runs
 from app.v1_readiness import get_strategy_v1_readiness
+
+
+class BetaMonitorRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(pattern=r"^[\p{Han}a-zA-Z0-9 _-]{1,18}$")
 
 
 def create_catalog_router(api_prefix: str) -> APIRouter:
@@ -94,6 +108,46 @@ def create_catalog_router(api_prefix: str) -> APIRouter:
     ) -> list[StrategyAccountBindingResponse]:
         return list_strategy_account_bindings(strategy_instance_id)
 
+    @router.post(
+        f"{api_prefix}/strategies/instances/{BETA_INSTANCE}/accounts",
+        response_model=StrategyAccountBindingResponse,
+        tags=["strategies"],
+        dependencies=[Depends(require_permission("settings.write"))],
+    )
+    def add_beta_account(
+        payload: BetaMonitorRequest, request: Request,
+        principal: Annotated[Principal, Depends(require_human_session)],
+    ) -> StrategyAccountBindingResponse:
+        code = beta_account_code(payload.name)
+        settings = get_settings()
+        if settings.live_trading_enabled:
+            raise HTTPException(409, "实盘写入开启时不能绑定新账户")
+        try:
+            result = runtime_transport.post(
+                f"{settings.runtime_base_url}/gateway/bybit-monitor",
+                json={"name": payload.name}, timeout=245,
+            )
+            body = result.json()
+        except (httpx.HTTPError, ValueError):
+            raise HTTPException(503, "本机终端未响应，请刷新账户列表后重试") from None
+        if not isinstance(body, dict):
+            raise HTTPException(502, "本机终端返回了无效结果")
+        if not result.is_success:
+            message = {
+                "busy": "已有绑定窗口打开，请先完成或取消当前操作",
+                "cancelled": "本次绑定已取消或超时",
+            }.get(str(body.get("detail")), "请确认本机交易终端已启动，且实盘写入已关闭")
+            raise HTTPException(409, message)
+        account_id = body.get("accountId")
+        if not isinstance(account_id, str) or not re.fullmatch(
+            "bybit-beta-[0-9a-f]{32}", account_id
+        ):
+            raise HTTPException(502, "未取得有效的只读账户身份")
+        return bind_beta_monitor(
+            account_id, payload.name, code, user_id=principal.user_id,
+            request_id=request.state.request_id,
+        )
+
     @router.get(
         f"{api_prefix}/strategies/instances/{{strategy_instance_id}}/account-snapshot",
         response_model=StrategyAccountSnapshotResponse,
@@ -107,6 +161,14 @@ def create_catalog_router(api_prefix: str) -> APIRouter:
     ) -> StrategyAccountSnapshotResponse:
         from app.strategy_management_projection import read_projection
 
+        # A cached Beta snapshot can outlive the account's binding.
+        if strategy_instance_id == BETA_INSTANCE:
+            if not any(
+                binding.status == "active"
+                and (binding.account_id == account_id if account_id else binding.role == "primary")
+                for binding in list_strategy_account_bindings(strategy_instance_id)
+            ):
+                raise HTTPException(404, "贝塔监控账户未绑定或已停用")
         return read_projection(
             strategy_instance_id,
             account_id=account_id,

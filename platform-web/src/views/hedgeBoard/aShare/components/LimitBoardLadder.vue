@@ -7,10 +7,10 @@
           >{{ previousDate }} 梯队 <span aria-hidden="true">→</span> {{ date }} 晋级</p
         >
       </div>
-      <div class="legend" aria-label="涨跌幅限制">
-        <span v-for="item in bands" :key="item.limit" :class="'band-' + item.limit"
-          >{{ item.label }} {{ item.limit }}%</span
-        >
+      <div class="legend" aria-label="上市板块">
+        <span v-for="item in bands" :key="item.limit" :class="'band-' + item.limit">{{
+          item.label
+        }}</span>
       </div>
       <div class="switch board-switch" role="group" aria-label="雁阵图范围">
         <button type="button" :aria-pressed="!onlyUp" @click="setOnlyUp(false)">全部</button>
@@ -40,7 +40,7 @@
           v-for="s in group.stocks"
           :key="s.code"
           class="stock"
-          :class="['band-' + s.limitPct, { highlighted: highlightedCodes.has(s.code) }]"
+          :class="['band-' + boardClass(s.code), { highlighted: highlightedCodes.has(s.code) }]"
         >
           <button
             class="name"
@@ -65,7 +65,7 @@
             v-if="s.sector"
             type="button"
             class="sector"
-            :title="s.sectorTooltip || s.sector"
+            :title="s.sector"
             @click="emit('sector', s.sector)"
             >{{ s.sector }}</button
           >
@@ -90,6 +90,10 @@
   }>();
   const emit = defineEmits<{ stock: [stock: LimitStock]; sector: [name: string] }>();
   const onlyUp = ref(loadOnlyUp());
+  function boardClass(code: string) {
+    if (/^(4|8|92)/.test(code)) return 30;
+    return /^(30|68)/.test(code) ? 20 : 10;
+  }
   const bands = [
     { limit: 10, label: '主板' },
     { limit: 20, label: '创业／科创' },
@@ -131,7 +135,7 @@
   }
   function loadOnlyUp() {
     try {
-      return window.localStorage.getItem('kanpanbao_geeseonly') === '1';
+      return window.localStorage.getItem('limitBoard.onlyUp') === '1';
     } catch {
       return false;
     }
@@ -139,7 +143,7 @@
   function setOnlyUp(value: boolean) {
     onlyUp.value = value;
     try {
-      window.localStorage.setItem('kanpanbao_geeseonly', value ? '1' : '0');
+      window.localStorage.setItem('limitBoard.onlyUp', value ? '1' : '0');
     } catch {
       // Private browsing may deny local storage; the current selection still works.
     }

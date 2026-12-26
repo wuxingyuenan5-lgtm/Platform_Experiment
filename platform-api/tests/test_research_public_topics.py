@@ -14,7 +14,7 @@ from app import research_public_topics as topics
 
 def test_only_exact_billboard_date_and_no_external_read(tmp_path, monkeypatch):
     monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
-    monkeypatch.setattr(topics, "archived_limit_dates", lambda: ["2026-12-11", "2026-12-10"])
+    monkeypatch.setattr(topics, "closed_lhb_dates", lambda: ["2026-12-11", "2026-12-10"])
     topics._store("lhb/2026-12-11", {"date": "2026-12-11", "data": {"stocks": [{}]}})
     assert topics.read_topic("lhb")["date"] == "2026-12-11"
     result = topics.read_topic("lhb", "2026-12-10")
@@ -38,7 +38,7 @@ def test_failed_source_preserves_good_batch_and_new_session_overrides_backoff(
             raise ValueError("invalid upstream table")
         topics._store("lhb/" + days[0], {"date": days[0], "data": {"stocks": [{"name": "A"}]}})
 
-    monkeypatch.setattr(topics, "archived_limit_dates", lambda: days)
+    monkeypatch.setattr(topics, "closed_lhb_dates", lambda: days)
     monkeypatch.setattr(topics, "JOBS", {"lhb": update})
     topics.refresh_due()
     good = topics._item("state/lhb")["successAt"]

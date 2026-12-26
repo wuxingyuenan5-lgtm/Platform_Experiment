@@ -61,7 +61,9 @@ async def refresh_market_details(
             error: Exception | None = None
             try:
                 prior = MarketDetailResponse.from_snapshot(previous) if previous else None
-                inputs: dict[str, Any] = {"previous": prior} if market_id == "crypto" else {}
+                inputs: dict[str, Any] = (
+                    {"previous": prior} if market_id in {"gold", "crypto"} else {}
+                )
                 if shared_charts:
                     inputs["shared_charts"] = shared_charts
                 snapshot = await _PROVIDER._get_live_market_detail(market_id, **inputs)

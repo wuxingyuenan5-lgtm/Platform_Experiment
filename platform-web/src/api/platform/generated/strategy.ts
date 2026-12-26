@@ -717,6 +717,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/strategies/instances/strategy_bottom_fishing_instance_default/accounts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Add Beta Account */
+    post: operations['add_beta_account_api_v1_strategies_instances_strategy_bottom_fishing_instance_default_accounts_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/strategies/instances/{strategy_instance_id}': {
     parameters: {
       query?: never;
@@ -1871,6 +1888,11 @@ export interface components {
        */
       updatedAt: string;
     };
+    /** BetaMonitorRequest */
+    BetaMonitorRequest: {
+      /** Name */
+      name: string;
+    };
     /** BorrowProfile */
     BorrowProfile: {
       /**
@@ -2205,6 +2227,8 @@ export interface components {
       fromTicks: boolean;
       /** Mt5Carryat */
       mt5CarryAt?: number | null;
+      /** Ratepct */
+      ratePct?: string | null;
       /** Spread */
       spread: string;
     };
@@ -6565,7 +6589,7 @@ export interface operations {
         from: string;
         to: string;
         view?: 'valid' | 'all';
-        resolution?: '1m' | '1s' | '15m' | '1h' | '8h' | '1d' | 'event';
+        resolution?: '1m' | '1s' | '5m' | '15m' | '1h' | '8h' | '1d' | 'event';
         symbol?: string;
       };
       header?: never;
@@ -6877,6 +6901,39 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['StrategyInstanceResponse'][];
+        };
+      };
+    };
+  };
+  add_beta_account_api_v1_strategies_instances_strategy_bottom_fishing_instance_default_accounts_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['BetaMonitorRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['StrategyAccountBindingResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
         };
       };
     };

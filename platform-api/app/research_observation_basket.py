@@ -98,10 +98,13 @@ def _positive(v):
 @lru_cache(maxsize=128)
 def _archived_prices(root: Path, day: str, symbol: str, provider: str, hashes: tuple[str, ...]):
     from app.research_cn_price_breadth import decode_sina, parse_prices
+    from app.research_raw_cache import cached_price
 
     folder = root / "raw/equity/crowding_price_cache" / day
     suffixes = (".json",) if provider == "tencent" else ("-sina.txt", "-factor.txt")
-    blobs = [(folder / (symbol + ext)).read_bytes() for ext in suffixes]
+    blobs = [cached_price(folder / (symbol + ext)) for ext in suffixes]
+    if None in blobs:
+        raise ValueError("missing equity archive")
     if tuple(hashlib.sha256(blob).hexdigest() for blob in blobs) != hashes:
         raise ValueError("equity archive digest mismatch")
     values = (

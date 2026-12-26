@@ -36,7 +36,7 @@ CEO receives an explicit browser business-permission set rather than a wildcard.
 | `/financial-ai` | `financial_ai.read` |
 | `/settings` | `settings.read` |
 | `/risk` | `risk.read` |
-| `/users` | `user.read` |
+| `/user`（含 `/user/list`）、`/users` | `user.read` |
 | `/audit` | `audit:read` |
 | `/account` | `profile.read_self` |
 

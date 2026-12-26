@@ -17,6 +17,7 @@ export const BROWSER_ROUTE_CAPABILITIES: Readonly<Record<string, PermissionRequi
     '/risk/detail': 'risk.read',
     '/risk/users': 'user.read',
     '/risk/profile': 'profile.read_self',
+    '/user': 'user.read',
     '/users': 'user.read',
     '/audit': 'audit:read',
     '/account': 'profile.read_self',

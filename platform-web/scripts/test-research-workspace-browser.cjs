@@ -36,7 +36,7 @@ new Function('require','module','exports',${JSON.stringify(
 const sidebar = {emits:['toggle'],setup(_,ctx){return()=>Vue.h('button',{onClick:()=>ctx.emit('toggle')},'toggle')}};
 const component = {exports:{}};
 new Function('require','module','exports',${JSON.stringify(code)})(name=>({
-  vue:Vue,'@/store/modules/user':{useUserStore:()=>window.user},
+  vue:Vue,'vue-router':{useRoute:()=>({path:'/hedge-board/macro',fullPath:'/hedge-board/macro',query:{}})},'@/store/modules/user':{useUserStore:()=>window.user},
   './ResearchSidebar.vue':{default:sidebar},'../composables/researchWorkspace':state.exports,
 })[name],component,component.exports);
 component.exports.default.__scopeId='data-v-workspace-check';

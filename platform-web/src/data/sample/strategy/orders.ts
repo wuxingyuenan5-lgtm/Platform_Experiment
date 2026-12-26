@@ -574,7 +574,7 @@ export const strategyOrderProfiles = {
     tables: makeTwoLegTables('国内腿', '海外腿'),
   },
   dip: {
-    label: '抄底',
+    label: '贝塔',
     tabs: commonTabs,
     tables: dipTables,
   },

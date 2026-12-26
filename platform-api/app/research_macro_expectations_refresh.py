@@ -10,6 +10,7 @@ liquidity are intentionally omitted instead of being shown as precise probabilit
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -21,9 +22,9 @@ from app.research_provider_errors import ResearchProviderError
 
 _URL = "https://gamma-api.polymarket.com/markets"
 _EVENTS_URL = "https://gamma-api.polymarket.com/events"
-_CLOB_HISTORY_URL = "https://clob.polymarket.com/prices-history"
+PRICE_HISTORY_URL = "https://data-api.polymarket.com/v2/prices-history"
 _SOURCE = "Polymarket public markets (curated, read-only)"
-_HISTORY_MAX_POINTS = 30 * 24 * 12  # 30 days at the five-minute refresh cadence
+_HISTORY_MAX_POINTS = 30 * 24  # At most one observed point per UTC hour
 # The volume-ranked /markets feed is not guaranteed to contain a live Fed
 # contract.  Keep this list deliberately short and fetch it through the same
 # public Gamma API, so monetary-policy expectations do not disappear merely
@@ -126,6 +127,7 @@ def _category(title: str) -> str | None:
     lowered = f" {title.lower()} "
     if any(term in lowered for term in _EXCLUDED):
         return None
+
     def contains(term: str) -> bool:
         pattern = rf"(?<![a-z]){re.escape(term.lower())}(?![a-z])"
         return re.search(pattern, lowered) is not None
@@ -216,48 +218,100 @@ def _yes_token_id(row: dict[str, Any]) -> str | None:
     return token or None
 
 
-def _fetch_historical_points(client: httpx.Client, row: dict[str, Any]) -> list[dict[str, Any]]:
+def hourly_history(previous, incoming):
+    """Last actual observation in each UTC hour, keeping the source timestamp."""
+    points = {}
+    for point in [*previous, *incoming]:
+        if not point.get("observedAt") or point.get("probability") is None:
+            continue
+        at = datetime.fromisoformat(point["observedAt"].replace("Z", "+00:00"))
+        if at.tzinfo is None:
+            raise ValueError("prediction timestamps must include timezone")
+        hour = int(at.timestamp()) // 3600
+        if hour not in points or at >= points[hour][0]:
+            points[hour] = (at, point)
+    return [points[h][1] for h in sorted(points)]
+
+
+def price_history_window(request, token: str, start: int, end: int) -> list[dict[str, Any]]:
+    """Read one complete Data API v2 window [start, end), including all pages."""
+    if start >= end:
+        return []
+    params = {"token_id": token, "start": start, "end": end, "bucket_seconds": 3600}
+    cursors = set()
+    points = []
+    while True:
+        payload = request(params)
+        if not isinstance(payload, dict):
+            raise ValueError("invalid Polymarket history response")
+        rows, page = payload.get("data"), payload.get("pagination")
+        if not isinstance(rows, list) or not isinstance(page, dict):
+            raise ValueError("invalid Polymarket history response")
+        for row in rows:
+            stamp = row["timestamp"]
+            price = row["price"]
+            if (type(stamp) is not int or type(price) not in (int, float)
+                    or not 0 <= price <= 1 or row["resolution_seconds"] not in (0, 3600)):
+                raise ValueError("invalid Polymarket history point")
+            # The first bucket can precede start. The final tick may be off-grid.
+            if start <= stamp < end:
+                points.append({
+                    "observedAt": datetime.fromtimestamp(stamp, UTC).isoformat(),
+                    "probability": round(price * 100, 10),
+                })
+        if page.get("has_more") is False:
+            return points
+        cursor = page.get("next_cursor")
+        if (page.get("has_more") is not True or not isinstance(cursor, str)
+                or not cursor or cursor in cursors):
+            raise ValueError("invalid Polymarket history pagination")
+        cursors.add(cursor)
+        params = {"cursor": cursor}
+
+
+def _fetch_historical_points(
+    client: httpx.Client, row: dict[str, Any], since=None
+) -> list[dict[str, Any]]:
     """Backfill the Yes-leg price history used by the local probability chart."""
     token = _yes_token_id(row)
     if token is None:
         return []
-    try:
+    end = int(datetime.now(UTC).timestamp())
+    start = end - 30 * 86400
+    if since:
+        start = max(start, int(datetime.fromisoformat(since).timestamp()))
+
+    def request(params):
         response = client.get(
-            _CLOB_HISTORY_URL,
-            params={"market": token, "interval": "all", "fidelity": 5},
+            PRICE_HISTORY_URL,
+            params=params,
             headers={"User-Agent": "Platform-API macro-expectations"},
         )
         response.raise_for_status()
-        payload = response.json()
-    except Exception:
-        return []
-    raw_points = payload.get("history") if isinstance(payload, dict) else None
-    if not isinstance(raw_points, list):
-        return []
+        return response.json()
+
     points: list[dict[str, Any]] = []
-    for point in raw_points:
-        if not isinstance(point, dict):
-            continue
-        try:
-            timestamp = datetime.fromtimestamp(float(point["t"]), tz=UTC)
-            probability = float(point["p"])
-        except (KeyError, TypeError, ValueError, OverflowError):
-            continue
-        if not 0 <= probability <= 1:
-            continue
-        points.append(
-            {
-                "observedAt": timestamp.isoformat(),
-                "probability": round(probability * 100, 2),
-            }
-        )
-    return points[-_HISTORY_MAX_POINTS:]
+    try:
+        while start < end:
+            stop = min(start + 14 * 86400, end)
+            points.extend(price_history_window(request, token, start, stop))
+            start = stop
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        logging.getLogger(__name__).warning("Polymarket chart history unavailable for %s", row.get("id"))
+    return hourly_history([], points)[-_HISTORY_MAX_POINTS:]
 
 
 def fetch_macro_expectations(
     *, timeout_seconds: float = 15.0, limit: int = 200
 ) -> list[dict[str, Any]]:
     historical_points_by_market: dict[str, list[dict[str, Any]]] = {}
+    path = hedge_board_data_root() / "public/v1/macro/expectations.json"
+    old = json.loads(path.read_bytes()) if path.exists() else {}
+    last = {
+        str(e["id"]): e["history"][-1]["observedAt"]
+        for e in old.get("events", [])
+        if e.get("history")
+    }
     try:
         # Use the deployment-provided proxy/trust settings; the application
         # never hard-codes a local proxy address.
@@ -308,7 +362,10 @@ def fetch_macro_expectations(
                 if _category(title) != "monetary_policy":
                     continue
                 market_id = str(row.get("id") or row.get("conditionId") or row.get("slug") or title)
-                historical_points_by_market[market_id] = _fetch_historical_points(client, row)
+                if market_id not in historical_points_by_market:
+                    historical_points_by_market[market_id] = _fetch_historical_points(
+                        client, row, last.get(market_id)
+                    )
     except Exception as exc:
         raise ResearchProviderError(
             f"macro_expectation_upstream_unavailable:{type(exc).__name__}"
@@ -342,9 +399,11 @@ def refresh_macro_expectations(*, force: bool = False) -> str:
         try:
             previous = json.loads(target.read_text(encoding="utf-8"))
             updated = datetime.fromisoformat(
-                str(previous.get("updatedAt", "")).replace("Z", "+00:00")
+                str(previous.get("attemptedAt") or previous.get("updatedAt", "")).replace(
+                    "Z", "+00:00"
+                )
             )
-            if datetime.now(UTC) - updated < timedelta(minutes=5):
+            if datetime.now(UTC) - updated < timedelta(hours=1):
                 return "up_to_date"
         except (OSError, ValueError, json.JSONDecodeError):
             pass
@@ -357,6 +416,7 @@ def refresh_macro_expectations(*, force: bool = False) -> str:
             previous = json.loads(target.read_text(encoding="utf-8"))
             if isinstance(previous, dict) and previous.get("events"):
                 previous["status"] = "stale"
+                previous["attemptedAt"] = datetime.now(UTC).isoformat()
                 write_local_json("public/v1/macro/expectations.json", previous)
                 return "stale"
         except (OSError, ValueError, json.JSONDecodeError, ResearchProviderError):
@@ -379,15 +439,7 @@ def refresh_macro_expectations(*, force: bool = False) -> str:
         history = [point for point in prior.get("history", []) if isinstance(point, dict)]
         history.extend(point for point in historical_points if isinstance(point, dict))
         history.append({"observedAt": now.isoformat(), "probability": event["probability"]})
-        deduped = {
-            str(point.get("observedAt")): point
-            for point in history
-            if point.get("observedAt") and point.get("probability") is not None
-        }
-        event["history"] = [
-            deduped[key]
-            for key in sorted(deduped)
-        ][-_HISTORY_MAX_POINTS:]
+        event["history"] = hourly_history([], history)[-_HISTORY_MAX_POINTS:]
     write_local_json(
         "public/v1/macro/expectations.json",
         {

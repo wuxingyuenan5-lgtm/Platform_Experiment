@@ -53,11 +53,27 @@
             <span>正数后移，负数前移</span>
           </label>
         </div>
-        <p class="scope-note">
-          统计范围：{{ broad.cats.length }}类宽基ETF<span v-if="coverage"
-            >（{{ coverage.date }}：{{ coverage.covered }} /
-            {{ coverage.expected }}只数据完整）</span
-          >。
+        <details v-if="coverage && coverage.covered < coverage.expected" class="flow-coverage">
+          <summary>
+            {{ coverage.date }} · {{ broad.cats.length }} 类宽基 ETF 已齐 {{ coverage.covered }}/{{
+              coverage.expected
+            }}
+            只 · {{ coverage.covered ? '部分样本' : '净流入待发布' }}
+            <span v-if="summaryDate && summaryDate !== coverage.date">
+              · 净流入统计截至 {{ summaryDate }}</span
+            >
+          </summary>
+          <p v-for="item in coverage.missing" :key="item.name">
+            <strong>{{ item.name }} · 缺 {{ item.count }} 只</strong>
+            {{ item.codes.join('、') || '名单暂缺' }}
+          </p>
+        </details>
+        <p v-else class="scope-note">
+          {{ broad.cats.length }} 类宽基 ETF
+          <span v-if="coverage">
+            · {{ coverage.date }} 已齐 {{ coverage.covered }}/{{ coverage.expected }} 只</span
+          >
+          <span v-else> · 暂无覆盖数据</span>
         </p>
         <p v-if="missing" class="notice"
           >所选范围有 {{ missing }} 个期间数据不完整，缺失值及其后的累计值留空。</p
@@ -136,14 +152,24 @@
     type IndexPrices,
   } from './etfFlowAnalysis';
 
-  const props = defineProps<{ reference?: Record<string, any>; flowOnly?: boolean }>();
+  const props = defineProps<{
+    reference?: Record<string, any>;
+    flowOnly?: boolean;
+    summaryDate?: string | null;
+  }>();
   const broad = computed(() => props.reference?.broadData as BroadFlowInput | undefined);
   const coverage = computed(() => {
     const date = broad.value?.dates.at(-1);
-    const groups = date && props.reference?.nativeCoverage?.broad?.[date];
+    const groups =
+      date && (broad.value?.coverage?.[date] ?? props.reference?.nativeCoverage?.broad?.[date]);
     if (!groups || !broad.value?.cats.every((category) => groups[category])) return null;
     return {
       date,
+      missing: broad.value.cats.flatMap((name) => {
+        const group = groups[name];
+        const count = group.expected - group.covered;
+        return count > 0 ? [{ name, count, codes: group.missingCodes || [] }] : [];
+      }),
       expected: broad.value.cats.reduce((sum, category) => sum + groups[category].expected, 0),
       covered: broad.value.cats.reduce((sum, category) => sum + groups[category].covered, 0),
     };
@@ -318,6 +344,25 @@
     margin-bottom: 12px;
     font-size: 12px;
     gap: 12px;
+  }
+
+  .flow-coverage {
+    max-height: 220px;
+    margin: 6px 0;
+    padding: 6px 10px;
+    overflow: auto;
+    background: var(--strategy-surface-2);
+    color: var(--strategy-text-2);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .flow-coverage strong {
+    margin-right: 8px;
+  }
+
+  .flow-coverage p {
+    margin: 5px 0;
   }
 
   .scope-note {

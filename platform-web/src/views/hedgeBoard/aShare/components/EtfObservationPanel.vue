@@ -36,6 +36,7 @@
     <EtfDailyFlowPanel
       v-if="mode === 'daily' && snapshot"
       :reference="snapshot.reference"
+      :summary-date="summary?.date"
       :flow-only="flowOnly"
     />
     <div v-else-if="mode !== 'daily'" ref="host" class="etf-observation"></div>
@@ -130,6 +131,11 @@
   const summary = computed(() =>
     props.mode === 'intraday' ? snapshot.value?.intradaySummary : snapshot.value?.summary,
   );
+  const coverageLabel = computed(() => {
+    const data = snapshot.value?.summary;
+    if (!data?.basketCount || data.coveredCount == null) return '';
+    return data.coveredCount === data.basketCount ? '完整' : '部分';
+  });
   function formatStat(value: string | null | undefined, digits = 1, signed = false) {
     if (value == null || !Number.isFinite(Number(value))) return '—';
     const number = Number(value);
@@ -142,14 +148,11 @@
     const current = summary.value;
     const scope = props.mode === 'daily' ? '宽基ETF' : '25只ETF';
     const date = current?.date || '暂无数据';
-    const partial =
-      props.mode === 'daily' &&
-      current?.coveredCount != null &&
-      current.coveredCount < current.basketCount;
+    const partial = coverageLabel.value === '部分';
     const flowDefinition = `${scope}：同日单位净值×交易所份额变动；按已取得成员汇总，全部缺失时留空。`;
     const flows = [
       {
-        label: `${scope} · 最新${partial ? '' : '完整'}日净流入`,
+        label: `${scope} · 最新${coverageLabel.value === '完整' ? '完整' : ''}日净流入`,
         value: current?.flow1Yi,
         days: 1,
         detail: `${date}${
@@ -175,7 +178,8 @@
       const average = formatStat(flowDailyAverage(value, days)?.toString(), 2, true);
       return {
         label,
-        value: days === 1 ? `${formatStat(value, 2, true)} 亿元` : `${total} | ${average}亿元`,
+        value:
+          days === 1 ? `${formatStat(value, 2, true)} 亿元` : `${total} | ${average}\u00a0亿元`,
         detail,
         tone: Number(value) > 0 ? 'positive' : Number(value) < 0 ? 'negative' : '',
         definition: flowDefinition + (days > 1 ? `日均为未取位累计值÷${days}个交易日。` : ''),
@@ -246,11 +250,28 @@
     if (props.mode !== 'intraday') {
       const amounts = data.reference.broadDailyData?.amount || [];
       const amountDate = dates.findLast((_: string, i: number) => amounts[i] != null);
-      return `宽基ETF统计 · 成交额截至 ${amountDate || '暂无数据'} · 净申购完整日至 ${
+      const status = data.sources.reference?.status;
+      const pending: string[] = [];
+      if (status === 'partial') {
+        const daily = data.reference.dailyData;
+        const latest = data.summary?.partialDates?.slice().sort().at(-1);
+        if (latest && latest >= (data.summary?.date || '')) pending.push(latest + ' 宽基申赎');
+        if (daily && daily.netflow?.at(-1) == null) pending.push('25只监测池申赎');
+        if (daily && daily.amount?.at(-1) == null) pending.push('25只监测池成交额');
+        if (data.reference.nativeStatus === 'partial') pending.push('基金底层行情或份额');
+      }
+      const note =
+        status === 'ready'
+          ? ''
+          : status === 'partial'
+          ? ' · ' +
+            (pending.length ? pending.join('、') + '待齐' : '数据包有未齐项，来源未标明子项')
+          : ' · 更新异常，保留历史';
+      return `宽基ETF统计 · 成交额截至 ${amountDate || '暂无数据'} · 净申购统计截至 ${
         data.summary?.date || '暂无数据'
-      } · ${data.sources.reference?.sourceLabel || '历史留存数据'}${
-        data.sources.reference?.status !== 'ready' ? ' · 部分份额／净值待齐或更新异常' : ''
-      }`;
+      }${coverageLabel.value === '部分' ? '（部分覆盖）' : ''} · ${
+        data.sources.reference?.sourceLabel || '历史留存数据'
+      }${note}`;
     }
     return `分时截至 ${
       source?.observationTime ||
@@ -417,30 +438,32 @@
 
   .overview-stats {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: 1fr 1.25fr 1.25fr 1fr 1fr;
     gap: 10px;
     margin-bottom: 12px;
   }
 
   .stat-card {
-    padding: 12px 14px;
-    border: 1px solid #dbe4ee;
-    border-radius: 10px;
-    background: #fff;
+    padding: 10px 12px;
+    border: 1px solid var(--strategy-border);
+    border-radius: 6px;
+    background: var(--strategy-surface);
   }
 
   .stat-label,
   .stat-detail {
-    color: #64748b;
+    color: var(--strategy-text-3);
     font-size: 12px;
   }
 
   .stat-value {
     margin: 4px 0;
-    color: #182c45;
-    font-size: 24px;
+    color: var(--strategy-text-1);
+    font-size: clamp(15px, 1.24vw, 21px);
     font-weight: 700;
     line-height: 1.25;
+    word-break: keep-all;
+    font-variant-numeric: tabular-nums;
   }
 
   .positive {
@@ -451,7 +474,7 @@
     color: #2fa36b;
   }
 
-  @media (max-width: 1100px) {
+  @media (max-width: 1240px) {
     .overview-stats {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }

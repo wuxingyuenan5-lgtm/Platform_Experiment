@@ -157,6 +157,13 @@ def sync_capital_history(account_id, *, force=False):
         code = f"{type(exc).__name__}"
         if getattr(exc, "response", None) is not None:
             code += f":{exc.response.status_code}"
+            if exc.response.status_code == 503:
+                try:
+                    detail = exc.response.json()
+                except ValueError:
+                    detail = None
+                if detail == {"detail": "bybit_funding_history_permission_denied_10005"}:
+                    code = "bybit_funding_history_permission_denied_10005"
         with connection() as db:
             db.execute(
                 "UPDATE account_capital_sync SET status='failed',error_code=? WHERE account_id=?",

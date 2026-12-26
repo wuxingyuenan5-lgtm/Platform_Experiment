@@ -361,7 +361,7 @@ def test_incoherent_etf_basket_keeps_last_good_native_session(tmp_path, monkeypa
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
-            return datetime(2026, 11, 3, 1, 31, tzinfo=UTC)
+            return datetime(2026, 11, 3, 1, 36, tzinfo=UTC)
 
     monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
     monkeypatch.setattr(etf, "datetime", Clock)
@@ -380,16 +380,18 @@ def test_incoherent_etf_basket_keeps_last_good_native_session(tmp_path, monkeypa
         if request.url.path == "/data.js":
             return httpx.Response(200, text=text(reference()))
         if request.url.path.endswith("trends2/get"):
-            stamp = "2026-11-02 15:00" if failure else "2026-11-03 09:31"
+            stamps = ["2026-11-02 15:00"] if failure else [f"2026-11-03 09:{i}" for i in range(31,36)]
             return httpx.Response(200, json={"data": {
                 "code": "510180", "market": 1,
-                "trends": [stamp + ",0,3.123456,0,0,0,100.10,0"],
+                "trends": [stamp + ",0,3.123456,0,0,0,100.10,0" for stamp in stamps],
             }})
         if request.url.path.endswith("CN_MarketDataService.getKLineData"):
             day = "2026-11-02 15:00:00" if failure else "2026-11-03 09:31:00"
             if failure == "mixed_minute_days" and request.url.params["symbol"] == etf.SYMBOLS[-1]:
                 day = "2026-11-03 09:31:00"
-            return httpx.Response(200, json=[{"day": day, "close": "3.123456", "amount": "100.10"}])
+            times = [day] if failure else [f"2026-11-03 09:{i}:00" for i in range(31,36)]
+            return httpx.Response(200, json=[
+                {"day": t, "close": "3.123456", "amount": "100.10"} for t in times])
         assert request.url.host == "qt.gtimg.cn"
         rows = [
             {"f12": s[2:], "f14": s, "f2": "3.123456", "f3": 0, "f6": 100, "f18": 3}
@@ -424,6 +426,8 @@ def test_incoherent_etf_basket_keeps_last_good_native_session(tmp_path, monkeypa
     assert recovered["sources"]["live"]["status"] == "ready"
     assert recovered["sources"]["live"]["observationDate"] == "2026-11-03"
     assert recovered["live"] != old["data"]
+    assert recovered["live"]["klines"][etf.LIVE_SYMBOLS[0]] == [
+        {"day":"2026-11-03 09:35:00","amount":"500.50","close":"3.123456"}]
     assert set(recovered["live"]["klines"]) == set(etf.LIVE_SYMBOLS)
     assert (tmp_path / "history/research/etf-observation/2026-11-03.json").exists()
 

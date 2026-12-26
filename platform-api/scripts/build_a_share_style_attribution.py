@@ -14,6 +14,7 @@ from py_mini_racer import MiniRacer
 from app.data_audit_calendar import cached_sessions
 from app.research_a_share_repository import read_dataset, read_dataset_metadata
 from app.research_local_data import hedge_board_data_root, write_local_json
+from app.research_raw_cache import cached_price
 from app.research_style_attribution import INDUSTRIES, IndexWeights, calculate_attribution
 
 OUTPUT = "public/v1/equity/cn-style-attribution.json"
@@ -84,18 +85,18 @@ def industry_code(rows) -> dict[str, int]:
 
 
 def read_daily(cache: Path, symbol: str, decoder: MiniRacer):
-    qq = cache / f"{symbol}.json"
-    if qq.is_file():
-        price = read_json(qq).get("data", {}).get(symbol, {})
+    qq = cached_price(cache / f"{symbol}.json")
+    if qq:
+        price = json.loads(qq).get("data", {}).get(symbol, {})
         rows = price.get("qfqday", price.get("day", []))
         if rows:
             return [(r[0], number(r[2]), number(r[5]) * 100) for r in rows]
-    sina = cache / f"{symbol}-sina.txt"
-    fractions = cache / f"{symbol}-factor.txt"
-    if not sina.is_file() or not fractions.is_file():
+    sina = cached_price(cache / f"{symbol}-sina.txt")
+    fractions = cached_price(cache / f"{symbol}-factor.txt")
+    if not sina or not fractions:
         return []
-    encoded = sina.read_text(encoding="utf-8").split("=", 1)[1].split(";", 1)[0].strip().strip('"')
-    adjustment = fractions.read_text(encoding="utf-8").split("=", 1)[1].splitlines()[0].rstrip(";")
+    encoded = sina.decode("utf-8").split("=", 1)[1].split(";", 1)[0].strip().strip('"')
+    adjustment = fractions.decode("utf-8").split("=", 1)[1].splitlines()[0].rstrip(";")
     factors = sorted((r["d"], number(r["f"])) for r in json.loads(adjustment)["data"])
     factor_days = [day for day, _ in factors]
     result = []
@@ -216,7 +217,10 @@ def build(as_of: str, cache: Path, inputs: Path) -> dict:
     previous = statement(inputs / f"RPT_LICO_FN_CPD-{year - 1}-09-30.json", as_of)
     annual = statement(inputs / f"RPT_LICO_FN_CPD-{year - 1}-12-31.json", as_of)
     industry = industry_code(snapshot["memberships"])
-    prices_map = {row["code"]: number(row.get("nmc")) for row in read_json(cache / "universe.json")}
+    prices_map = {
+        row["code"]: number(row.get("nmc"))
+        for row in json.loads(cached_price(cache / "universe.json"))
+    }
     quotes = [
         r
         for r in snapshot["quotes"]

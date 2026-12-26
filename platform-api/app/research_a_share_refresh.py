@@ -544,18 +544,13 @@ def _refresh_limit_artifacts_once(trade_date: str) -> None:
     except Exception:
         _LOGGER.warning("A-share limit board refresh failed for %s", trade_date, exc_info=True)
 
-    # Repair rankings only for days with a completed limit-board archive.  The
-    # provider may publish the board archive after the calendar close.  Asking
-    # for the current day before that point can return a valid-looking empty
-    # ranking and would otherwise freeze an incomplete snapshot as ready.
-    for day in sorted(archived_limit_dates(), reverse=True):
-        if day > trade_date:
-            continue
+    # Eastmoney sector quotes are current snapshots, never backdate them.
+    if trade_date in archived_limit_dates():
         try:
-            if not ready_limit_sector_reference(day):
-                refresh_limit_sector_reference(day)
+            if not ready_limit_sector_reference(trade_date):
+                refresh_limit_sector_reference(trade_date)
         except Exception:
-            _LOGGER.warning("A-share sector rankings refresh failed for %s", day, exc_info=True)
+            _LOGGER.warning("A-share sector rankings refresh failed for %s", trade_date, exc_info=True)
 
 
 def _latest_closed_limit_day(now: datetime | None = None) -> str | None:

@@ -707,6 +707,7 @@
 </template>
 
 <script setup lang="ts">
+  import { useResearchViewState } from '../composables/researchWorkspace';
   import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
   import { Modal } from 'ant-design-vue';
   import { useRoute, useRouter } from 'vue-router';
@@ -1490,7 +1491,7 @@
     profile = shallowRef<Security>(),
     symbol = ref(typeof initial.chart?.symbol === 'string' ? initial.chart.symbol : 'AAPL');
   const chartList = ref('');
-  const chartQuery = ref(''),
+  const chartQuery = useResearchViewState('CrossAssetScreener:chartQuery', ''),
     chartCategory = ref('all');
   const chartCategories = computed(() => [
     ...new Set(assets.value.map((s) => (s.kind === 'stock' ? s.sector : s.category))),

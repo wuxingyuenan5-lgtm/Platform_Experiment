@@ -264,7 +264,7 @@ def filter_capital_history(instance_id, account_id, points):
                 "SELECT payload_json FROM market_spread_snapshots "
                 "WHERE strategy_key='cross_venue_spread' AND strategy_instance_id=? "
                 "AND observed_at>=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 1",
-                (instance_id, (at - timedelta(seconds=120)).isoformat(), at.isoformat()),
+                (instance_id, (at - timedelta(minutes=5)).isoformat(), at.isoformat()),
             ).fetchone()
             if not row:
                 return False

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
@@ -14,7 +16,11 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from app.cross_spread_schedule import resolve_mt5_session_state
 from app.market_spool import MarketSpool
 from app.research_clock import quote_time_quality
-from app.research_minute import MinuteHistory
+from app.research_minute import SAMPLE_MS, MinuteHistory
+
+
+def next_slot(now, period, offset):
+    return (int(now - offset) // period + 1) * period + offset
 
 
 class ResearchCapture:
@@ -31,9 +37,10 @@ class ResearchCapture:
         self._sample_lock = threading.Lock()
         self._sampled_at: dict[str, float] = {}
         self._research_tickers: dict[str, dict] = {}
-        self._mt5_sample_bucket = -1
+        self._mt5_fee_bucket = -1
         self.minute_history = MinuteHistory()
         self._mt5_minute_seen = set()
+        self._funding_due = {}
 
     def start(self):
         if not self.settings.research_capture_enabled:
@@ -47,6 +54,9 @@ class ResearchCapture:
                 max_bytes=self.settings.research_spool_max_bytes,
                 min_free_bytes=self.settings.research_min_free_bytes,
             )
+            schedule = self.spool.root / "funding-schedule.json"
+            if schedule.exists():
+                self._funding_due = json.loads(schedule.read_text())
             self.spool.start()
         except Exception as exc:
             self.error = str(exc)
@@ -60,7 +70,7 @@ class ResearchCapture:
             self._clock,
             self._mt5_clock,
             self._prices,
-            self._mt5_history,
+            self._daily_review,
         ):
             t = threading.Thread(target=target, name="research-" + target.__name__, daemon=True)
             t.start()
@@ -80,7 +90,7 @@ class ResearchCapture:
                         if row["entity"] in {"mt5:XAUUSD", "cross-gold"}
                         else "public",
                         row,
-                        source_layer="observed_minute_aggregate",
+                        source_layer="observed_5m_aggregate",
                         quality=row["quality"],
                     ),
                 )
@@ -124,33 +134,28 @@ class ResearchCapture:
                     if not bids or not asks:
                         self._quality(":".join(stream.split(":")[:2]), scope, "empty_top_quote")
                         return False
-                    payload = {
-                        "symbol": topic.rsplit(".", 1)[-1],
-                        "category": stream.split(":")[1],
-                        "bid": bids[0][0],
-                        "ask": asks[0][0],
-                        "bidSize": bids[0][1],
-                        "askSize": asks[0][1],
-                        "samplingIntervalMs": 60000,
-                        "sampling": "first_observed_per_utc_minute",
-                    }
+                    category = ":".join(stream.split(":")[:2])
                     self.minute_history.observe(
-                        f"bybit:{payload['category']}:{payload['symbol']}",
+                        category + ":" + topic.rsplit(".", 1)[-1],
                         int(datetime.now(UTC).timestamp() * 1000),
                         kwargs.get("source_ms"),
-                        payload["bid"],
-                        payload["ask"],
+                        bids[0][0],
+                        asks[0][0],
                         quote_time_quality(self.bybit_clock, kwargs.get("source_ms")),
                     )
-                    kind = "quote_sample"
-                    kwargs["source_layer"] = "sampled_top_quote_1m"
+                    # The best bid/ask only lives in memory for the next paired observation.
+                    self._bybit_last_received[category] = now
+                    self.source_health[category] = {
+                        "status": "receiving",
+                        "lastReceivedAt": datetime.now(UTC).isoformat(),
+                    }
+                    return True
                 else:
                     # Never persist an unexpected depth/delta as a complete sampled quote.
                     self._quality(
                         ":".join(stream.split(":")[:2]), scope, "unsupported_research_feed"
                     )
                     return False
-                # Shared UTC minute boundaries align the independently observed legs.
                 # Native and receive timestamps remain the actual observation times.
                 if self._sampled_at.get(stream) == bucket:
                     self._bybit_last_received[":".join(stream.split(":")[:2])] = now
@@ -161,14 +166,14 @@ class ResearchCapture:
         )
         if accepted:
             self.source_health[stream] = {
-                "status": "received" if kind in {"bybit_message", "quote_sample"} else "gap",
+                "status": "received" if kind == "bybit_message" else "gap",
                 "lastReceivedAt": datetime.now(UTC).isoformat(),
                 "sourceTimeMs": str(kwargs["source_ms"])
                 if kwargs.get("source_ms") is not None
                 else None,
                 "reason": payload.get("reason") if kind == "quality" else None,
             }
-        if accepted and kind in {"bybit_message", "quote_sample"}:
+        if accepted and kind == "bybit_message":
             category = ":".join(stream.split(":")[:2])
             self._bybit_last_received[category] = monotonic()
             self.source_health[category] = {
@@ -317,12 +322,7 @@ class ResearchCapture:
             self._quality("mt5", "unavailable", "fixed_quote_account_missing")
             return
         scope = "account:" + account
-        cursor_path = self.spool.root / "mt5-cursor.json"
         start = None
-        if cursor_path.exists():
-            state = json.loads(cursor_path.read_text())
-            if state.get("account") == account:
-                start = datetime.fromisoformat(state["end"]) - timedelta(milliseconds=2)
         while not self.stop_event.is_set() and not self.spool.error:
             if self.settings.live_write_enabled:
                 self._quality("mt5", scope, "research_yielded_to_live_write")
@@ -346,34 +346,9 @@ class ResearchCapture:
                 self.source_health["mt5:XAUUSD"] = {"status": "waiting_native_clock"}
                 self.stop_event.wait(1)
                 continue
-            if start is not None and (reference - start).total_seconds() > 5:
-                from app.research_price_history import checkpoint
-
-                gap_path = self.spool.root / "mt5-recovery-gap.json"
-                old_gap = json.loads(gap_path.read_text()) if gap_path.exists() else {}
-                history_path = self.spool.root / "mt5-history-cursor.json"
-                history_state = (
-                    json.loads(history_path.read_text()) if history_path.exists() else {}
-                )
-                pending = old_gap.get("target", "") > history_state.get("target", "")
-                gap_start = (
-                    min(start.isoformat(), old_gap.get("start", start.isoformat()))
-                    if pending
-                    else start.isoformat()
-                )
-                checkpoint(
-                    gap_path,
-                    {"account": account, "start": gap_start, "target": reference.isoformat()},
-                )
-                self._quality("mt5:recovery", scope, "live_cursor_backlog_queued_for_history")
-                self.source_health["mt5:recovery"] = {
-                    "status": "backfilling",
-                    "start": gap_start,
-                    "target": reference.isoformat(),
-                    "lastReadAt": datetime.now(UTC).isoformat(),
-                }
-                start = None
-            if start is None:
+            # No quote history or tick replay. Only current observations can form a spread.
+            if start is None or (reference - start).total_seconds() > 5:
+                self._mt5_minute_seen.clear()
                 start = reference - timedelta(seconds=1)
             end = min(reference, start + timedelta(seconds=10))
             if end <= start:
@@ -416,17 +391,6 @@ class ResearchCapture:
                         "lastReceivedAt": received,
                     }
                 mode = "backfill" if (reference - start).total_seconds() > 2 else "realtime"
-                batch.update(
-                    {
-                        "account": account,
-                        "start": start.isoformat(),
-                        "end": end.isoformat(),
-                        "queryClockVersion": "bybit-clock-interval.v1",
-                        "timeConversionVersion": evidence["methodVersion"],
-                        "nativeUtcOffsetMs": evidence["nativeUtcOffsetMs"],
-                        "nativeClockEvidence": evidence,
-                    }
-                )
                 new_seen = set()
                 for tick in batch.get("ticks", []):
                     identity = (tick.get("time_msc"), tick.get("bid"), tick.get("ask"))
@@ -445,47 +409,18 @@ class ResearchCapture:
                         ),
                     )
                 self._mt5_minute_seen = new_seen
-                # The Worker still reads native ticks; only the research archive is sampled.
-                batch = sample_ticks(batch, 60000)
-                batch["ticks"] = [
-                    tick
-                    for tick in batch["ticks"]
-                    if int(tick["time_msc"]) // 60000 > self._mt5_sample_bucket
-                ]
-                batch["sampling"] = "first_batch_last_native_tick_per_minute"
-                accepted = (
-                    self.spool.capture(
-                        "mt5_batch",
+                fee_bucket = int(reference.timestamp() * 1000) // SAMPLE_MS
+                if mode == "realtime" and batch.get("ticks") and fee_bucket > self._mt5_fee_bucket:
+                    fee = fee_sample(batch, evidence)
+                    if fee is not None and self.spool.capture(
+                        "mt5_fee_sample",
                         "mt5:XAUUSD",
                         scope,
-                        batch,
-                        mode=mode,
-                        source_layer="sampled_tick_1m",
+                        fee,
                         received_at=received,
-                        source_clock=self.bybit_clock,
-                    )
-                    if batch["ticks"]
-                    else 0
-                )
-                if accepted is False:
-                    break
-                # Wait for the fsynced batch before checkpointing. Queue ordering is shared.
-                while not self.stop_event.is_set() and not self.spool.error:
-                    if self.spool.durable_sequence >= accepted:
-                        break
-                    self.stop_event.wait(0.02)
-                if self.spool.error or self.stop_event.is_set():
-                    break
-                if batch["ticks"]:
-                    self._mt5_sample_bucket = int(batch["ticks"][-1]["time_msc"]) // 60000
-                temp = cursor_path.with_suffix(".tmp")
-                with temp.open("w") as f:
-                    f.write(json.dumps({"account": account, "end": end.isoformat()}))
-                    f.flush()
-                    import os
-
-                    os.fsync(f.fileno())
-                temp.replace(cursor_path)
+                        source_layer="inventory_fee_reference_5m",
+                    ):
+                        self._mt5_fee_bucket = fee_bucket
                 start = end - timedelta(milliseconds=2)
             except Exception as exc:
                 reason = (
@@ -506,110 +441,167 @@ class ResearchCapture:
             self.stop_event.wait(self.settings.research_mt5_poll_seconds)
 
     def _rates(self):
+        from app.research_price_history import FUNDING_RESEARCH_SYMBOLS
+        from app.research_rate_history import capture_funding_history, capture_hourly_open_interest
+
         assert self.spool
         account = self.settings.research_bybit_account_id
         if not account or account not in self.settings.bybit_accounts:
             self._quality("bybit:rates", "public", "configured_bybit_owner_required")
             return
-        retry_delay = 2
+        pending = set(FUNDING_RESEARCH_SYMBOLS)
+        interest = set(FUNDING_RESEARCH_SYMBOLS)
+        borrow_due = True
+        hourly = next_slot(time.time(), 3600, 300)
         while not self.stop_event.is_set() and not self.spool.error:
-            delay = 300
-            try:
-                client = self.gateway.bybit._connections.client(account)
-                from app.research_price_history import FUNDING_RESEARCH_SYMBOLS
-                from app.research_rate_history import (
-                    capture_borrow_history,
-                    capture_daily_open_interest,
-                    capture_funding_history,
-                )
-
-                for symbol in FUNDING_RESEARCH_SYMBOLS:
-                    if self.stop_event.is_set():
-                        return
-                    capture_funding_history(
-                        client, self.spool, symbol, self.settings.research_funding_history_days
-                    )
-                # Public VIP tiers; never include private account borrow balances.
-                borrow = client.spot_margin_trade_get_vip_margin_data()
-                if borrow.get("retCode") != 0:
-                    raise ValueError("public borrow profile rejected")
-                # Only the public VIP0 USDT profile is consumed by this research module.
-                tiers = []
-                for tier in borrow.get("result", {}).get("vipCoinList", []):
-                    if tier.get("vipLevel") in ("No VIP", "VIP 0", "0"):
-                        tiers.append(
-                            dict(
-                                tier,
-                                list=[
-                                    r for r in tier.get("list", []) if r.get("currency") == "USDT"
-                                ],
-                            )
-                        )
-                borrow = dict(borrow, result=dict(borrow.get("result", {}), vipCoinList=tiers))
-                self.spool.capture(
-                    "borrow_rates",
-                    "bybit:borrow",
-                    "public",
-                    borrow,
-                    source_layer="public_vip0_usdt_profile",
-                )
-                self.source_health["bybit:rates"] = {
-                    "status": "received",
-                    "lastReceivedAt": datetime.now(UTC).isoformat(),
-                }
+            if time.time() >= hourly:
+                pending.update(FUNDING_RESEARCH_SYMBOLS)
+                interest.update(FUNDING_RESEARCH_SYMBOLS)
+                borrow_due = True
+                hourly = next_slot(time.time(), 3600, 300)
+            for symbol in sorted(pending):
+                if self.stop_event.is_set():
+                    return
+                key = f"bybit:rates:{symbol}"
                 try:
-                    capture_borrow_history(client, self.spool)
-                    self.source_health["bybit:borrow_history"] = {
+                    client = self.gateway.bybit._connections.client(account)
+                    result = capture_funding_history(
+                        client,
+                        self.spool,
+                        symbol,
+                        self.settings.research_funding_history_days,
+                        expected=self._funding_due.get(symbol, ()),
+                    )
+                    if result.get("backfill"):
+                        self.source_health[key] = {"status": "backfilling"}
+                        continue
+                    missing = result["missing"]
+                    if missing and time.time() * 1000 >= missing[0] + 1800000:
+                        self._quality(key, "public", "settlement_overdue")
+                        continue
+                    self.source_health[key] = {
+                        "status": "received",
+                        "lastReceivedAt": datetime.now(UTC).isoformat(),
+                        "through": result["through"],
+                        "pendingSettlement": missing,
+                    }
+                    if not missing:
+                        pending.remove(symbol)
+                except Exception as exc:
+                    self._quality(key, "public", type(exc).__name__)
+            for symbol in sorted(interest):
+                if self.stop_event.is_set():
+                    return
+                key = f"bybit:open_interest:{symbol}"
+                try:
+                    client = self.gateway.bybit._connections.client(account)
+                    stamp = capture_hourly_open_interest(client, self.spool, symbol)
+                    self.source_health[key] = {
+                        "status": "received",
+                        "lastReceivedAt": datetime.now(UTC).isoformat(),
+                        "through": stamp,
+                    }
+                    interest.remove(symbol)
+                except Exception as exc:
+                    self._quality(key, "public", type(exc).__name__)
+            if borrow_due:
+                try:
+                    self._borrow(self.gateway.bybit._connections.client(account))
+                    self.source_health["bybit:borrow"] = {
                         "status": "received",
                         "lastReceivedAt": datetime.now(UTC).isoformat(),
                     }
+                    borrow_due = False
                 except Exception as exc:
-                    self._quality("bybit:borrow_history", "public", type(exc).__name__)
-                try:
-                    capture_daily_open_interest(client, self.spool, FUNDING_RESEARCH_SYMBOLS)
-                except Exception as exc:
-                    self._quality("bybit:open_interest", "public", type(exc).__name__)
-                retry_delay = 2
-            except Exception as exc:
-                self._quality("bybit:rates", "public", type(exc).__name__)
-                delay = retry_delay
-                retry_delay = min(30, retry_delay * 2)
-            self.stop_event.wait(delay)
+                    self._quality("bybit:borrow", "public", type(exc).__name__)
+            delay = max(0, hourly - time.time())
+            self.stop_event.wait(min(delay, 300) if pending or interest or borrow_due else delay)
 
-    def _prices(self):
+    def _borrow(self, client):
+        from app.research_rate_history import capture_borrow_history
+
+        # Public VIP tiers; never include private account borrow balances.
+        borrow = client.spot_margin_trade_get_vip_margin_data()
+        if borrow.get("retCode") != 0:
+            raise ValueError("public borrow profile rejected")
+        # Only the public VIP0 USDT profile is consumed by this research module.
+        tiers = []
+        for tier in borrow.get("result", {}).get("vipCoinList", []):
+            if tier.get("vipLevel") in ("No VIP", "VIP 0", "0"):
+                tiers.append(
+                    dict(
+                        tier,
+                        list=[r for r in tier.get("list", []) if r.get("currency") == "USDT"],
+                    )
+                )
+        borrow = dict(borrow, result=dict(borrow.get("result", {}), vipCoinList=tiers))
+        if not self.spool.capture(
+            "borrow_rates",
+            "bybit:borrow",
+            "public",
+            borrow,
+            source_layer="public_vip0_usdt_profile",
+        ):
+            raise OSError("borrow sample refused")
+        try:
+            capture_borrow_history(client, self.spool)
+            self.source_health["bybit:borrow_history"] = {
+                "status": "received",
+                "lastReceivedAt": datetime.now(UTC).isoformat(),
+            }
+        except Exception as exc:
+            self._quality("bybit:borrow_history", "public", type(exc).__name__)
+
+    def _price_streams(self):
         from app.research_price_history import (
             DAILY_HISTORY_DAYS,
             DAILY_SPOT_STREAMS,
             FUNDING_PAIRED_SYMBOLS,
             FUNDING_RESEARCH_SYMBOLS,
-            STREAMS,
-            capture_prices,
+            MARK_SYMBOLS,
         )
 
+        streams = [(c, s, p, "D", DAILY_HISTORY_DAYS) for c, s, p in DAILY_SPOT_STREAMS]
+        streams += [("linear", symbol, "trade", "5", 2) for symbol in FUNDING_RESEARCH_SYMBOLS]
+        streams += [
+            (category, symbol, price, "5", 2)
+            for symbol in FUNDING_PAIRED_SYMBOLS
+            for category, price in (("spot", "trade"), ("linear", "index"))
+        ]
+        streams += [("linear", symbol, "mark", "5", 2) for symbol in MARK_SYMBOLS]
+        return streams
+
+    def _prices(self):
+        from app.research_price_history import capture_prices, exchange_time_ms
+
         assert self.spool
+        due = {stream: 0 for stream in self._price_streams()}
         while not self.stop_event.is_set() and not self.spool.error:
-            complete = True
-            streams = [(c, s, p, "D", DAILY_HISTORY_DAYS) for c, s, p in DAILY_SPOT_STREAMS]
-            streams += [
-                (c, s, p, "1", self.settings.research_price_history_days) for c, s, p in STREAMS
-            ]
-            streams += [("linear", symbol, "trade", "5", 2) for symbol in FUNDING_RESEARCH_SYMBOLS]
-            streams += [
-                (category, symbol, price, "5", 2)
-                for symbol in FUNDING_PAIRED_SYMBOLS
-                for category, price in (("spot", "trade"), ("linear", "index"))
-            ]
-            for category, symbol, price_type, interval, days in streams:
+            now = time.time()
+            try:
+                client = self.gateway.bybit._connections.client(
+                    self.settings.research_bybit_account_id
+                )
+                venue_ms = exchange_time_ms(client)
+            except Exception as exc:
+                self._quality("bybit:history_clock", "public", type(exc).__name__)
+                self.stop_event.wait(30)
+                continue
+            self.source_health["bybit:history_clock"] = {
+                "status": "received",
+                "lastReceivedAt": datetime.now(UTC).isoformat(),
+            }
+            for stream in due:
                 if self.stop_event.is_set():
                     return
+                if due[stream] > now:
+                    continue
+                category, symbol, price_type, interval, days = stream
+                period = 86400 if interval == "D" else 300
                 key = (
-                    f"history:{category}:{symbol}:{price_type}"
-                    + ({"D": ":1d", "5": ":5m", "1": ""}[interval])
+                    f"history:{category}:{symbol}:{price_type}" + {"D": ":1d", "5": ":5m"}[interval]
                 )
                 try:
-                    client = self.gateway.bybit._connections.client(
-                        self.settings.research_bybit_account_id
-                    )
                     state = capture_prices(
                         client,
                         self.spool,
@@ -618,101 +610,45 @@ class ResearchCapture:
                         price_type,
                         days,
                         interval=interval,
+                        now_ms=venue_ms,
                     )
-                    complete = complete and state["complete"]
                     self.source_health[key] = {
                         "status": "up_to_date" if state["complete"] else "backfilling",
                         **state,
                     }
+                    due[stream] = next_slot(now, period, 30) if state["complete"] else now + 5
                 except Exception as exc:
-                    complete = False
+                    due[stream] = time.time() + 30
                     self._quality(key, "public", type(exc).__name__)
                 self.stop_event.wait(0.5)
-            self.stop_event.wait(60 if complete else 5)
+            self.stop_event.wait(max(0, min(due.values()) - time.time()))
 
-    def _mt5_history(self):
-        from app.research_clock import conservative_utc_now
-        from app.research_price_history import checkpoint, durable
+    def _daily_review(self):
+        from app.research_price_history import exchange_time_ms, review_previous_day
 
         assert self.spool
-        account = self.settings.mt5_primary_account_id
-        if not account or account not in self.settings.mt5_accounts:
-            return
-        path = self.spool.root / "mt5-history-cursor.json"
-        state = json.loads(path.read_text()) if path.exists() else {}
-        if state and state.get("account") != account:
-            self._quality("history:mt5", "account:" + account, "history_owner_changed")
-            return
-        window = 300
         while not self.stop_event.is_set() and not self.spool.error:
-            reference = conservative_utc_now(self.bybit_clock)
-            if reference is None or self.settings.live_write_enabled:
-                self.stop_event.wait(2)
-                continue
-            if not state:
-                state = {
-                    "account": account,
-                    "start": (reference - timedelta(days=3)).isoformat(),
-                    "target": reference.isoformat(),
-                    "tickCount": 0,
-                }
-            start, target = (
-                datetime.fromisoformat(state["start"]),
-                datetime.fromisoformat(state["target"]),
-            )
-            if start >= target:
-                gap_path = self.spool.root / "mt5-recovery-gap.json"
-                gap = json.loads(gap_path.read_text()) if gap_path.exists() else {}
-                if gap.get("account") == account and gap.get("target", "") > state["target"]:
-                    state = {**gap, "tickCount": 0}
-                    checkpoint(path, state)
-                    continue
-                self.source_health["history:mt5"] = {"status": "range_scanned", **state}
-                self.source_health["mt5:recovery"] = {"status": "range_scanned", **state}
-                self.stop_event.wait(5)
-                continue
-            end = min(start + timedelta(seconds=window), target)
             try:
-                batch = self.gateway.get_research_ticks(
-                    account_id=account, symbol="XAUUSD", start=start, end=end, historical=True
+                client = self.gateway.bybit._connections.client(
+                    self.settings.research_bybit_account_id
                 )
-                batch.update(
-                    {"account": account, "start": start.isoformat(), "end": end.isoformat()}
-                )
-                sequence = self.spool.capture(
-                    "mt5_historical_batch",
-                    "mt5:XAUUSD:history",
-                    "account:" + account,
-                    sample_ticks(batch, 60000),
-                    mode="backfill",
-                    source_layer="sampled_tick_history_1m",
-                )
-                durable(self.spool, sequence)
-                state.update(
-                    start=end.isoformat(),
-                    tickCount=state["tickCount"] + len(batch.get("ticks", [])),
-                )
-                checkpoint(path, state)
-                self.source_health["history:mt5"] = {
-                    "status": "backfilling",
-                    **state,
-                    "clock": "unverified",
+                venue = exchange_time_ms(client)
+                for category, symbol, kind, interval, _ in self._price_streams():
+                    if self.stop_event.is_set():
+                        return
+                    if interval != "D":
+                        review_previous_day(
+                            client, self.spool, category, symbol, kind, interval, venue
+                        )
+                        self.stop_event.wait(0.5)
+                self.source_health["bybit:daily_review"] = {
+                    "status": "received",
+                    "lastReceivedAt": datetime.now(UTC).isoformat(),
                 }
-                window = min(300, window * 2)
+                self.stop_event.wait(next_slot(time.time(), 86400, 600) - time.time())
             except Exception as exc:
-                if "exceeds research budget" in str(exc) and window > 1:
-                    window = max(1, window // 2)
-                elif str(exc) == "Research yielded to account operations":
-                    self.source_health["history:mt5"] = {
-                        "status": "backfilling",
-                        **state,
-                        "reason": "research_yielded_to_account_operations",
-                    }
-                    self.stop_event.wait(0.5)
-                else:
-                    self._quality("history:mt5", "account:" + account, type(exc).__name__)
-                    self.stop_event.wait(2)
-            self.stop_event.wait(0.5)
+                self._quality("bybit:daily_review", "public", type(exc).__name__)
+                self.stop_event.wait(900)
 
     def _scan(self):
         assert self.spool
@@ -720,35 +656,74 @@ class ResearchCapture:
         if not account or account not in self.settings.bybit_accounts:
             self._quality("bybit:scan", "public", "configured_bybit_owner_required")
             return
+        from app.research_price_history import FUNDING_RESEARCH_SYMBOLS, checkpoint, durable
+
+        catalog = self.spool.root / "spot-catalog.json"
+        schedule = self.spool.root / "funding-schedule.json"
         while not self.stop_event.is_set() and not self.spool.error:
             try:
                 client = self.gateway.bybit._connections.client(account)
-                spot = client.get_instruments_info(category="spot")
+                today = datetime.now(UTC).date().isoformat()
+                try:
+                    if not catalog.exists() or json.loads(catalog.read_text())["day"] != today:
+                        spot = client.get_instruments_info(category="spot")
+                        if spot.get("retCode") != 0 or not spot["result"]["list"]:
+                            raise ValueError("public catalog rejected")
+                        snapshot = project_scan_fields(spot, {"symbol", "status"})
+                        durable(
+                            self.spool,
+                            self.spool.capture(
+                                "spot_catalog",
+                                "bybit:spot_catalog",
+                                "public",
+                                snapshot,
+                                source_layer="rest_daily_spot_catalog",
+                            ),
+                        )
+                        checkpoint(catalog, {"day": today})
+                    self.source_health["bybit:spot_catalog"] = {
+                        "status": "received",
+                        "lastReceivedAt": datetime.now(UTC).isoformat(),
+                        "catalogDay": today,
+                    }
+                except Exception as exc:
+                    self._quality("bybit:spot_catalog", "public", type(exc).__name__)
                 tickers = client.get_tickers(category="linear")
-                if spot.get("retCode") != 0 or tickers.get("retCode") != 0:
+                if tickers.get("retCode") != 0 or not tickers["result"]["list"]:
                     raise ValueError("public scan rejected")
-                self.spool.capture(
-                    "market_scan",
-                    "bybit:scan",
-                    "public",
+                projected = project_scan_fields(
+                    tickers,
                     {
-                        "spot": project_scan_fields(spot, {"symbol", "status"}),
-                        "linearTickers": project_scan_fields(
-                            tickers,
-                            {
-                                "symbol",
-                                "fundingRate",
-                                "markPrice",
-                                "nextFundingTime",
-                                "fundingIntervalHour",
-                            },
-                        ),
+                        "symbol",
+                        "fundingRate",
+                        "markPrice",
+                        "nextFundingTime",
+                        "fundingIntervalHour",
                     },
-                    source_layer="rest_funding_field_projection_60s",
                 )
+                durable(
+                    self.spool,
+                    self.spool.capture(
+                        "market_scan",
+                        "bybit:scan",
+                        "public",
+                        {"linearTickers": projected, "samplingIntervalMs": 60000},
+                        source_layer="rest_funding_field_projection_60s",
+                    ),
+                )
+                deadlines = dict(self._funding_due)
+                for row in projected["result"]["list"]:
+                    symbol = row.get("symbol")
+                    if symbol in FUNDING_RESEARCH_SYMBOLS and row.get("nextFundingTime"):
+                        due = int(row["nextFundingTime"])
+                        deadlines[symbol] = sorted(set(deadlines.get(symbol, [])) | {due})[-3:]
+                if deadlines != self._funding_due:
+                    checkpoint(schedule, deadlines)
+                    self._funding_due = deadlines
                 self.source_health["bybit:scan"] = {
                     "status": "received",
                     "lastReceivedAt": datetime.now(UTC).isoformat(),
+                    "samplingIntervalMs": 60000,
                 }
             except Exception as exc:
                 self._quality("bybit:scan", "public", type(exc).__name__)
@@ -761,7 +736,8 @@ class ResearchCapture:
             "error": self.error or self.spool.error,
             "sources": dict(self.source_health),
             "borrowHistory": self.source_health.get("bybit:borrow_history", {}).get("status"),
-            "quoteSamplingIntervalMs": 60000,
+            "quoteSamplingIntervalMs": None,
+            "spreadSamplingIntervalMs": SAMPLE_MS,
             "researchDepth": 1,
             "clockCalibration": {
                 "bybit": self.bybit_clock,
@@ -789,21 +765,30 @@ def project_scan_fields(response: dict[str, Any], fields: set[str]) -> dict[str,
     )
 
 
-def sample_ticks(batch: dict[str, Any], interval_ms: int) -> dict[str, Any]:
-    """Keep the last native tick per bucket, retaining native count and identity."""
-    buckets = {}
-    ticks = batch.get("ticks", [])
-    for tick in ticks:
-        bucket = int(tick["time_msc"]) // interval_ms
-        if bucket not in buckets or int(tick["time_msc"]) >= int(buckets[bucket]["time_msc"]):
-            buckets[bucket] = tick
-    return dict(
-        batch,
-        ticks=[buckets[k] for k in sorted(buckets)],
-        nativeTickCount=len(ticks),
-        samplingIntervalMs=interval_ms,
-        sampling="last_native_tick_per_bucket",
+def fee_sample(batch, evidence):
+    """Only the mid and contract terms are needed to value a rollover."""
+    tick = max(batch["ticks"], key=lambda row: int(row["time_msc"]))
+    bid, ask = Decimal(str(tick["bid"])), Decimal(str(tick["ask"]))
+    if not (bid.is_finite() and ask.is_finite() and 0 < bid <= ask):
+        return None
+    fields = (
+        "swap_long",
+        "swap_short",
+        "swap_mode",
+        "swap_rollover3days",
+        "currency_profit",
+        "point",
+        "trade_contract_size",
     )
+    return {
+        "symbol": batch["symbol"],
+        "server": batch["server"],
+        "specification": {k: v for k, v in batch.get("specification", {}).items() if k in fields},
+        "timeConversionVersion": evidence["methodVersion"],
+        "nativeClockEvidence": evidence,
+        "referencePrice": str((bid + ask) / 2),
+        "nativeTimeMs": tick["time_msc"],
+    }
 
 
 def create_research_market_router(capture):
@@ -842,7 +827,10 @@ def create_research_market_router(capture):
             if timeframe == "M30" and position == 1:
                 return capture.gateway.get_research_intraday_rates(account_id=account, count=count)
             return capture.gateway.get_research_intraday_rates(
-                account_id=account, count=count, timeframe=timeframe, position=position,
+                account_id=account,
+                count=count,
+                timeframe=timeframe,
+                position=position,
             )
         except Exception as exc:
             raise HTTPException(
@@ -911,14 +899,18 @@ def create_research_market_router(capture):
             client = capture.gateway.bybit._connections.client(account)
             method = client.get_mark_price_kline if priceType == "mark" else client.get_kline
             rows = []
+            from app.research_price_history import CLOSE_GRACE_MS, exchange_time_ms
+
+            last = (exchange_time_ms(client) - CLOSE_GRACE_MS) // SAMPLE_MS * SAMPLE_MS - SAMPLE_MS
+            endMs = min(endMs, last)
             cursor = startMs
             while cursor <= endMs and len(rows) < limit:
                 response = method(
                     category=category,
                     symbol=symbol,
-                    interval="1",
+                    interval="5",
                     start=cursor,
-                    end=min(endMs, cursor + 999 * 60_000),
+                    end=min(endMs, cursor + 999 * SAMPLE_MS),
                     limit=min(1000, limit - len(rows)),
                 )
                 if response.get("retCode") != 0:
@@ -928,7 +920,7 @@ def create_research_market_router(capture):
                     break
                 rows.extend(page)
                 newest = max(int(item[0]) for item in page if len(item) >= 5)
-                next_cursor = newest + 60_000
+                next_cursor = newest + SAMPLE_MS
                 if next_cursor <= cursor:
                     break
                 cursor = next_cursor
@@ -936,7 +928,7 @@ def create_research_market_router(capture):
                 "symbol": symbol,
                 "category": category,
                 "priceType": priceType,
-                "intervalMs": 60_000,
+                "intervalMs": SAMPLE_MS,
                 "rows": rows[:limit],
             }
         except Exception as exc:

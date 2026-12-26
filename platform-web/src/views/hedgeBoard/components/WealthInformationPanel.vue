@@ -34,6 +34,11 @@
           placeholder="搜索平台、币种或活动"
           aria-label="搜索理财活动"
         />
+        <select v-model="filters.rate" aria-label="年化口径">
+          <option value="">全部年化口径</option>
+          <option value="plain">未标注外部激励</option>
+          <option value="reward">含外部激励</option>
+        </select>
         <select v-model="filters.platform" aria-label="平台">
           <option value="">全部平台</option>
           <option v-for="name in platforms" :key="name">{{ name }}</option>
@@ -56,7 +61,10 @@
         <button @click="reset">重置</button>
       </div>
       <div class="controls results">
-        <span role="status">{{ visible.length }} / {{ snapshot.campaigns.length }} 项</span>
+        <span role="status"
+          >筛选结果 {{ visible.length }} / {{ snapshot.campaigns.length }} 项</span
+        >
+        <small v-if="sort.key === 'apy' && !filters.rate">含外部激励的年化单独排在后面</small>
         <label><input v-model="filters.daily" type="checkbox" />每日派息</label>
         <label><input v-model="filters.unlimited" type="checkbox" />仅无限额</label>
         <label v-if="expiredCount"
@@ -101,7 +109,10 @@
                 }}<small v-if="item.product !== item.entry">{{ item.product }}</small></td
               >
               <td class="apy"
-                >{{ item.apyPct }}%<small v-if="item.apyNote">{{ item.apyNote }}</small></td
+                >{{ item.apyPct }}%<small v-if="item.apyNote">{{ item.apyNote }}</small
+                ><small v-if="item.lockDays != null">{{
+                  item.lockDays === 0 ? '不锁仓' : `锁仓 ${item.lockDays} 天`
+                }}</small></td
               >
               <td>
                 <div class="tags"
@@ -146,6 +157,7 @@
     asset: '',
     entry: '',
     term: '',
+    rate: '',
     daily: false,
     unlimited: false,
     ended: false,
@@ -164,6 +176,7 @@
     (snapshot.value?.campaigns || []).map((item) => ({
       ...item,
       apy: Number(item.apyPct),
+      incentive: Boolean(item.apyNote?.includes('外部激励')),
       expiry: item.expiresAt ? Date.parse(item.expiresAt) : null,
     })),
   );
@@ -180,6 +193,8 @@
     const keyword = search.toLowerCase();
     return rows.value
       .filter((p) => {
+        if (filters.value.rate && filters.value.rate !== (p.incentive ? 'reward' : 'plain'))
+          return false;
         if (!ended && p.expiry != null && p.expiry <= now.value) return false;
         if (
           (platform && p.platform !== platform) ||
@@ -205,6 +220,8 @@
         );
       })
       .sort((left, right) => {
+        if (sort.value.key === 'apy' && left.incentive !== right.incentive)
+          return Number(left.incentive) - Number(right.incentive);
         const a = left[sort.value.key],
           b = right[sort.value.key];
         if (a == null || b == null) return Number(a == null) - Number(b == null);

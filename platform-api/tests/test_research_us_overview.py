@@ -158,9 +158,37 @@ def test_indicators_keep_release_date_and_single_report_change(monkeypatch):
             else {"status": "ready", "rows": []}
         ),
     )
-    monkeypatch.setattr(overview, "read_local_json", lambda path: {})
+    def read_series(path):
+        if "cboe_vixeq_close" in path:
+            observations = [
+                {"date": "2014-06-19", "value": "30"},
+                {"date": "2026-11-25", "value": "30"},
+                {"date": "2026-11-26", "value": "32"},
+                {"date": "2026-11-27", "value": "36"},
+            ]
+        elif "cboe_vix_close" in path:
+            observations = [
+                {"date": "2014-06-19", "value": "20"},
+                {"date": "2026-11-25", "value": "20"},
+                {"date": "2026-11-26", "value": "0"},
+                {"date": "2026-11-27", "value": "20"},
+            ]
+        else:
+            return {}
+        return {"status": "ready", "source": "Cboe", "observations": observations}
 
-    result = overview._indicators(inputs, ["2026-11-27"])
+    monkeypatch.setattr(overview, "read_local_json", read_series)
+
+    result = overview._indicators(inputs, ["2026-11-25", "2026-11-26", "2026-11-27"])
+    assert [item["key"] for item in result[:3]] == ["^VIX", "VIXEQ/VIX", "^VIX/^VIX3M"]
+    assert all(item["key"] != "MAGS/SPY" for item in result)
+    ratio = result[1]
+    assert ratio["value"] == "1.8000"
+    assert ratio["status"] == "ready"
+    assert ratio["source"] == "Cboe"
+    assert [row["date"] for row in ratio["history"]] == [
+        "2014-06-19", "2026-11-25", "2026-11-27"
+    ]
     pe = next(item for item in result if item["key"] == "forward-pe")
     assert pe["value"] == "17.1000"
     assert pe["sourceUrl"] == "new"

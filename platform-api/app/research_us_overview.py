@@ -31,9 +31,9 @@ def _history(series, end):
     }
 
 
-def _series(key, label, unit, points, *, end, status, source, url, change_unit="%"):
+def _series(key, label, unit, points, *, end, status, source, url, change_unit="%", full_history=False):
     cutoff = (date.fromisoformat(end) - timedelta(days=5 * 366 + 35)).isoformat()
-    dates = sorted(day for day in points if day >= cutoff)
+    dates = sorted(day for day in points if full_history or day >= cutoff)
     if not dates and points:
         dates = [max(points)]
     day = dates[-1] if dates else None
@@ -68,11 +68,15 @@ def _series(key, label, unit, points, *, end, status, source, url, change_unit="
     }
 
 
-def _macro(key, label, unit, end):
+def _macro_document(key):
     try:
-        doc = read_local_json(f"public/v1/macro/series/{key}.json")
+        return read_local_json(f"public/v1/macro/series/{key}.json")
     except ResearchProviderError:
-        doc = {}
+        return {}
+
+
+def _macro(key, label, unit, end):
+    doc = _macro_document(key)
     return _series(
         key,
         label,
@@ -83,6 +87,34 @@ def _macro(key, label, unit, end):
         source=doc.get("upstreamSource") or doc.get("source"),
         url=doc.get("sourceUrl"),
         change_unit="bp" if unit == "%" else "%",
+    )
+
+
+def _vixeq_vix(sessions):
+    end = sessions[-1]
+    equity = _macro_document("cboe_vixeq_close")
+    index = _macro_document("cboe_vix_close")
+    numerator = _history(equity.get("observations", []), end)
+    denominator = _history(index.get("observations", []), end)
+    points = {
+        day: value / denominator[day]
+        for day, value in numerator.items()
+        if value > 0 and denominator.get(day, 0) > 0
+    }
+    ready = end in points and all(
+        doc.get("status") == "ready" and not doc.get("isStale")
+        for doc in (equity, index)
+    )
+    return _series(
+        "VIXEQ/VIX",
+        "VIXEQ / VIX",
+        "比值",
+        points,
+        end=end,
+        status="ready" if ready else "stale",
+        source=equity.get("upstreamSource") or equity.get("source"),
+        url=equity.get("sourceUrl"),
+        full_history=True,
     )
 
 
@@ -127,6 +159,7 @@ def _indicators(inputs, sessions):
     }
     return [
         market_series("^VIX", None, "VIX 恐慌指数"),
+        _vixeq_vix(sessions),
         market_series("^VIX", "^VIX3M", "VIX / 三个月 VIX"),
         _macro("us_treasury_2y", "美国 2 年国债", "%", end),
         _macro("us_treasury_10y", "美国 10 年国债", "%", end),
@@ -144,7 +177,6 @@ def _indicators(inputs, sessions):
         ),
         market_series("RSP", "SPY", "等权 / 市值加权"),
         market_series("IWM", "SPY", "小盘 / 大盘"),
-        market_series("MAGS", "SPY", "科技七巨头 / 标普"),
         _macro("dxy", "美元指数 DXY", "点", end),
         market_series("^MOVE", None, "MOVE 美债波动率"),
         _series(

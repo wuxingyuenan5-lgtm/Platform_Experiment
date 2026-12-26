@@ -15,6 +15,7 @@ import httpx
 
 from app.database import connection
 from app.research_a_share_repository import finish_refresh, start_refresh, write_history_points
+from app.research_market_close_sources import CMC_CLOSE, CMC_URL, ICE_CLOSE
 from app.research_provider_market_detail import (
     MARKET_SYMBOLS,
     MarketDetailProvider,
@@ -76,10 +77,36 @@ def extend_us_price_history(snapshot) -> None:
 def archive_snapshot(market: str, snapshot, run_id: str) -> None:
     points = []
     for row in snapshot.rows:
-        if row.unit == "ratio" or row.price_kind != "close" or row.close is None:
+        if row.unit == "ratio":
+            continue
+        last = row.history[-1] if row.history else {}
+        if market == "crypto" and row.status != "stale" and last.get("closeSource") == CMC_CLOSE:
+            # Keep the completed upstream bar separate from the current Yahoo tick.
+            points.append(
+                (
+                    last["date"],
+                    f"CoinMarketCap:{row.symbol}",
+                    {
+                        "close": last["value"],
+                        "symbol": row.symbol,
+                        "currency": "USD",
+                        "timezone": "UTC",
+                        "source": "CoinMarketCap",
+                        "sourceUrl": CMC_URL,
+                        "qualityFlags": [CMC_CLOSE],
+                        "closeSource": CMC_CLOSE,
+                    },
+                )
+            )
+        if row.price_kind != "close" or row.close is None:
             continue
         if not row.observation_date:
             continue
+        origin = {}
+        if last.get("date") == row.observation_date and last.get("closeSource"):
+            origin["closeSource"] = last["closeSource"]
+            if last["closeSource"] == ICE_CLOSE:
+                origin["contract"] = last["contract"]
         points.append(
             (
                 row.observation_date,
@@ -92,6 +119,7 @@ def archive_snapshot(market: str, snapshot, run_id: str) -> None:
                     "source": row.source,
                     "sourceUrl": row.source_url,
                     "qualityFlags": row.quality_flags,
+                    **origin,
                 },
             )
         )
@@ -114,7 +142,7 @@ async def backfill_market_prices(root: Path) -> dict:
             s
             for mapping in MARKET_SYMBOLS.values()
             for s in mapping.values()
-            if s not in {"AU0", "AG0", "LC0", "RSX"}
+            if s not in {"AU0", "AG0", "LC0", "RSX", "IMOEX", "BCOM"}
         }
     )
     semaphore = asyncio.Semaphore(4)

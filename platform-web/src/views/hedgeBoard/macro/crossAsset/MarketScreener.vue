@@ -177,6 +177,7 @@
 </template>
 <script setup lang="ts">
   import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+  import { useRoute, useRouter } from 'vue-router';
   import { getAShareDashboard, getMarketDetail } from '@/api/hedgeResearch';
   import { marketTerminalConfigs } from '../../nativeData/marketTerminal';
   import { useResearchViewState } from '../../composables/researchWorkspace';
@@ -210,6 +211,61 @@
     includeStale: false,
   });
   const filter = useResearchViewState('market-screener', defaults());
+  const route = useRoute();
+  const router = useRouter();
+  // Share public controls only. Free text and selections stay in the current workspace.
+  function screenKey() {
+    const f = filter.value;
+    return [
+      f.unit,
+      f.metric,
+      f.desc ? 'desc' : 'asc',
+      f.market,
+      f.pattern,
+      f.floor,
+      f.ceiling,
+      f.includeStale ? 'all' : 'fresh',
+    ].join('~');
+  }
+  watch(
+    () => route.query.screen,
+    (raw) => {
+      if (
+        typeof raw !== 'string' ||
+        route.query.view !== 'cross-asset-screening' ||
+        raw === screenKey()
+      )
+        return;
+      const [unit, metric, order, market, pattern, floor, ceiling, scope] = raw.split('~');
+      if (
+        !['%', 'bp'].includes(unit) ||
+        !Object.hasOwn(changeColumns, metric) ||
+        (market && !markets.includes(market as MarketKey)) ||
+        !['', 'up', 'down', 'pullback', 'rebound', 'high', 'bull', 'bear'].includes(pattern) ||
+        (unit === 'bp' && (pattern === 'high' || metric === 'high')) ||
+        ![floor, ceiling].every((n) => n === '' || Number.isFinite(Number(n))) ||
+        !['asc', 'desc'].includes(order) ||
+        !['all', 'fresh'].includes(scope)
+      )
+        return;
+      filter.value = {
+        ...defaults(),
+        unit,
+        metric: metric as ChangeKey,
+        desc: order === 'desc',
+        market: market as MarketKey | '',
+        pattern,
+        floor: floor === '' ? '' : Number(floor),
+        ceiling: ceiling === '' ? '' : Number(ceiling),
+        includeStale: scope === 'all',
+      };
+    },
+    { immediate: true },
+  );
+  watch(screenKey, (screen) => {
+    if (route.query.view === 'cross-asset-screening' && route.query.screen !== screen)
+      void router.replace({ query: { ...route.query, screen } });
+  });
   const picked = useResearchViewState<string[]>('market-picked', []);
   const rows = shallowRef<ScreenRow[]>([]),
     issues = ref<string[]>([]),

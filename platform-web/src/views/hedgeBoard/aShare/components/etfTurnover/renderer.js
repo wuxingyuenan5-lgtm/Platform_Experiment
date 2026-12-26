@@ -653,7 +653,7 @@ export function mountEtfTurnover(root, initial, request, options = {}) {
         bd.bars +
         ' 个交易日）。' +
         '日度份额变化<b>可能来自任何机构或个人投资者</b>，不能确认为特定机构操作；' +
-        '沪市行情商份额存在未按日更新的情况（见表格脚注②），缺数期间本图偏低。此为近似推算，非官方披露数据。';
+        '近期使用交易所披露份额，旧历史沿用参考站。此为近似推算，非官方披露数据。';
       en.innerHTML =
         '<b>估算方法：</b>加仓指数 = 100 × 当日池内总份额 ÷ 区间首日（' +
         l0 +
@@ -907,36 +907,10 @@ export function mountEtfTurnover(root, initial, request, options = {}) {
         '</div>'
       );
     }
-    // 份额变化：明确标出对比的是哪一天，0 不写成 +0.00（会被误读成有数据且为零）
-    // 若同一市场绝大多数标的份额与昨日完全相同，判定为数据源未按日更新，不能当「无申赎」
-    var __suspect = null;
-    function sharesSuspect() {
-      if (__suspect) return __suspect;
-      var by = {};
-      S.items.forEach(function (it) {
-        var m = (it.tcode || '').slice(0, 2);
-        (by[m] = by[m] || []).push(it);
-      });
-      var out = {};
-      Object.keys(by).forEach(function (m) {
-        var known = by[m].filter(function (x) {
-          return x.subscr_net_yi !== null && x.subscr_net_yi !== undefined;
-        });
-        if (known.length < 3) return;
-        var same = known.filter(function (x) {
-          return Math.abs(x.subscr_net_yi) < 0.005;
-        }).length;
-        out[m] = same / known.length >= 0.7;
-      });
-      __suspect = out;
-      return out;
-    }
+    // 已发布的相邻交易日份额相同才显示持平。
     function subscrCell(it) {
       var v = it.subscr_net_yi;
-      if (v === null || v === undefined) return '<div class="sub muted">申赎 待积累</div>';
-      var m = (it.tcode || '').slice(0, 2);
-      if (sharesSuspect()[m])
-        return '<div class="sub muted" title="同市场绝大多数标的份额与昨日完全相同，判断为行情商份额字段未按日更新，不代表当日没有申赎">份额源未日更</div>';
+      if (v === null || v === undefined) return '<div class="sub muted">申赎 待披露</div>';
       var pd = S.prev_share_date;
       var tag = pd && pd.length === 8 ? pd.slice(4, 6) + '-' + pd.slice(6, 8) : '上日';
       if (Math.abs(v) < 0.005) return '<div class="sub muted">较' + tag + ' 持平</div>';
@@ -1104,7 +1078,6 @@ export function mountEtfTurnover(root, initial, request, options = {}) {
         if (!next.data) throw new Error('成交额跟踪快照暂不可用');
         S = next.data;
         metadata = next.sources;
-        __suspect = null;
         liveOK = metadata.live?.status === 'ready';
         options.onError?.('');
       } catch (error) {
@@ -1151,9 +1124,14 @@ export function mountEtfTurnover(root, initial, request, options = {}) {
           : '—') +
         (liveOK ? (st.lunch ? ' · 通道正常，13:00 继续刷新' : ' · 实时已连接') : '') +
         (stale ? ' <span style="color:var(--orange)">· 行情尚未更新到当前交易日</span>' : '') +
-        (metadata.baseline?.status !== 'ready' ? ' · 历史基准更新异常，保留原值' : '');
+        (metadata.baseline?.status !== 'ready' ? ' · 历史基准更新异常，保留原值' : '') +
+        (newest > S.trade_date ? ' · 历史基准截至 ' + fmtDate(S.trade_date) : '') +
+        ' · 申赎可算 ' +
+        (S.confirmed_shares ?? 0) +
+        '/' +
+        S.items.length;
       document.getElementById('footerSign').textContent =
-        '数据来源：腾讯行情；历史基准与份额序列沿用参考站；名单为2025年报历史标签 · 快照生成 ' +
+        '数据来源：腾讯行情；申赎按相邻交易日披露份额差与行情价估算，历史基准沿用参考站；名单为2025年报历史标签 · 快照生成 ' +
         S.generated_at +
         ' · 仅供内部研究，不构成投资建议';
     }

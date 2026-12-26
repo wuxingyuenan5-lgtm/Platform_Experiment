@@ -3,7 +3,7 @@
     <div class="hedge-board">
       <section class="strategy-top-toolbar">
         <div class="strategy-top-toolbar__left">
-          <CompactSegmentTabs
+          <ResearchMarketTabs
             :items="hedgeBoardTabs"
             :model-value="activeCategory"
             @update:model-value="selectBoardCategory"
@@ -151,10 +151,6 @@
                   <IndexValuationPanel :charts="charts" market="us" />
                 </template>
               </EquityObservatoryPanel>
-              <details class="us-valuation-reference">
-                <summary>历史参考 · 全球宽基估值快照</summary>
-                <IndexValuationSnapshot />
-              </details>
             </template>
           </template>
           <UsEarningsWorkspace v-else-if="activeView === 'earnings'" />
@@ -271,7 +267,7 @@
   import ResearchWorkspace from './components/ResearchWorkspace.vue';
   import VisibleChart from './components/VisibleChart';
   import { PageWrapper } from '@/components/Page';
-  import CompactSegmentTabs from '@/views/strategy/shared/CompactSegmentTabs.vue';
+  import ResearchMarketTabs from './components/ResearchMarketTabs.vue';
   import { commodityDerivativeTabs, marketCycleWidgets } from './nativeData/dashboardClean';
   import { macroCycleViews } from './macro/cycleViews';
   import WidgetErrorBoundary from './components/WidgetErrorBoundary';
@@ -337,9 +333,6 @@
   );
   const UsMarketWorkspace = defineAsyncComponent(() => import('./usMarket/UsMarketWorkspace.vue'));
   const UsMarketOverview = defineAsyncComponent(() => import('./usMarket/UsMarketOverview.vue'));
-  const IndexValuationSnapshot = defineAsyncComponent(
-    () => import('./components/IndexValuationSnapshot.vue'),
-  );
   const UsEarningsWorkspace = defineAsyncComponent(
     () => import('./usMarket/UsEarningsWorkspace.vue'),
   );
@@ -462,7 +455,7 @@
         { key: 'macro-details', label: '宏观详情' },
         { key: 'cycles', label: '周期分析' },
         { key: 'cross-asset-screening', label: '跨资产筛选' },
-        { key: 'viewpoints', label: '观点跟踪', pending: true },
+        { key: 'viewpoints', label: '观点跟踪' },
         { key: 'global', label: '全球市场' },
       ];
     if (activeCategory.value === 'us')
@@ -576,18 +569,6 @@
 <style scoped lang="less">
   .crypto-market-structure {
     margin-top: 16px;
-  }
-
-  .us-valuation-reference {
-    margin-top: 12px;
-    padding: 12px 16px;
-    border: 1px solid var(--strategy-border);
-    border-radius: 10px;
-    background: var(--strategy-surface);
-
-    summary {
-      cursor: pointer;
-    }
   }
 
   .us-section-tabs,

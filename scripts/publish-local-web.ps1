@@ -31,6 +31,11 @@ $gitStatus = & git --no-optional-locks -C $RepoRoot status --porcelain=v1 --untr
 if ($LASTEXITCODE -ne 0) { throw 'Unable to determine worktree state.' }
 & $Python -B -X utf8 (Join-Path $PSScriptRoot 'scan-secrets.py')
 if ($LASTEXITCODE -ne 0) { throw 'Secret scan failed. Local publication stopped.' }
+& $Python -B -X utf8 (Join-Path $PSScriptRoot 'check-version-consistency.py')
+if ($LASTEXITCODE -ne 0) { throw 'Platform version declarations disagree.' }
+$Verifier = Join-Path $PSScriptRoot 'local_release.py'
+$sourceBefore = & $Python -B -X utf8 $Verifier source
+if ($LASTEXITCODE -ne 0) { throw 'Unable to fingerprint Web sources.' }
 Push-Location $WebRoot
 try {
   & node scripts/test-external-market-proxy.mjs
@@ -49,6 +54,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $BuildDist 'assets') -PathType Conta
   throw 'Built Platform Web assets directory is missing.'
 }
 Assert-File (Join-Path $BuildDist '_app.config.js') 'Generated formal brand configuration'
+$identityJson = & $Python -B -X utf8 $Verifier build
+if ($LASTEXITCODE -ne 0) { throw 'Unable to identify the Web build.' }
+$identity = $identityJson | ConvertFrom-Json
+if ($sourceBefore -ne $identity.webSourceSha256) { throw 'Web inputs changed during build.' }
 
 New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
 $manifest = Get-Content -LiteralPath (Join-Path $BuildDist 'manifest.json') -Raw | ConvertFrom-Json
@@ -88,6 +97,9 @@ $markerPayload = [ordered]@{
   publishedAt = [DateTime]::UtcNow.ToString('o')
   gitCommit = $gitCommit
   gitDirty = [bool]($gitStatus -or $builtStatus)
+  version = $identity.version
+  webSourceSha256 = $identity.webSourceSha256
+  webEntrySha256 = $identity.webEntrySha256
   contract = 'local-web-release.v1'
 }
 $markerTemp = "$Marker.$([guid]::NewGuid().ToString('N')).tmp"

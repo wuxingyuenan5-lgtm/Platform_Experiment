@@ -63,6 +63,8 @@ export function formatTime(value: string | null | undefined): string {
 export function accountState(snapshot: StrategyAccountSnapshotResult | null): string {
   if (!snapshot) return '等待账户数据';
   if (!snapshot.accountId) return '暂未绑定账号';
+  if (snapshot.syncStatus === 'paused') return '已暂停同步，仅展示历史数据';
+  if (snapshot.syncStatus === 'waiting_initial_sync') return '等待首次同步';
   if (snapshot.syncStatus === 'identity_mismatch') return '账户身份校验失败';
   if (snapshot.syncStatus === 'restore_failed') return '主账号恢复失败';
   if (snapshot.syncStatus && !['ready', 'syncing'].includes(snapshot.syncStatus))
@@ -869,11 +871,13 @@ export function accountCapitalProfile(
         value: note,
         note: `最后成功：${formatTime(snapshot?.lastSuccessfulSyncAt || snapshot?.asOf)}`,
         tone:
-          loadError ||
-          snapshot?.isStale ||
-          (snapshot?.accountId &&
-            snapshot.syncStatus &&
-            !['ready', 'syncing'].includes(snapshot.syncStatus))
+          !loadError && snapshot?.syncStatus === 'waiting_initial_sync'
+            ? 'neutral'
+            : loadError ||
+              snapshot?.isStale ||
+              (snapshot?.accountId &&
+                snapshot.syncStatus &&
+                !['ready', 'syncing'].includes(snapshot.syncStatus))
             ? 'negative'
             : 'neutral',
       },

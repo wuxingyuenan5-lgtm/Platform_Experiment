@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import truststore
 
-from app.research_local_data import read_local_json, write_local_json
+from app.research_local_data import local_json_revision, read_local_json, write_local_json
 from app.research_provider_errors import ResearchProviderError
 
 SOURCE = "https://etf-turnover-tracker.app.workbuddy.host/?sharecode=2V35TELSL4"
@@ -111,7 +111,10 @@ def parse_quotes(text, symbols):
 
 def archive(kind, response, observed):
     digest = hashlib.sha256(response.content).hexdigest()
-    write_local_json(f"raw/research/etf-turnover/{kind}/{digest}.json", {
+    path = f"raw/research/etf-turnover/{kind}/{digest}.json"
+    if local_json_revision(path) is not None:
+        return digest
+    write_local_json(path, {
         "sourceUrl": str(response.url), "retrievedAt": observed,
         "sha256": digest, "encoding": "gbk" if kind == "quotes" else "utf-8",
         "rawText": response.content.decode("gbk" if kind == "quotes" else "utf-8"),
@@ -153,7 +156,7 @@ def refresh(force=False):
                                 "attemptedAt": observed, "error": type(exc).__name__}
                     logging.getLogger(__name__).warning("ETF turnover baseline: %s", type(exc).__name__)
                 write_local_json(ROOT+"baseline.json", baseline)
-            if baseline.get("data") and (force or _trading_window(now.astimezone(CHINA))) and (force or due(live, now, 60)):
+            if baseline.get("data") and (force or _trading_window(now.astimezone(CHINA))) and (force or due(live, now, 300)):
                 try:
                     symbols = [item["tcode"] for item in baseline["data"]["items"]]
                     response = client.get(QUOTE + ",".join(symbols))
@@ -187,6 +190,43 @@ def escape_strings(value):
     return value
 
 
+def _apply_daily_shares(data):
+    """Use only two adjacent, published exchange observations for a daily estimate."""
+    from app.data_audit_calendar import cached_sessions
+
+    items = data["items"]
+    day = max(item["date"] for item in items)
+    stamp = datetime.strptime(day, "%Y%m%d").date().isoformat()
+    sessions = [d for d in cached_sessions(stamp) if d <= stamp]
+    previous = sessions[-2] if len(sessions) >= 2 and sessions[-1] == stamp else None
+    try:
+        days = read_local_json("public/v1/etf-native/shares.json").get("days", {})
+    except ResearchProviderError:
+        days = {}
+    data["prev_share_date"] = previous.replace("-", "") if previous else None
+    core = [item["code"] for item in items if item["group"] == "core"]
+    for d, values in days.items():
+        if d <= stamp and all(values.get(code) is not None for code in core):
+            data["shares_history"][d.replace("-", "")] = {
+                code: float(numeric(values[code]) / 100_000_000) for code in core
+            }
+    data["confirmed_shares"] = 0
+    for item in items:
+        code = item["code"]
+        prior = days.get(previous, {}).get(code)
+        current = days.get(stamp, {}).get(code)
+        item["prev_shares"] = None
+        item["subscr_net_yi"] = None
+        if item["date"] != day or prior is None or current is None:
+            continue
+        before, after, price = numeric(prior), numeric(current), numeric(item["price"])
+        if min(before, after, price) <= 0:
+            continue
+        item["prev_shares"] = float(before)
+        item["subscr_net_yi"] = float((after - before) * price / 100_000_000)
+        data["confirmed_shares"] += 1
+
+
 def read_turnover():
     baseline, live = read_doc("baseline"), read_doc("live")
     data = copy.deepcopy(baseline.get("data"))
@@ -199,14 +239,29 @@ def read_turnover():
             item.update(ts=quote["ts"], date=quote["date"])
             if quote["date"] != data["trade_date"]:
                 item["tail_ratio"] = None  # A retained close is not today's tail turnover.
-            if item.get("prev_shares") and item["shares"] and item["price"]:
-                item["subscr_net_yi"] = float((numeric(quote["shares"])-numeric(item["prev_shares"]))*numeric(quote["price"])/100000000)
+        _apply_daily_shares(data)
     if live.get("status") == "ready" and live.get("observationTime"):
         from app.research_etf_observation import _trading_window
+
         now = datetime.now(UTC).astimezone(CHINA)
         observed = datetime.strptime(live["observationTime"], "%Y%m%d%H%M%S").replace(tzinfo=CHINA)
-        if _trading_window(now) and (now-observed).total_seconds() > 300:
+        if _trading_window(now) and (now - observed).total_seconds() > 600:
             live = {**live, "status": "stale"}
-    return {"data": escape_strings(data), "sources": {
-        name: {key: doc.get(key) for key in ("status", "sourceUrl", "retrievedAt", "attemptedAt", "sha256", "observationTime", "error")}
-        for name, doc in (("baseline", baseline), ("live", live))}}
+    return {
+        "data": escape_strings(data),
+        "sources": {
+            name: {
+                key: doc.get(key)
+                for key in (
+                    "status",
+                    "sourceUrl",
+                    "retrievedAt",
+                    "attemptedAt",
+                    "sha256",
+                    "observationTime",
+                    "error",
+                )
+            }
+            for name, doc in (("baseline", baseline), ("live", live))
+        },
+    }

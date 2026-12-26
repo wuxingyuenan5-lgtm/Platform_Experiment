@@ -75,9 +75,23 @@ function loadTypeScriptModule(filePath) {
 
 const userAccess = loadTypeScriptModule(path.join(projectRoot, 'src/access/userAccess.ts'));
 const routeAccess = loadTypeScriptModule(path.join(projectRoot, 'src/access/routeAccess.ts'));
-const decimalDisplay = loadTypeScriptModule(
-  path.join(projectRoot, 'src/utils/decimalDisplay.ts'),
-);
+const decimalDisplay = loadTypeScriptModule(path.join(projectRoot, 'src/utils/decimalDisplay.ts'));
+
+test('hidden user list inherits user.read after legacy roles are removed', () => {
+  const { applyBrowserRouteCapabilities } = loadTypeScriptModule(
+    path.join(projectRoot, 'src/access/browserRouteCapabilities.ts'),
+  );
+  const routes = applyBrowserRouteCapabilities([
+    { path: '/user', meta: { roles: ['admin'] }, children: [{ path: 'list', meta: {} }] },
+    { path: '/users' },
+  ]);
+  for (const url of ['/user', '/user/list?from=link', '/users']) {
+    assert.equal(routeAccess.isKnownRouteDenied(routes, url, []), true);
+    assert.equal(routeAccess.isKnownRouteDenied(routes, url, ['profile.read_self']), true);
+    assert.equal(routeAccess.isKnownRouteDenied(routes, url, ['user.read']), false);
+    assert.equal(routeAccess.isKnownRouteDenied(routes, url, ['*']), false);
+  }
+});
 
 test('browser permission points honor the server wildcard capability', () => {
   assert.equal(userAccess.hasPermission(['user.read'], 'user.read'), true);
@@ -129,10 +143,7 @@ test('route permissions normalize and combine parent and child requirements', ()
     'member.holding.read_self',
   ]);
   assert.equal(
-    routeAccess.canAccessMatchedRoute(matched, [
-      'profile.read_self',
-      'member.holding.read_self',
-    ]),
+    routeAccess.canAccessMatchedRoute(matched, ['profile.read_self', 'member.holding.read_self']),
     true,
   );
   assert.equal(routeAccess.canAccessMatchedRoute(matched, ['profile.read_self']), false);

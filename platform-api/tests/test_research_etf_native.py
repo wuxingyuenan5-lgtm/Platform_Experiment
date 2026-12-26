@@ -10,6 +10,58 @@ import pytest
 from app import research_etf_native as native
 
 
+@pytest.mark.parametrize("fault", ["", "prior_volume", "prior_amount", "prior_price", "duplicate"])
+def test_daily_recovery_requires_comparable_close_and_excludes_after_hours(tmp_path, monkeypatch, fault):
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    path = native.ROOT + "market/sh512010.json"
+    prior = {"date": "2026-12-18", "amount": "100", "close": "1", "volume": "100"}
+    native.write_local_json(path, {"rows": [prior]})
+    anchor = {"prior_volume": "1500 1 2 100", "prior_price": "1500 1.2 1 100",
+              "prior_amount": "1500 1 1 110"}.get(fault, "1500 1 1 100")
+    data = [{"date": "20261218", "data": [anchor]},
+            {"date": "20261221", "data": ["1500 1.2 2 240", "1530 1.3 4 500"]}]
+    if fault == "duplicate":
+        data[-1]["data"].append("1500 1.2 2 240")
+    def transport(request):
+        return httpx.Response(200, json={"data": {"sh512010": {"data": data}}})
+    with httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        result = native.repair_recent_market_gaps(client, "sh512010", ["2026-12-21"], "now")
+    rows = native.read("market/sh512010")["rows"]
+    assert rows[0] == prior
+    if fault:
+        assert not result and len(rows) == 1
+    else:
+        assert result == 1 and rows[-1]["volume"] == "200" and rows[-1]["amount"] == "240"
+
+
+@pytest.mark.parametrize("fault", ["", "volume", "adjustment", "gap", "previous"])
+def test_adjusted_price_recovery_needs_overlap_and_all_sessions(monkeypatch, fault):
+    days = ["2026-12-14", "2026-12-15", "2026-12-16"]
+    market = {d: {"close": "2", "volume": "500"} for d in days}
+    history = {days[0]: {"etf_qfq_close": "3" if fault == "previous" else "2"}}
+    rows = [[d, "2", "2", "2.2", "1.9", "5"] for d in days]
+    if fault == "volume":
+        rows[-1][5] = "6"
+    if fault == "adjustment":
+        rows[1][2] = "1.99"
+    if fault == "gap":
+        rows.pop(1)
+
+    def get(client, url, params):
+        if url == native.DAILY_MARKET:
+            raise httpx.RemoteProtocolError("closed")
+        assert params["param"].endswith(",qfq")
+        return httpx.Response(200, json={"code": 0, "data": {"sh512010": {"qfqday": rows}}})
+
+    monkeypatch.setattr(native, "get", get)
+    if fault:
+        with pytest.raises(ValueError):
+            native._tracking_prices(None, "sh512010", days, market, history)
+    else:
+        result, url = native._tracking_prices(None, "sh512010", days, market, history)
+        assert list(result) == days and url == native.TENCENT_ADJUSTED
+
+
 def test_cumulative_gap_repairs_only_missing_closed_session_and_reuses_verified_cache(monkeypatch):
     from app.research_etf_cumulative import MINUTES, SLOTS
 

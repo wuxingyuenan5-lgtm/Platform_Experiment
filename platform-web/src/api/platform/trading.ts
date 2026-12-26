@@ -214,6 +214,15 @@ export async function getStrategyAccountBindings(
   return strategyData(response);
 }
 
+export async function bindBetaMonitor(name: string): Promise<StrategyAccountBindingResult> {
+  return strategyData(
+    await createStrategyApi(255_000).POST(
+      '/api/v1/strategies/instances/strategy_bottom_fishing_instance_default/accounts',
+      { body: { name } },
+    ),
+  );
+}
+
 export async function getStrategyAccountSnapshot(
   strategyInstanceId: string,
   accountId?: string,

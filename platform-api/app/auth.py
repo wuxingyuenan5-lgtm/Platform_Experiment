@@ -351,6 +351,10 @@ def permission_for_request(method: str, path: str) -> str:
         return "platform:read"
     if normalized_method in {"PUT", "DELETE"} and path.endswith("/financial-ai/connection"):
         return "settings.write"
+    if normalized_method == "POST" and path.endswith(
+        "/strategies/instances/strategy_bottom_fishing_instance_default/accounts"
+    ):
+        return "settings.write"
 
     if path.endswith("/live-trading/sessions") and normalized_method == "POST":
         return "live_session:request"

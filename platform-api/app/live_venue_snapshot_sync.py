@@ -18,6 +18,7 @@ from app.account_read_jobs import record_job
 from app.config import get_settings
 from app.database import connection
 from app.venue_identity_repository import (
+    OrderIdentities,
     load_order_identities,
     resolve_snapshot_order,
     scoped_identity,
@@ -610,6 +611,10 @@ def _classify_sync_failure(exc: Exception) -> tuple[str, str]:
         except Exception:
             detail = str(getattr(response, "text", "") or "")
     lowered = detail.lower()
+    if "mt5 initialize failed" in lowered and (
+        "authorization failed" in lowered or "(-6," in lowered
+    ):
+        return "credential_unavailable", "mt5_authorization_failed"
     if "identity mismatch" in lowered:
         return "identity_mismatch", "identity_mismatch"
     if "restore failed" in lowered:
@@ -711,7 +716,22 @@ def _persist_venue_snapshot(db, account_id: str, snapshot: dict[str, object]) ->
     )
 
 
-def _persist_venue_event(db, account_id: str, event_type: str, event: dict[str, object]) -> None:
+def _persist_snapshot_events(db, account_id: str, snapshot: dict) -> None:
+    if not snapshot["fills"] and not snapshot.get("economicEvents"):
+        return
+    # Orders and aliases are fixed after this batch's order/fill upserts.
+    # Keep the full ownership map, including orders from other accounts.
+    identities = load_order_identities(db)
+    for fill in snapshot["fills"]:
+        _persist_venue_event(db, account_id, "trade_fill", fill, identities=identities)
+    for event in snapshot.get("economicEvents", []):
+        _persist_venue_event(db, account_id, str(event["eventType"]), event, identities=identities)
+
+
+def _persist_venue_event(
+    db, account_id: str, event_type: str, event: dict[str, object],
+    *, identities: OrderIdentities | None = None,
+) -> None:
     if event.get("accountId", account_id) != account_id:
         raise ValueError("Venue event account identity mismatch")
     if event_type not in {"trade_fill", "funding", "swap", "fee", "realized_pnl"}:
@@ -733,7 +753,8 @@ def _persist_venue_event(db, account_id: str, event_type: str, event: dict[str, 
         previous = effective_venue_event(
             db, account_id, event_type, json.loads(existing["payload_json"])
         )
-        identities = load_order_identities(db)
+        if identities is None:
+            identities = load_order_identities(db)
         if identities.instrument(account_id, previous.get("instrumentId")) != (
             identities.instrument(account_id, event.get("instrumentId"))
         ):
@@ -857,10 +878,8 @@ def _sync_one_account(account_id: str, *, include_history: bool = True) -> dict[
             from app.account_performance import persist_valuation_rates
 
             persist_valuation_rates(db, account_id, snapshot)
-            for fill in snapshot["fills"] if include_history else []:
-                _persist_venue_event(db, account_id, "trade_fill", fill)
-            for event in snapshot.get("economicEvents", []) if include_history else []:
-                _persist_venue_event(db, account_id, str(event["eventType"]), event)
+            if include_history:
+                _persist_snapshot_events(db, account_id, snapshot)
             completed = _iso_now()
             db.execute(
                 """UPDATE account_sync_status SET status='ready', error_code=NULL,

@@ -238,6 +238,7 @@
 </template>
 
 <script setup lang="ts">
+  import { useResearchViewState } from '../../composables/researchWorkspace';
   import { computed, reactive, ref, watch } from 'vue';
   import { Modal } from 'ant-design-vue';
   import type { WorkbookAsset, WorkbookSnapshot } from './workbookSnapshot';
@@ -336,13 +337,13 @@
     fields: [...item.fields, ...(additions[item.key] ?? [])],
   }));
   const filterFields = [day, week, month, relative, money, momentum];
-  const pool = ref<Pool>('core');
+  const pool = useResearchViewState<Pool>('WorkbookScreener:pool', 'core');
   const view = ref<View>('directory');
-  const query = ref('');
-  const group = ref('');
-  const category = ref('');
-  const activity = ref('');
-  const proxy = ref('');
+  const query = useResearchViewState('WorkbookScreener:query', '');
+  const group = useResearchViewState('WorkbookScreener:group', '');
+  const category = useResearchViewState('WorkbookScreener:category', '');
+  const activity = useResearchViewState('WorkbookScreener:activity', '');
+  const proxy = useResearchViewState('WorkbookScreener:proxy', '');
   const metricFilters = reactive<Partial<Record<Field, string>>>({});
   const sort = ref<{ key: Field; ascending: boolean }>();
   const selected = ref<WorkbookAsset>();

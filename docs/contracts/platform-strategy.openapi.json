@@ -618,6 +618,21 @@
         "title": "BatchRiskResponse",
         "type": "object"
       },
+      "BetaMonitorRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "pattern": "^[\\p{Han}a-zA-Z0-9 _-]{1,18}$",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "BetaMonitorRequest",
+        "type": "object"
+      },
       "BorrowProfile": {
         "additionalProperties": false,
         "properties": {
@@ -1629,6 +1644,17 @@
               }
             ],
             "title": "Mt5Carryat"
+          },
+          "ratePct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ratepct"
           },
           "spread": {
             "title": "Spread",
@@ -14203,10 +14229,11 @@
             "name": "resolution",
             "required": false,
             "schema": {
-              "default": "1m",
+              "default": "5m",
               "enum": [
                 "1m",
                 "1s",
+                "5m",
                 "15m",
                 "1h",
                 "8h",
@@ -14633,6 +14660,47 @@
           }
         },
         "summary": "Strategies Instances",
+        "tags": [
+          "strategies"
+        ]
+      }
+    },
+    "/api/v1/strategies/instances/strategy_bottom_fishing_instance_default/accounts": {
+      "post": {
+        "operationId": "add_beta_account_api_v1_strategies_instances_strategy_bottom_fishing_instance_default_accounts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BetaMonitorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategyAccountBindingResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Beta Account",
         "tags": [
           "strategies"
         ]

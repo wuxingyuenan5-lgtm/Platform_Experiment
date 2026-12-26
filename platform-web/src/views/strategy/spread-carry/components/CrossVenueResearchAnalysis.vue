@@ -71,12 +71,6 @@
           role="img"
           aria-label="跨所K线收盘价差时间序列"
         ></div>
-        <SpreadRateAxis
-          v-show="closePoints.length > 0"
-          ref="rateAxis"
-          name="价差率"
-          reference-label="最近样本对应的 MT5 收盘价"
-        />
         <div v-if="loading" class="plot-empty" role="status">正在读取价差历史…</div>
         <div v-else-if="failed" class="plot-empty" role="alert">
           <strong>价差历史暂时无法读取</strong>
@@ -174,7 +168,6 @@
   import CrossSpreadCarryTables from './CrossSpreadCarryTables.vue';
   import VisibleChart from '@/views/hedgeBoard/components/VisibleChart';
   import ResearchResolutionSelect from '../../shared/ResearchResolutionSelect.vue';
-  import SpreadRateAxis from '../../shared/SpreadRateAxis.vue';
   import type { CrossSpreadHistoryFilters } from '../types';
 
   const props = defineProps<{ historyOnly?: boolean; statisticsTarget?: HTMLElement | null }>();
@@ -381,11 +374,8 @@
     };
   });
   const plotRef = ref<HTMLDivElement>();
-  const rateAxis = ref<InstanceType<typeof SpreadRateAxis>>();
-  const chart = useECharts(plotRef as Ref<HTMLDivElement>, 'default', (instance) => {
-    rateAxis.value?.sync(instance, 0, 0, Number(history.value?.referenceMt5Close));
-  });
-  const plotGrid = { left: 62, right: 76, top: 38, bottom: 65 };
+  const chart = useECharts(plotRef as Ref<HTMLDivElement>, 'default');
+  const plotGrid = { left: 62, right: 20, top: 38, bottom: 65 };
   const axisTickFormat = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 7 });
   watch(
     [history, boll],
@@ -402,6 +392,7 @@
         : [];
 
       const carried = new Map<number, number>();
+      const rates = new Map<number, string>();
       for (const [index, point] of closePoints.value.entries()) {
         if (point.breakBefore) {
           const gap = raw ? point.at - 1 : `gap-${point.at}`;
@@ -423,6 +414,7 @@
         }
         if (!raw) categories.push(String(point.at));
         if (point.mt5CarryAt != null) carried.set(point.at, point.mt5CarryAt);
+        if (point.ratePct != null) rates.set(point.at, point.ratePct);
       }
       const series: LineSeriesOption = {
         type: 'line',
@@ -493,9 +485,10 @@
             const at = Number(stamp);
             if (!Number.isFinite(at) || spread === '-') return '';
             const mt5At = carried.get(at);
+            const rate = rates.get(at);
             return `${dateTime(at)}<br/>${modeLabel.value} ${formatQuote(String(spread))} U/oz${
-              mt5At === undefined ? '' : `<br/>MT5 休市 · 沿用 ${dateTime(mt5At)} 收盘价`
-            }`;
+              rate == null ? '<br/>价差率 —' : `<br/>价差率 ${Number(rate).toFixed(4)}%`
+            }${mt5At === undefined ? '' : `<br/>MT5 休市 · 沿用 ${dateTime(mt5At)} 收盘价`}`;
           },
         },
         xAxis: {

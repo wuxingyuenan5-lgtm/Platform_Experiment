@@ -100,6 +100,7 @@
   </div>
 </template>
 <script setup lang="ts">
+  import { useResearchViewState } from '../composables/researchWorkspace';
   import { computed, ref, shallowRef, watch } from 'vue';
   import { useDashboardRefresh } from '../useDashboardRefresh';
   import { goldRequest, directionLabel, type AnalystPage } from './goldResearch';
@@ -107,8 +108,8 @@
   const data = shallowRef<AnalystPage>();
   const author = ref('');
   const stance = ref('');
-  const input = ref('');
-  const query = ref('');
+  const input = useResearchViewState('GoldAnalystsPanel:input', '');
+  const query = useResearchViewState('GoldAnalystsPanel:query', '');
   const page = ref(1);
   const allAuthors = ref(false);
   const error = ref('');

@@ -5,19 +5,6 @@
       :disabled="submitLoading || confirmVisible"
       @apply="applyResearchDraft"
     />
-    <header class="cross-head">
-      <div class="cross-head__controls">
-        <label class="select-chip">
-          <span>标的</span>
-          <select v-model="selectedPair">
-            <option :value="`${leftLegSymbol}-${rightLegSymbol}`">
-              BYBIT: {{ leftLegSymbol }} vs MT5: {{ rightLegSymbol }}
-            </option>
-          </select>
-        </label>
-      </div>
-    </header>
-
     <div class="cross-top-grid">
       <CrossVenueMarketQuotes
         :left-leg-symbol="leftLegSymbol"
@@ -47,7 +34,7 @@
 
     <div class="cross-mid-grid">
       <CrossVenueTradingRules
-        :trading-rule-rows="tradingRuleRows"
+        :trading-rule-rows="displayTradingRuleRows"
         :execution-logs="executionLogs"
         :execution-message="executionMessage"
         :execution-message-tone="executionMessageTone"
@@ -124,7 +111,8 @@
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue';
+  import { computed, ref } from 'vue';
+  import { useUserStore } from '@/store/modules/user';
   import ResearchDraftImport from '../../shared/ResearchDraftImport.vue';
   import type { components } from '@/api/platform/generated/strategy';
   import SpreadAbnormalOrders from './SpreadAbnormalOrders.vue';
@@ -190,7 +178,6 @@
     prepareOpenDraft,
     qtyError,
     qtyInput,
-    selectedPair,
     shortSpread,
     snapshot,
     snapshotError,
@@ -201,11 +188,53 @@
     takeProfitExecution,
     takeProfitLimitStrategy,
     takeProfitSpreadInput,
+    tradingRules,
     tradingRuleRows,
     triggerSpreadInput,
     usdtUsdText,
     updateExitPlanThresholds,
   } = useCrossVenueExecutionWorkspace();
+  const user = useUserStore();
+  const writeStatus = computed(() => {
+    if (user.authentication?.user.role !== 'ceo') return '当前角色仅可查看';
+    const checks = tradingRules.value?.bybit.accessChecks?.platformWrite as
+      | Record<string, unknown>
+      | undefined;
+    if (checks?.liveTradingEnabled === false) return '平台实盘写入关闭';
+    if (checks?.killSwitchClear === false) return '风控已暂停交易';
+    if (checks?.runtimeLiveWriteEnabled === false) return '执行端写入关闭';
+    if (
+      checks?.liveTradingEnabled === true &&
+      checks.killSwitchClear === true &&
+      checks.runtimeLiveWriteEnabled === true
+    )
+      return '写入开关已开启 · 提交前仍需核验';
+    return '写入权限待核实';
+  });
+  const marketBlock = computed(() => {
+    const q = snapshot.value;
+    if (!q || snapshotError.value) return '行情状态暂不可用';
+    const reasons = [q.bybit, q.mt5].flatMap((leg, i) => {
+      const reason =
+        leg.marketStatus === 'closed'
+          ? '休市'
+          : leg.executionBlockReason ||
+            (!leg.quote
+              ? '缺少报价'
+              : leg.openAllowed === false
+              ? '不可开仓'
+              : leg.closeAllowed === false
+              ? '不可平仓'
+              : '');
+      return reason ? [(i ? 'MT5' : 'Bybit') + ' ' + reason] : [];
+    });
+    return reasons.join(' · ') || (q.executionState === 'executable' ? '' : '仅监控 · 行情未就绪');
+  });
+  const displayTradingRuleRows = computed(() => [
+    ...tradingRuleRows.value,
+    { label: '交易权限', value: writeStatus.value },
+    ...(marketBlock.value ? [{ label: '行情状态', value: marketBlock.value }] : []),
+  ]);
   function applyResearchDraft(draft: components['schemas']['DraftRequest']) {
     if (submitLoading.value || confirmVisible.value) return;
     qtyInput.value = draft.quantity;

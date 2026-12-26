@@ -220,7 +220,10 @@ def test_choice_provider_is_timeout_safe_and_does_not_forward_child_output(
     assert choice_daily_close("2026-10-09", sdk_root=tmp_path, timeout_seconds=1) is None
 
 
-def test_choice_provider_accepts_choice_slash_date_index(tmp_path) -> None:
+def test_choice_provider_accepts_choice_slash_date_index(tmp_path, monkeypatch) -> None:
+    # The fake SDK must neither consult nor record requests in the user's ledger.
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "EmQuantAPI.py").write_text(
         """import pandas as pd
 class Result:
@@ -243,18 +246,103 @@ class c:
 
 def test_amount_twenty_day_average_before_pagination_and_nulls(monkeypatch):
     from contextlib import contextmanager
-    from datetime import timedelta, date
+    from datetime import date, timedelta
+
     from app import research_a_share_repository as repo
+
     db = database()
     for i in range(25):
-        write_market_archive({"universe_key": "all_a", "trade_date": (date(2026, 9, 1) + timedelta(days=i)).isoformat(), "amount_yuan": Decimal(i+1), "source_name": "test", "definition_version": "test", "payload": {}}, db=db)
+        write_market_archive(
+            {
+                "universe_key": "all_a",
+                "trade_date": (date(2026, 9, 1) + timedelta(days=i)).isoformat(),
+                "amount_yuan": Decimal(i + 1),
+                "source_name": "test",
+                "definition_version": "test",
+                "payload": {},
+            },
+            db=db,
+        )
+
     @contextmanager
     def connection():
         yield db
+
     monkeypatch.setattr(repo, "connection", connection)
     page = repo.read_market_amount_page(2, 5)
     assert page["rows"][0]["amount20dAverageYuan"] == Decimal("10.5")
     assert page["rows"][1]["amount20dAverageYuan"] is None
     assert repo.read_market_amount_page(1, 5)["rows"][0]["amount20dAverageYuan"] == Decimal("15.5")
-    db.execute("UPDATE research_a_share_market_archive SET amount_yuan=NULL WHERE trade_date='2026-09-10'")
+    db.execute(
+        "UPDATE research_a_share_market_archive SET amount_yuan=NULL WHERE trade_date='2026-09-10'"
+    )
     assert repo.read_market_amount_page(1, 5)["rows"][0]["amount20dAverageYuan"] is None
+
+
+def test_limit_down_confirmation_requires_all_receipts_and_retains_both_observations(monkeypatch):
+    from hashlib import sha256
+
+    from app import database_connection, research_local_data
+    from app import research_a_share_repository as repo
+
+    db = database()
+    day = "2026-11-19"
+    row = dict(
+        universe_key="all_a",
+        trade_date=day,
+        up=617,
+        down=4720,
+        flat=43,
+        source_name="东方财富全市场延迟行情 / 涨跌停池",
+        definition_version="platform-daily-v1",
+        amount_yuan="1307699711133.24",
+        limit_up=23,
+        limit_down=68,
+        payload=dict(date=day, universe="all_a", limit_up=23, limit_down=68),
+    )
+    monkeypatch.setattr(repo, "_now", lambda: "2026-11-19T08:16:14+00:00")
+    assert write_market_archive(row, db=db) == "inserted"
+    monkeypatch.setattr(repo, "_now", lambda: "2026-11-19T10:10:30+00:00")
+    assert (
+        write_market_archive(
+            {**row, "limit_down": 0, "payload": {**row["payload"], "limit_down": 0}}, db=db
+        )
+        == "conflict"
+    )
+    db.commit()
+    before = dict(db.execute("SELECT * FROM research_a_share_archive_conflicts").fetchone())
+    monkeypatch.setattr(repo, "connection", lambda: db)
+    monkeypatch.setattr(database_connection, "read_only_connection", lambda: db)
+    pages = {
+        "https://www.ppfoo.com/shortline/20261119.html": (
+            "短线博弈 · 2026-11-19 东方财富涨停 / 跌停 / 炸板池 11-19（23涨停/68跌停/3板）"
+        ),
+        "https://fearandgreed.cn/d/2026-11-19": (
+            "2026 年 11 月 19 日 A股情绪日报 涨跌家数 617 /"
+            " 4720 上涨 / 下跌 涨停 / 跌停 23 / 68 含 ST"
+        ),
+        "https://quantagent.chat/market/limit-board/2026-11-19": (
+            "2026-11-19 A股涨停 23 家、跌停 68 家、炸板 24 家"
+        ),
+    }
+
+    def proof(_path):
+        return {k: dict(body=v, sha256=sha256(v.encode()).hexdigest()) for k, v in pages.items()}
+
+    monkeypatch.setattr(research_local_data, "read_local_json", proof)
+    key = before["id"]
+    assert repo.confirm_archived_limit_down(key) == (day, 68)
+    url = next(iter(pages))
+    original = pages[url]
+    pages[url] = original.replace("68跌停", "72跌停")
+    with pytest.raises(ValueError, match="disagree"):
+        repo.confirm_archived_limit_down(key, dry_run=False)
+    assert dict(db.execute("SELECT * FROM research_a_share_archive_conflicts").fetchone()) == before
+    pages[url] = original
+    assert repo.confirm_archived_limit_down(key, dry_run=False) == (day, 68)
+    assert dict(db.execute("SELECT * FROM research_a_share_archive_conflicts").fetchone()) == {
+        **before,
+        "reason": "market_pool_verified",
+    }
+    with pytest.raises(ValueError, match="unresolved"):
+        repo.confirm_archived_limit_down(key, dry_run=False)

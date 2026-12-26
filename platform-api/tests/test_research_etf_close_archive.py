@@ -214,6 +214,8 @@ def test_verified_alternate_close_compares_each_minute_sum_to_one_raw_receipt(
     assert second["status"] == "warning"
     assert second["evidence"]["reason"] == "daily_minute_turnover_mismatch"
     assert "issueKey" not in second["evidence"]
+    assert second["evidence"]["minuteSourceUrl"] == live["minuteCoverage"][OTHER]["sourceUrl"]
+    assert "高于腾讯" in second["message"] and "超过 0.1%" in second["message"]
     live["data"]["klines"][OTHER][-1]["amount"] = "6587"
     checked = broad_etf_checks(broad, now, [DAY], minutes=live)
     assert checked[2]["status"] == "info"
@@ -267,3 +269,125 @@ def test_retained_complete_close_requires_an_off_hours_transport_failure(closed_
         assert minute_etf_check({**live, **overrides}, now, [DAY])["status"] == "warning"
     live["data"]["klines"][ETF].pop(2)
     assert minute_etf_check(live, now, [DAY])["status"] == "warning"
+
+
+@pytest.fixture
+def sse_case(closed_basket):
+    from app import research_etf_sse as sse
+
+    broad, live, _ = closed_basket
+    live["data"]["klines"][ETF][-1]["amount"] = "5587"
+    summary = [3.02, 3.04, 3.01, 3.03, 10000, 30287]
+    raw = {"code": ETF[2:], "date": 20241105, "time": 160000}
+    lines = [[t, 3.03, 40, 121] for t in sse._TIMES]
+    lines[-1][2:] = [400, 1247]
+    # Post-close trades are a different session.
+    lines.append([153000, 3.03, 500, 1515])
+    docs = {
+        "dayk": {**raw, "kline": [[20241105, *summary]]},
+        "snap": {**raw, "snap": [ETF[2:], "基金", 20241105, 155959, 3.02, *summary]},
+        "line": {**raw, "line": lines, "highest": 3.04, "lowest": 3.01},
+    }
+    digest = broad["members"][0]["sourceSha256"]
+    text = read_local_json(f"raw/research/etf-observation/quotes/{digest}.json")["body"]
+
+    class Client:
+        calls = 0
+
+        def get(self, url, **kwargs):
+            self.calls += 1
+            assert not kwargs["follow_redirects"]
+            kind = url.split("/")[-2]
+            return httpx.Response(200, request=httpx.Request("GET", url), json=docs[kind])
+
+    return broad, live, docs, text, Client()
+
+
+def test_sse_original_amount_replay_keeps_auction_and_excludes_after_hours(sse_case):
+    import json
+    from decimal import Decimal
+
+    from app import research_etf_sse as sse
+    from app.data_audit_retired import information_resolution
+    from app.research_etf_cumulative import build_cumulative
+
+    broad, live, _, text, client = sse_case
+    prior = broad_etf_checks(broad, datetime.now(UTC), [DAY], minutes=live)[1]["evidence"]
+    assert sse.collect_disputed(client, live, text) == [ETF]
+    assert sse.collect_disputed(client, live, text) == []
+    assert client.calls == 3
+    now = datetime.now(UTC)
+    session = sse.verified_sessions(DAY, now)[ETF]
+    assert session["rows"][0]["amount"] == "242"
+    assert len(session["rows"]) == 240
+    assert sum(int(x["amount"]) for x in session["rows"]) == 30287
+    assert not sse.matches(session, dict(close="3.03", amount="30286", volume="10000"))
+    assert not sse.matches(session, dict(close="3.03", amount="30287", volume="10100"))
+    item = broad_etf_checks(broad, now, [DAY], minutes=live)[1]
+    assert item["status"] == "info"
+    assert item["evidence"]["originalMinuteAmountYuan"] == "29287"
+    assert item["evidence"]["minuteAmountYuan"] == "30287"
+    assert item["evidence"]["exchangeSha256"] == session["hashes"]
+    assert information_resolution(item, json.dumps(prior)) == "转为提示 · 收盘已核验"
+    for field in ("minuteAmountYuan", "sourceSha256", "code", "sourceDate", "minuteSourceUrl"):
+        assert information_resolution(item, json.dumps({**prior, field: "changed"})) is None
+    assert native.repair_archived_basket_quotes([ETF, OTHER], DAY) == {ETF, OTHER}
+    projected = sse.project_session(live)
+    assert projected["data"]["klines"][ETF] == session["rows"]
+    five = {**live, "minuteCoverage": {ETF: {"intervalMinutes": 5}}}
+    corrected = sse.project_session(five)["data"]["klines"][ETF]
+    assert len(corrected) == 48 and corrected[-1]["day"].endswith("15:00:00")
+    assert sum(int(r["amount"]) for r in corrected) == 30287
+    assert live["data"]["klines"][ETF][-1]["amount"] == "5587"
+    markets = {
+        symbol: {DAY: native.read("market/" + symbol)["rows"][-1]} for symbol in (ETF, OTHER)
+    }
+    recorded = {**live, "status": "ready", "error": None}
+    write_local_json(HISTORY, recorded)
+
+    def curves():
+        return build_cumulative(
+            lambda _: {}, observation.LIVE_SYMBOLS, [DAY], "2024-11-06", markets=markets
+        )
+
+    assert curves()["inputMethods"][DAY] == {
+        ETF: "sse_verified_1min",
+        OTHER: "archived_session_1min",
+    }
+    assert Decimal(str(curves()["prev"][-1])) == Decimal("0.00060574")
+    live["data"]["klines"][OTHER].pop()
+    write_local_json(HISTORY, recorded)
+    assert not curves()["prev"]
+    path = f"{sse._ROOT}/{DAY}.json"
+    saved = read_local_json(path)
+    saved[ETF]["line"]["body"] += " "
+    write_local_json(path, saved)
+    assert broad_etf_checks(broad, now, [DAY], minutes=live)[1]["status"] == "warning"
+    assert sse.project_session(live) is live
+
+
+@pytest.mark.parametrize(
+    "issue", ["date", "symbol", "price", "amount", "volume", "slot", "duplicate", "open"]
+)
+def test_invalid_sse_session_never_clears_warning(sse_case, issue):
+    from app import research_etf_sse as sse
+
+    broad, live, docs, text, client = sse_case
+    if issue == "date":
+        docs["line"]["date"] = 20241104
+    if issue == "symbol":
+        docs["snap"]["code"] = "510500"
+    if issue == "price":
+        docs["line"]["line"][-2][1] = 3.04
+    if issue == "amount":
+        docs["line"]["line"][2][3] += 1
+    if issue == "volume":
+        docs["dayk"]["kline"][0][-2] += 1
+    if issue == "slot":
+        docs["line"]["line"].pop(23)
+    if issue == "duplicate":
+        docs["line"]["line"][5][0] = docs["line"]["line"][4][0]
+    if issue == "open":
+        docs["snap"]["snap"][3] = 145959
+    assert sse.collect_disputed(client, live, text) == []
+    assert broad_etf_checks(broad, datetime.now(UTC), [DAY], minutes=live)[1]["status"] == "warning"

@@ -18,6 +18,40 @@ def memory_database() -> sqlite3.Connection:
     return db
 
 
+@pytest.mark.parametrize("account_name", ["抄底账户", "自定义监控名"])
+def test_beta_migration_only_renames_legacy_labels(account_name):
+    from app.database_seeds import seed_reference_data
+
+    db = memory_database()
+    bootstrap_database(db)
+    seed_reference_data(db)
+    apply_migrations(db, tuple(m for m in PLATFORM_MIGRATIONS if m.version < 51))
+    db.execute("UPDATE strategy_definitions SET name='抄底' WHERE id='strategy_bottom_fishing'")
+    db.execute(
+        "UPDATE strategy_instances SET name='抄底 默认实例' "
+        "WHERE id='strategy_bottom_fishing_instance_default'"
+    )
+    db.execute(
+        "UPDATE accounts SET name=? WHERE id='account_bybit_bottom_fishing'", (account_name,)
+    )
+    db.execute("UPDATE accounts SET status='paused' WHERE id='account_mt5_short_term_a'")
+    bindings = db.execute("SELECT * FROM strategy_account_bindings ORDER BY id").fetchall()
+    apply_migrations(db)
+    assert db.execute(
+        "SELECT name FROM strategy_definitions WHERE id='strategy_bottom_fishing'"
+    ).fetchone()[0] == "贝塔"
+    assert db.execute(
+        "SELECT name FROM strategy_instances WHERE id='strategy_bottom_fishing_instance_default'"
+    ).fetchone()[0] == "贝塔 默认实例"
+    assert db.execute(
+        "SELECT name FROM accounts WHERE id='account_bybit_bottom_fishing'"
+    ).fetchone()[0] == ("贝塔账户" if account_name == "抄底账户" else account_name)
+    assert db.execute(
+        "SELECT status FROM accounts WHERE id='account_mt5_short_term_a'"
+    ).fetchone()[0] == "paused"
+    assert db.execute("SELECT * FROM strategy_account_bindings ORDER BY id").fetchall() == bindings
+
+
 def test_audit_subject_index_migration_preserves_evidence_and_uses_index():
     db = memory_database()
     bootstrap_database(db)

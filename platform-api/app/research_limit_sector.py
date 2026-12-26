@@ -11,7 +11,7 @@ def _row(source, sealed):
     up, down = source.get("up"), source.get("down")
     members = source.get("codes") or []
     limit_up = source.get("zt")
-    if limit_up is None and members and sealed is not None:
+    if members and sealed is not None:
         limit_up = sum(code in sealed for code in members)
     return {
         "code": source["code"],
@@ -22,7 +22,7 @@ def _row(source, sealed):
         "leader": source.get("lead"),
         "leaderPct": source.get("lead_pct"),
         "upCount": up,
-        "total": up + down if up is not None and down is not None else None,
+        "total": up + down + source.get("flat", 0) if up is not None and down is not None else None,
         "limitUp": limit_up,
         "codes": members,
     }
@@ -39,7 +39,7 @@ def get_limit_sectors(date: str, kind: str) -> dict:
     matrix = archive["matrices"][kind]
     rows = daily["top"] + daily["bottom"]
     sealed = None
-    if any(row.get("zt") is None and row.get("codes") for row in rows):
+    if any(row.get("codes") for row in rows):
         sealed = {s["code"] for s in get_limit_board(selected)["pools"]["up"]}
     # The daily board uses a stable percentage sort. The matrix reverses the ten
     # ranked cells, including ties. These are different source display rules.

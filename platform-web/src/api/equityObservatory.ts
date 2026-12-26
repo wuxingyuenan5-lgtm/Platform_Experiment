@@ -335,6 +335,21 @@ export interface EquityObservatory {
     date: string | null;
     value: EquityValue;
     history: EquityPoint[];
+    commonClose?: {
+      date: string;
+      metrics: Record<
+        string,
+        {
+          date: string;
+          value: EquityValue;
+          returnPct: EquityValue;
+          return5: EquityValue;
+          return20: EquityValue;
+          deviation20: EquityValue;
+          drawdown252: EquityValue;
+        }
+      >;
+    } | null;
     indices?: Array<{
       id: string;
       name: string;

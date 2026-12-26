@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.auth import Principal, require_permission
 from app.config import get_settings
+from app.strategy_cross_spread_carry import cross_spread_carry
 from app.strategy_inventory_fees import BEIJING, inventory_fee_history
 from app.strategy_research_ingest import LATEST, STATUS
 from app.strategy_research_policy import cross_spread_scenario, scenario
@@ -39,7 +40,6 @@ from app.strategy_research_repository import (
     read_rows,
     save_draft,
 )
-from app.strategy_cross_spread_carry import cross_spread_carry
 from app.strategy_research_responses import (
     CrossSpreadCarrySummary,
     CrossSpreadHistory,
@@ -134,8 +134,14 @@ def borrow_observations(rows, resolution_ms: int = 3_600_000):
 def funding_borrow_totals(hi: int):
     end = hi // HOUR_MS * HOUR_MS
     hourly = borrow_observations(
-        read_projection("borrow_profile", "Bybit", end - 90 * DAY_MS, end - 1,
-                        interval_ms=HOUR_MS, close_buckets=False)
+        read_projection(
+            "borrow_profile",
+            "Bybit",
+            end - 90 * DAY_MS,
+            end - 1,
+            interval_ms=HOUR_MS,
+            close_buckets=False,
+        )
     )
     readings = [(time_ms(row["at"]), Decimal(row["rate"])) for row in hourly]
     totals = {}
@@ -514,7 +520,8 @@ def cross_spread_trend(
 
 @router.get("/cross-spread/inventory-fees", response_model=ResearchResponse)
 def cross_spread_inventory_fees(
-    principal: Reader, window: Literal["7d", "30d", "90d", "3y", "all"] = "90d",
+    principal: Reader,
+    window: Literal["7d", "30d", "90d", "3y", "all"] = "90d",
 ):
     access("cross-gold", principal)
     today = datetime.now(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -565,8 +572,6 @@ def historical_prices(
     display_ms = (
         FUNDING_RESOLUTION_MS[resolution]
         if pair == "funding-btc"
-        else 60000
-        if hi - lo <= 86400000
         else 300000
         if hi - lo <= 7 * 86400000
         else 900000
@@ -583,7 +588,7 @@ def historical_prices(
         if (
             row["symbol"] == symbol
             and lo <= int(row["closeTimeMs"]) <= hi
-            and int(row["intervalMs"]) == 60000
+            and int(row["intervalMs"]) in (60000, 300000)
             and not row.get("quality")
         ):
             prices[(row["stream"], row["sourceTimeMs"])] = row
@@ -605,11 +610,10 @@ def historical_prices(
         if pair == "funding-btc"
         else []
     )
-    # Long-window chart sampling never replaces the retained one-minute source bars.
-    display_ms = 60000 if hi - lo <= 86400000 else 300000 if hi - lo <= 7 * 86400000 else 900000
+    display_ms = 300000 if hi - lo <= 7 * 86400000 else 900000
     display = {}
     for row in sorted(prices.values(), key=lambda r: int(r["closeTimeMs"])):
-        display[(row["stream"], (int(row["closeTimeMs"]) - 1) // display_ms)] = row
+        display[(row["category"], (int(row["closeTimeMs"]) - 1) // display_ms)] = row
     broker = {}
     if pair == "cross-gold":
         for row in read_projection("mt5_history_quote", "cross-gold", lo - 60000, hi):
@@ -633,7 +637,7 @@ def historical_prices(
             "fundingIndications": funding_indications,
             "borrowObservations": borrow_observations(borrow),
             "fundingResolution": resolution,
-            "historyResolution": "1m_closed_candles" if pair != "funding-btc" else resolution,
+            "historyResolution": "5m_closed_candles" if pair != "funding-btc" else resolution,
             "displayIntervalMs": str(display_ms),
             "displaySampling": "last_available_source_close_per_bucket_not_OHLC",
             "sourcePriceCount": stored["count"],
@@ -676,7 +680,7 @@ def series(
     start: Annotated[datetime, Query(alias="from")],
     end: Annotated[datetime, Query(alias="to")],
     view: Literal["valid", "all"] = "valid",
-    resolution: Literal["1m", "1s", "15m", "1h", "8h", "1d", "event"] = "1m",
+    resolution: Literal["1m", "1s", "5m", "15m", "1h", "8h", "1d", "event"] = "5m",
     symbol: Annotated[str, Query(max_length=24)] = "BTC",
 ):
     access(pair, principal)
@@ -689,6 +693,7 @@ def series(
     lo, hi = time_ms(start.isoformat()), time_ms(end.isoformat())
     interval_ms = {
         "1m": 60_000,
+        "5m": 300_000,
         "15m": 900_000,
         "1h": 3_600_000,
         "8h": 28_800_000,
@@ -728,7 +733,7 @@ def series(
             symbol_base, lo, hi, interval_ms or 900_000, view
         )
         stats = second_statistics(data, all_rows)
-    elif resolution in ("1m", "1s", "15m", "1h", "8h", "1d"):
+    elif resolution in ("1m", "1s", "5m", "15m", "1h", "8h", "1d"):
         valid = read_projection("spread_valid", pair, lo, hi, interval_ms=interval_ms, limit=10001)
         all_rows = read_projection("spread_all", pair, lo, hi, interval_ms=interval_ms, limit=10001)
         if len(all_rows) > 10000:
@@ -885,17 +890,22 @@ def minute_history(
         raise HTTPException(422, "minute history window must be within 31 days")
     if entity in {"cross-gold", "mt5:XAUUSD"}:
         access("cross-gold", principal)
+    rows = read_projection(kind, entity, start_ms, end_ms)
+    intervals = {int(r["intervalMs"]) for r in rows}
+    interval = next(iter(intervals)) if len(intervals) == 1 else None
     result = envelope(
         {
             "entity": entity,
             "kind": kind,
-            "intervalMs": 60000,
-            "rows": read_projection(kind, entity, start_ms, end_ms),
+            "intervalMs": interval,
+            "rows": rows,
             "aggregateCoverage": "observed_updates_only",
         },
         method="observed-minute-ohlc.v1",
     )
 
-    result.coverage["sourceResolution"] = "observed_minute_60000ms"
+    result.coverage["sourceResolution"] = (
+        f"observed_minute_{interval}ms" if interval else "mixed" if rows else "unavailable"
+    )
     result.coverage["sourceClock"] = "per_observation_calibration"
     return result

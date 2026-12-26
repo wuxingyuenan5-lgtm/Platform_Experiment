@@ -14,10 +14,16 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from app.research_local_data import hedge_board_data_root, write_local_json
+from app.research_macro_expectations_refresh import (
+    PRICE_HISTORY_URL,
+    hourly_history as merge_history,
+    price_history_window,
+)
+from app.research_raw_cache import archive_writer, store_raw
 
 ARTIFACT = "public/v1/macro/fomc-meetings.json"
 GAMMA = "https://gamma-api.polymarket.com/events"
-HISTORY = "https://clob.polymarket.com/prices-history"
+HISTORY = PRICE_HISTORY_URL
 
 
 def _array(value):
@@ -28,12 +34,10 @@ def _request(client, url, params):
     response = client.get(url, params=params, timeout=30)
     response.raise_for_status()
     payload = response.json()
-    # Freeze source responses, including discovery and historical chunks.
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex
-    write_local_json(
-        f"raw/research/polymarket-fomc/{stamp}.json",
-        {"url": str(response.url), "retrievedAt": datetime.now(UTC).isoformat(), "data": payload},
-    )
+    # Each request keeps a receipt, identical response bodies share storage.
+    name = f"{datetime.now(UTC).isoformat()} {uuid4().hex} {response.url}"
+    with archive_writer(hedge_board_data_root() / "raw/research/polymarket-fomc.sqlite3") as db:
+        store_raw(db, name, response.content)
     return payload
 
 
@@ -78,11 +82,6 @@ def meeting_from_event(event, now):
     }
 
 
-def merge_history(previous, incoming):
-    points = {point["observedAt"]: point for point in [*previous, *incoming]}
-    return [points[key] for key in sorted(points)]
-
-
 def refresh_fomc(*, force=False):
     now = datetime.now(UTC)
     target = hedge_board_data_root() / ARTIFACT
@@ -90,7 +89,7 @@ def refresh_fomc(*, force=False):
     if (
         not force
         and old.get("updatedAt")
-        and now - datetime.fromisoformat(old["updatedAt"]) < timedelta(minutes=5)
+        and now - datetime.fromisoformat(old["updatedAt"]) < timedelta(hours=1)
     ):
         return "up_to_date"
     retained = {m["id"]: m for m in old.get("meetings", [])}
@@ -108,7 +107,7 @@ def refresh_fomc(*, force=False):
             # Update a just-expired meeting until its final resolution is archived.
             found = {str(e["id"]) for e in events}
             for prior in retained.values():
-                if not prior.get("closed") and prior["id"] not in found:
+                if (not prior.get("closed") or prior.get("status") == "stale") and prior["id"] not in found:
                     events.extend(_request(client, GAMMA, {"id": prior["id"]}))
 
             def collect(event):
@@ -118,43 +117,28 @@ def refresh_fomc(*, force=False):
                 partial = False
                 for outcome in meeting["outcomes"]:
                     outcome_failed = False
-                    previous = prior_outcomes.get(outcome["id"], {}).get("history", [])
+                    prior_outcome = prior_outcomes.get(outcome["id"], {})
+                    if prior_outcome and prior_outcome["tokenId"] != outcome["tokenId"]:
+                        raise ValueError("FOMC Yes token changed")
+                    previous = prior_outcome.get("history", [])
                     start = datetime.fromisoformat(event["startDate"].replace("Z", "+00:00"))
                     # Continue at the successfully collected watermark; failed chunks are retried.
-                    watermark = prior_outcomes.get(outcome["id"], {}).get("historyThrough")
+                    watermark = prior_outcome.get("historyThrough")
                     if watermark:
-                        start = datetime.fromisoformat(watermark) - timedelta(hours=1)
+                        start = max(start, datetime.fromisoformat(watermark))
                     incoming = []
                     through = start
                     try:
-                        while start < now:
+                        while int(start.timestamp()) < int(now.timestamp()):
                             end = min(start + timedelta(days=14), now)
-                            result = _request(
-                                client,
-                                HISTORY,
-                                {
-                                    "market": outcome["tokenId"],
-                                    "startTs": int(start.timestamp()),
-                                    "endTs": int(end.timestamp()),
-                                    "fidelity": 60,
-                                },
-                            )
-                            if not isinstance(result.get("history"), list):
-                                raise ValueError("missing CLOB history")
-                            for row in result["history"]:
-                                value = float(row["p"]) * 100
-                                observed = datetime.fromtimestamp(int(row["t"]), UTC)
-                                if not 0 <= value <= 100:
-                                    raise ValueError("invalid CLOB point")
-                                # CLOB may return an expanded cached window. Retain only
-                                # actual observations within this event's lifetime.
-                                if observed > now or observed < datetime.fromisoformat(
-                                    event["startDate"].replace("Z", "+00:00")
-                                ):
-                                    continue
-                                incoming.append(
-                                    {"observedAt": observed.isoformat(), "probability": value}
+                            incoming.extend(
+                                price_history_window(
+                                    lambda params: _request(client, HISTORY, params),
+                                    outcome["tokenId"],
+                                    int(start.timestamp()),
+                                    int(end.timestamp()),
                                 )
+                            )
                             through = end
                             start = end
                     except Exception:

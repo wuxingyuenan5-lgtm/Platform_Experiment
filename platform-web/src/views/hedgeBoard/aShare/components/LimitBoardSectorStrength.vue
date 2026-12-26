@@ -4,9 +4,14 @@
       <div class="panel-heading">
         <h2 id="sector-strength-title">板块强度</h2>
         <p class="sector-strength__subline"
-          >{{ date }} · {{ kindLabel }}
+          >{{ date }} · 东方财富 · {{ kindLabel }}
           <span v-if="activeView === 'daily' && today"> · 全市场 {{ today.count }} 个板块</span>
-          <span v-else-if="activeView === 'matrix' && latestDate && latestDate !== date">
+          <span
+            v-else-if="activeView === 'matrix' && orderedDays.length && orderedDays.length < 10"
+          >
+            · 已归档 {{ orderedDays.length }} 个交易日</span
+          >
+          <span v-if="activeView === 'matrix' && latestDate && latestDate !== date">
             · 轮动截至 {{ latestDate }}</span
           ></p
         >
@@ -14,7 +19,7 @@
       <div v-if="selected" class="sector-strength__selection" role="status">
         <span
           >{{ selected }} ·
-          {{ matchedCount ? '关联 ' + matchedCount + ' 只' : '当日无归属个股' }}</span
+          {{ matchedCount ? '关联 ' + matchedCount + ' 只' : '暂无匹配记录' }}</span
         >
         <button type="button" aria-label="清除板块选择" @click="emit('select', null)">清除</button>
       </div>
@@ -55,7 +60,7 @@
             >{{ direction.label }}</button
           >
         </div>
-        <div class="board-switch" role="group" aria-label="日期方向">
+        <div v-if="orderedDays.length > 1" class="board-switch" role="group" aria-label="日期方向">
           <button
             v-for="direction in dateDirections"
             :key="direction.key"
@@ -69,7 +74,7 @@
       </div>
     </div>
     <div
-      v-if="!pending && activeView === 'matrix' && orderedDays.length"
+      v-if="!pending && activeView === 'matrix' && orderedDays.length > 1"
       class="repeat-strip"
       aria-label="反复上榜统计"
     >
@@ -295,7 +300,6 @@
     { key: 'industry', label: '行业板块' },
     { key: 'concept', label: '概念题材' },
     { key: 'region', label: '地区板块' },
-    { key: 'style', label: '风格板块' },
   ];
   const kindLabel = computed(() => kinds.find((item) => item.key === props.kind)?.label || '板块');
   const orderedDays = computed(() =>

@@ -56,6 +56,22 @@ def normalize_funding_archive_row(row):
     return row
 
 
+def spread_close(row):
+    point = {
+        "kind": "spread",
+        "pairId": row["entity"],
+        "eventId": row["eventId"],
+        "receivedAt": datetime.fromtimestamp(int(row["lastObservedMs"]) / 1000, UTC).isoformat(),
+        "samplingIntervalMs": row["intervalMs"],
+        "quality": row["lastQuality"],
+        "quoteScope": row["quoteScope"],
+        **{field: prices["close"] for field, prices in row["values"].items()},
+    }
+    if row["entity"] == FUNDING_PAIR:
+        point["basisDefinition"] = FUNDING_BASIS_METHOD
+    return point
+
+
 def buys_pair_value(pair, direction):
     # Direction tokens retain their original leg meaning: buy_spread buys the perpetual.
     return (direction == "buy_spread") != (pair == FUNDING_PAIR)
@@ -152,6 +168,9 @@ class Deriver:
                     self.state["tickers"].pop(key)
             return self._gaps(event, stream, event.get("quality", ["source_gap"]))
         if kind == "market_scan":
+            # New scans are read directly by the projector. Avoid one duplicate row per pair.
+            if "spot" not in p:
+                return []
             symbols = {
                 x.get("symbol")
                 for x in p.get("spot", {}).get("result", {}).get("list", [])
@@ -227,14 +246,24 @@ class Deriver:
                 # Only an explicit overlapping close from this instrument may supersede
                 # an earlier observation. Unscheduled conflicting history stays flagged.
                 rechecked = (
-                    p.get("recheckThroughMs") == item[0]
-                    and p.get("requestedFromMs") == item[0]
+                    (
+                        (
+                            p.get("recheckThroughMs") == item[0]
+                            and p.get("requestedFromMs") == item[0]
+                        )
+                        or (
+                            p.get("reviewDay") == int(item[0]) // 86400000
+                            and int(p["requestedFromMs"]) <= int(item[0])
+                            and int(item[0]) <= int(p["requestedThroughMs"])
+                            and int(reply.get("time") or 0) >= (p["reviewDay"] + 1) * 86400000
+                        )
+                    )
                     and reply.get("retCode") == 0
                     and reply["result"].get("symbol") == p["symbol"]
                     and reply["result"].get("category") == p["category"]
                     and int(reply.get("time") or 0) >= int(item[0]) + interval + 5000
                 )
-                if previous and not rechecked:
+                if (previous or "reviewDay" in p) and not rechecked:
                     flags.append("history_revision")
                 try:
                     op, high, low, close = [decimal(x) for x in item[1:5]]
@@ -242,7 +271,7 @@ class Deriver:
                         flags.append("numeric_invalid")
                 except (ValueError, InvalidOperation):
                     flags.append("numeric_invalid")
-                if not flags:
+                if not flags and ("reviewDay" not in p or previous):
                     seen[key] = revision
                 # Only the overlap/recent page needs cursor state; raw history lives in Parquet.
                 while len(seen) > 6000:
@@ -265,6 +294,7 @@ class Deriver:
                         "close": item[4],
                         "quality": flags,
                         "revision": revision,
+                        **({"reviewDay": p["reviewDay"]} if "reviewDay" in p else {}),
                         **(
                             {"replacesRevision": previous}
                             if previous and rechecked and not flags
@@ -313,6 +343,7 @@ class Deriver:
                         "symbol": p["symbol"],
                         "timestamp": stamp,
                         "openInterest": str(size),
+                        "intervalMs": p.get("intervalMs", 86400000),
                         "receivedAt": event["runtimeReceivedAt"],
                         "eventId": event["eventId"] + ":" + str(stamp),
                         "quoteScope": "public",
@@ -617,6 +648,17 @@ class Deriver:
         return [normalize_funding_archive_row(row) for row in out]
 
 
+def sampling_name(rows):
+    intervals = {row.get("samplingIntervalMs", 0) for row in rows}
+    if len(intervals) > 1:
+        return "mixed_observed_resolution"
+    if intervals == {300000}:
+        return "observed_5m_points"
+    if intervals == {60000}:
+        return "observed_1m_points"
+    return "equal_1s_close"
+
+
 def seconds_series(events, *, valid_only=True, max_age_ms=2000):
     """OHLC from spread events, duration-weighted coverage; never leg extrema."""
     buckets = {}
@@ -643,7 +685,9 @@ def seconds_series(events, *, valid_only=True, max_age_ms=2000):
                         for field in ("midSpread", "buySpread", "sellSpread")
                         if field in row
                     },
-                    "sampling": "minute_observed_point_not_OHLC",
+                    "sampling": "five_minute_observed_point_not_OHLC"
+                    if interval == 300000
+                    else "minute_observed_point_not_OHLC",
                 }
                 if row.get("pairId") == FUNDING_PAIR:
                     buckets[bucket // 1000]["basisDefinition"] = FUNDING_BASIS_METHOD
@@ -717,12 +761,7 @@ def distribution(events):
     ]
     excluded = Counter(flag for r in events for flag in r.get("quality", []))
     return {
-        "sampling": "mixed_observed_resolution"
-        if any(r.get("samplingIntervalMs") for r in seconds)
-        and any(not r.get("samplingIntervalMs") for r in seconds)
-        else "observed_1m_points"
-        if any(r.get("samplingIntervalMs") for r in seconds)
-        else "equal_1s_close",
+        "sampling": sampling_name(seconds),
         "quantileMethod": "linear_R7",
         "sampleCount": len(values),
         "p10": quantile(values, ".1"),

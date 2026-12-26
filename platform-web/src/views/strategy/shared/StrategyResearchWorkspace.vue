@@ -41,9 +41,8 @@
         <button type="button" @click="showStatus = !showStatus">采集状态</button>
       </header>
       <p
-        >新增买卖报价与{{
-          pairValueLabel
-        }}按分钟采样，价格历史保留一分钟K线；分钟内触价与50档深度回放不在采样数据覆盖范围内。</p
+        >价格和{{ pairValueLabel }}按 5
+        分钟记录。实时买卖报价不再存档，逐笔回放仅适用于已有历史样本。</p
       >
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-if="latest?.data?.quality?.length" role="status">

@@ -198,11 +198,16 @@
   const etfState = computed(() => {
     const etf = data.value?.broadEtf;
     if (etf?.flow1Yi == null || !etf.date) return '暂无数据';
-    if (etf.status !== 'ready') return '更新异常 · 保留历史';
-    if (etf.basketCount && (etf.coveredCount ?? 0) < etf.basketCount)
-      return `部分覆盖 ${etf.coveredCount ?? 0}/${etf.basketCount}只`;
+    if (etf.status !== 'ready' && etf.status !== 'partial') return '更新异常 · 保留历史';
+    if (etf.basketCount && etf.coveredCount != null && etf.coveredCount < etf.basketCount)
+      return `部分覆盖 ${etf.coveredCount}/${etf.basketCount}只`;
+    if (etf.status === 'partial') {
+      const latest = etf.partialDates?.slice().sort().at(-1);
+      if (latest && latest > etf.date) return `${latest} 待齐`;
+      if (!etf.basketCount || etf.coveredCount == null) return '覆盖待核实';
+    }
     const age = Date.parse(data.value!.asOf) - Date.parse(etf.date);
-    return age > 4 * 86400000 ? '待更新' : '宽基估算';
+    return age > 4 * 86400000 ? '待更新' : etf.status === 'partial' ? '宽基已齐' : '宽基估算';
   });
   const cards = computed(() => {
     const d = data.value!;

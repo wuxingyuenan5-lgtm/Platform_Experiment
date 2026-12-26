@@ -77,28 +77,36 @@ def test_minute_ohlc_uses_every_update_and_never_subtracts_leg_extrema():
     history.observe("bybit:linear:BTCUSDT", 62000, 62000, "120", "121")
     history.observe("bybit:spot:BTCUSDT", 63000, 63000, "110", "111")
     rows = []
-    history.flush(119999, lambda row: rows.append(row))
+    history.flush(301999, lambda row: rows.append(row))
     assert rows == []
-    history.flush(122000, lambda row: rows.append(row))
-    quote = next(r for r in rows if r["entity"] == "bybit:linear:BTCUSDT")
-    assert quote["values"]["bid"] == dict(
-        open="100.000000000001", high="120", low="100.000000000001", close="120"
-    )
+    history.flush(302000, lambda row: rows.append(row))
+    assert all(r["kind"] == "spread_minute" for r in rows)
     spread = next(r for r in rows if r["kind"] == "spread_minute")
     assert spread["values"]["sellSpread"]["low"] == "-31"
     assert spread["values"]["buySpread"]["close"] == "-9"
     assert spread["basisDefinition"] == "funding-spot-minus-perpetual.v1"
     assert spread["count"] == 3
-    assert "collector_partial_minute" in spread["quality"]
-    history.flush(180000, lambda row: rows.append(row))
-    assert len(rows) == 3  # no forward-filled empty minute
+    assert spread["intervalMs"] == 300000
+    assert "collector_partial_bucket" in spread["quality"]
+    history.flush(602000, lambda row: rows.append(row))
+    assert len(rows) == 1  # no independent quotes or empty windows
 
 
-def test_invalid_quote_has_explicit_minute_evidence_and_no_prices():
+def test_invalid_quote_does_not_persist_or_form_spread():
     history = MinuteHistory()
     history.observe("mt5:XAUUSD", 61000, 61000, "nan", "2")
     rows = []
-    history.flush(122000, lambda row: rows.append(row))
-    assert rows[0]["invalidQuoteCount"] == 1
-    assert rows[0]["values"] == {}
-    assert "numeric_invalid" in rows[0]["quality"]
+    history.flush(302000, lambda row: rows.append(row))
+    assert rows == [] and "mt5:XAUUSD" not in history.latest
+
+
+def test_spread_close_flags_wide_quotes_and_excludes_stale_or_previous_buckets():
+    history = MinuteHistory()
+    history.observe("mt5:XAUUSD", 299990, 299990, "101", "102")
+    history.observe("bybit:linear:XAUTUSDT", 300010, 300010, "100", "101")
+    history.observe("mt5:XAUUSD", 303000, 303000, "101", "102")
+    assert not history.buckets
+    history.observe("bybit:linear:XAUTUSDT", 303100, 303100, "100", "106")
+    rows = []
+    history.flush(602000, rows.append)
+    assert len(rows) == 1 and rows[0]["lastQuality"] == ["wide_spread"]

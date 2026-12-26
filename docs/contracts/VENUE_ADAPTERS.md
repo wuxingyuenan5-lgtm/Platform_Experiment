@@ -43,6 +43,8 @@
 
 ## 3. Bybit 映射
 
+贝塔绑定通过本机 `POST /gateway/bybit-monitor` 启动 Runtime 独立输入窗口，仅接受回环地址的非浏览器请求。按 [Bybit 密钥信息](https://bybit-exchange.github.io/docs/v5/user/apikey-info) 的 `userID` 排除已接入账户，要求 `readOnly=1` 且可读取统一钱包。返回值只含内部账户标识。Runtime 持久化标识并在启动时恢复，只读监控账户始终排除在实盘写入白名单外。凭据存放见 [Windows 凭据管理器](../operations/SECRETS.md#4-windows-credential-manager-provider)。
+
 ### 3.1 外部身份
 
 ```text

@@ -92,3 +92,63 @@ def test_opening_gap_is_detected_and_auction_absence_is_not_invented_zero():
 
     rows = [{"day": f"2026-11-06 {t}:00"} for t in MINUTES if t not in {"09:31", "14:58", "14:59"}]
     assert etf.minute_coverage(rows)["missingTimes"] == ["09:31"]
+
+
+@pytest.mark.parametrize("symbol", ["sh510180", "sh512050"])
+def test_trends_disconnect_uses_one_closed_cumulative_session(tmp_path, monkeypatch, symbol):
+    from app.research_etf_cumulative import SLOTS
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+
+    def transport(request):
+        if request.url.host == "quotes.sina.cn":
+            return httpx.Response(200, json=primary())
+        if request.url.host == "push2his.eastmoney.com":
+            raise httpx.RemoteProtocolError("closed", request=request)
+        assert request.url.params["code"] == symbol
+        items = ["0930 1 1 1"] + [f"{t.replace(':', '')} 1.2 5 {3+i*2}.01"
+                                  for i, t in enumerate(SLOTS)] + ["1530 2 3 99999"]
+        return httpx.Response(200, json={"data": {symbol: {"data": [
+            {"date": "20261106", "data": items}]}}})
+
+    with httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        _, bars, check = etf.collect_minutes(client, symbol, "2026-11-06T05:10:02+00:00")
+        assert check["intervalMinutes"] == 5 and check["recovered"]
+        assert bars[0]["amount"] == "3.01" and len(bars) == 25
+        assert bars[-1] == {"day": "2026-11-06 13:05:00", "close": "1.2", "amount": "2.00"}
+        _, bars, check = etf.collect_minutes(client, symbol, "2026-11-06T08:30:00+00:00")
+        assert len(bars) == 48 and check["through"] == "15:00"
+        assert sum(Decimal(b["amount"]) for b in bars) == Decimal("97.01")
+
+
+@pytest.mark.parametrize("items", [
+    ["0935 2 3 100", "0940 2 3 99"], ["0940 2 3 100"],
+    ["0935 2 3 100", "0935 2 3 101", "0940 2 3 102"],
+])
+def test_incomplete_or_decreasing_tencent_cash_cannot_replace_session(items):
+    def transport(request):
+        return httpx.Response(200, json={"data": {"sh510180": {"data": [
+            {"date": "20261106", "data": items}]}}})
+
+    with httpx.Client(transport=httpx.MockTransport(transport)) as client, pytest.raises(ValueError):
+        etf._tencent_bars(client, "sh510180", "2026-11-06T01:41:00+00:00")
+
+
+def test_complete_five_minute_buckets_preserve_auction_and_missing_slots():
+    from app.research_etf_audit import _closed_amount
+    from app.research_etf_cumulative import MINUTES
+
+    day = "2026-12-21"
+    rows = [{"day": f"{day} {s}:00", "close":"4.123", "amount":"1.001"} for s in MINUTES
+            if s not in {"14:58", "14:59"}]
+    checks = {"sh510300":dict(etf.minute_coverage(rows),sourceUrl="sina")}
+    bars = etf.compact_session({"sh510300":rows},checks)
+    assert len(bars["sh510300"]) == 48
+    assert bars["sh510300"][24]["day"].endswith("13:05:00")
+    assert bars["sh510300"][-1]["amount"] == "3.003"
+    assert _closed_amount({"data":{"klines":bars}, "minuteCoverage":checks},
+                          "sh510300",day) == Decimal("238.238")
+    rows.pop(2)
+    checks = {"sh510300":etf.minute_coverage(rows)}
+    bars = etf.compact_session({"sh510300":rows},checks)
+    assert checks["sh510300"]["missingTimes"] == ["09:35"]
+    assert len(bars["sh510300"]) == 47

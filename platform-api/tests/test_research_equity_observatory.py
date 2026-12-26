@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import httpx
 
+from app.research_equity_observatory import _hk_common_close
 from app.research_equity_metrics import (
     cn_structure,
     credit_impulse,
@@ -17,6 +18,28 @@ from app.research_equity_metrics import (
     trend,
 )
 from app.research_equity_sources import collect_one, parse_multpl, publish_artifact, read_artifact
+
+
+def test_hk_common_close_uses_same_cutoff_without_compressing_missing_sessions():
+    def series(key, values):
+        return {"id": key, "history": [
+            {"date": f"2026-12-{n:02d}", "value": v} for n, v in enumerate(values, 1)
+        ]}
+
+    a = series("a", [10, 10, 11, 10, 11, 12, 20])
+    b = series("b", [10, None, 12, 13, 14, 15, None])
+    aligned = _hk_common_close([a, b])
+    assert aligned["date"] == "2026-12-06"
+    from starlette.responses import JSONResponse
+
+    assert JSONResponse(aligned).status_code == 200
+    assert aligned["metrics"]["a"]["value"] == "12"
+    assert Decimal(aligned["metrics"]["a"]["return5"]) == 20
+    assert aligned["metrics"]["b"]["return5"] is None
+    assert aligned["metrics"]["b"]["returnPct"] is not None
+    assert a["history"][-1]["value"] == 20
+    assert _hk_common_close([a, series("empty", [])]) is None
+    assert _hk_common_close([]) is None
 
 
 def test_missing_negative_book_and_pe_are_not_zero_or_cheap():

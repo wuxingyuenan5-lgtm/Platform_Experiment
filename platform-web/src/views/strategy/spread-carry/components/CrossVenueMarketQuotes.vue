@@ -251,7 +251,7 @@
     color: var(--strategy-danger, #c94848);
   }
 
-  @media (max-width: 1480px) {
+  @media (max-width: 1100px) {
     .quote-grid {
       grid-template-columns: 1fr;
     }

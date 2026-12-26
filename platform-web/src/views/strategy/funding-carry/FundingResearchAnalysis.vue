@@ -149,7 +149,6 @@
         :label="basisOnly ? '资费基差历史' : '标的走势三联图'"
         :unit="basisOnly ? 'USDT' : '已结算资费 (%)'"
         :secondary-unit="basisOnly ? undefined : '永续收盘价 (USDT)'"
-        :basis-rate-reference="basisOnly ? basisRateReference : undefined"
         :series="basisOnly ? basisSeries : trendSeries"
         :bollinger="basisOnly ? basisBollinger : undefined"
         :lower-panels="basisOnly ? [] : lowerPanels"
@@ -170,7 +169,8 @@
         {{ basis.error }} <button type="button" @click="refreshBasis">重试</button></p
       >
       <p v-if="!basisOnly && !trend.loading && trend.data" class="chart-unit"
-        >已结算资费只在结算时刻显示，灰色短线为 0%。价格和基差使用实际收盘时间。</p
+        >已结算资费只在结算时刻显示，灰色短线为
+        0%。价格和基差使用实际收盘时间。持仓量按小时采集，早期仅有日值。</p
       >
       <template v-if="!basisOnly && showSettlements && settledRows.length">
         <div class="funding-market-scroll">
@@ -349,6 +349,7 @@
   type BasisPoint = {
     at: number;
     closeBasis?: string;
+    ratePct?: string | null;
   };
   type Basis = {
     bucketMs: number;
@@ -575,9 +576,9 @@
   });
   const basisSeries = computed<ChartSeries>(() => {
     const points = basis.data?.basis.flatMap((row) => point(row.at, row.closeBasis)) ?? [];
-    return points.length ? [{ name: '资费基差', color: '#446a96', width: 1.6, points }] : [];
+    const rates = new Map(basis.data?.basis.flatMap((row) => point(row.at, row.ratePct)) ?? []);
+    return points.length ? [{ name: '资费基差', color: '#446a96', width: 1.6, points, rates }] : [];
   });
-  const basisRateReference = computed(() => reading(basis.data?.referenceSpotClose) ?? undefined);
   const basisBollinger = shallowRef({ enabled: true, period: 20, multiplier: 2 });
   const basisEmpty = computed(() =>
     basis.data?.emptyReason === 'no_spot_history'
@@ -606,14 +607,13 @@
   ]);
   const oiSeries = computed<ChartSeries>(() => {
     const points = trend.data?.openInterest.flatMap(([at, value]) => point(at, value)) ?? [];
-    return points.length ? [{ name: '持仓量', color: '#376f9c', bucketMs: day, points }] : [];
+    return points.length ? [{ name: '持仓量', color: '#376f9c', bucketMs: 3_600_000, points }] : [];
   });
   const lowerPanels = computed(() => [
     {
       title: '资费基差',
       unit: 'USDT',
       series: basisSeries.value,
-      basisRateReference: basisRateReference.value,
       bollinger: basisBollinger.value,
       note: basis.loading
         ? '读取中…'
@@ -629,7 +629,7 @@
         ? undefined
         : trend.loading
         ? '读取中…'
-        : '所选范围暂无每日持仓量观测',
+        : '所选范围暂无持仓量观测',
     },
   ]);
   const borrowRows = computed(() => (borrow.data?.borrow ?? []).slice().reverse());

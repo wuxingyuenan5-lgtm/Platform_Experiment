@@ -328,6 +328,9 @@
         : undefined
     "
   />
+  <VisibleChart v-if="market === 'us'">
+    <UsLeveragedPositioning :charts="charts" />
+  </VisibleChart>
   <template v-if="alwaysExpanded && market !== 'us' && !hideStyleGroups && !showStrategyIndices">
     <IndexValuationGroupTable
       v-for="group in otherGroups"
@@ -358,6 +361,7 @@
     type FinanceRow,
   } from '../aShare/components/FinancingChart.vue';
   import ValuationResearchPanel from './ValuationResearchPanel.vue';
+  import UsLeveragedPositioning from '../usMarket/UsLeveragedPositioning.vue';
   import IndexValuationGroupTable from './IndexValuationGroupTable.vue';
   import ChartExpand from './ChartExpand.vue';
   import VisibleChart from './VisibleChart';

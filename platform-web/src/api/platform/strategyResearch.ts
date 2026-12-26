@@ -93,7 +93,7 @@ export async function researchSeries(
   from: string,
   to: string,
   view: 'all' | 'valid',
-  resolution: '1m' | '1s' | '15m' | '1h' | '8h' | '1d' | 'event' = '1m',
+  resolution: '1m' | '1s' | '5m' | '15m' | '1h' | '8h' | '1d' | 'event' = '5m',
   symbol = 'BTC',
 ) {
   return strategyData(

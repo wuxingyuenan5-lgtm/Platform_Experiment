@@ -165,41 +165,14 @@ async function checkRiskDetail(browser, errors) {
   await page.goto(`${origin}/#/risk/detail`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="risk-detail-restored"]');
   await page.waitForTimeout(500);
-  let text = await page.locator('[data-testid="risk-detail-restored"]').innerText();
-  assertContains(
-    text,
-    [
-      '风险总览',
-      '风险维度',
-      '风险限额',
-      '资产结构快照',
-      '异常事件与处理',
-      '告警消息',
-      '审计日志',
-      '账户',
-      '策略',
-      '持仓',
-      '品种',
-    ],
-    'risk detail',
-  );
-  assertNoEngineeringCopy(text, 'risk detail');
+  const risk = page.locator('[data-testid="risk-detail-restored"]');
+  const text = await risk.innerText();
+  assertContains(text, ['风险数据未接入', '查看数据质量中心'], 'risk availability');
+  if (/运行正常|VaR|32,846,520/.test(text) || (await risk.getByRole('button').count())) {
+    throw new Error('Unconnected risk view must not present sample data or a fake refresh');
+  }
   await checkNoOverflow(page, 'risk detail');
   await page.screenshot({ path: path.join(outDir, 'risk-detail-1366x768.png'), fullPage: false });
-
-  await page.getByRole('button', { name: '策略' }).click();
-  text = await page.locator('[data-testid="risk-detail-restored"]').innerText();
-  assertContains(text, ['海内外价差'], 'risk dimension tab');
-  await page.getByPlaceholder('查询事件、策略或品种').fill('汇率');
-  assertContains(
-    await page.locator('[data-testid="risk-detail-restored"]').innerText(),
-    ['汇率腿偏移'],
-    'risk filter',
-  );
-  await page.screenshot({
-    path: path.join(outDir, 'risk-detail-full-1366x768.png'),
-    fullPage: true,
-  });
   await page.close();
 }
 

@@ -35,7 +35,6 @@
         @update:quantity-input="quantityInput = $event"
         @update:close-quantity-input="closeQuantityInput = $event"
         @refresh="refreshAll"
-        @refresh-market="refreshMarket"
         @submit-open="submit('open')"
         @submit-close="submit('close')"
         @select-symbol="handleExecutionSymbolUpdate"
@@ -95,7 +94,6 @@
     canSubmit,
     canClose,
     refreshAll,
-    refreshMarket,
     submit,
     selectSymbol,
     selectCloseInstruction,

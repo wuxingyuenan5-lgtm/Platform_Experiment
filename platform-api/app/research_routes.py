@@ -152,6 +152,15 @@ def us_earnings(_: ResearchPrincipal):
     return JSONResponse(read_us_earnings(), headers={"Cache-Control": "no-store"})
 
 
+@router.get("/us-leveraged-positioning")
+def us_leveraged_positioning(
+    _: ResearchPrincipal, source: Literal["cftc", "resolve"] = "cftc"
+):
+    from app.research_us_positioning import read_us_positioning
+
+    return JSONResponse(read_us_positioning(source), headers={"Cache-Control": "no-store"})
+
+
 @router.get("/us-price-history/{symbol}")
 def us_price_history(symbol: str, _: ResearchPrincipal):
     from app.research_a_share_repository import read_us_price_history
@@ -223,7 +232,7 @@ def limit_board(
 def limit_board_sectors(
     _: ResearchPrincipal,
     date: str = Query(pattern=r"^\d{4}-\d{2}-\d{2}$"),
-    kind: Literal["industry", "concept", "region", "style"] = "industry",
+    kind: Literal["industry", "concept", "region"] = "industry",
 ):
     from app.research_limit_sector import get_limit_sectors
 

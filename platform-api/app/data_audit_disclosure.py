@@ -377,15 +377,6 @@ def _publication(row, ev, today, day):
         ):
             return "wgc_purchases", "月度购金待披露"
     if (
-        sid == "us_continued_claims"
-        and source == "fred"
-        and row.get("sourceSeriesId") == "CCSA"
-        and row.get("frequency") == "weekly"
-        and day.weekday() == 5
-        and age <= 14
-    ):
-        return "CCSA", "续领失业金人数仍在周度披露窗口内"
-    if (
         sid == "bis_offshore_usd_credit"
         and source == "Bank for International Settlements"
         and row.get("sourceSeriesId") == "Q.USD.3P.N.A.I.B.USD"

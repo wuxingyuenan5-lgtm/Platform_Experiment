@@ -1,11 +1,13 @@
 import { buildTradeRecords, recordTime } from './strategyTradeRecords';
-import { computed, onBeforeUnmount, reactive } from 'vue';
+import { computed, onBeforeUnmount, reactive, type ComputedRef } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { isAxiosError } from 'axios';
 import { nativeAmount, settlementLabel } from './strategyRecordPresentation';
-import { useQueries } from '@tanstack/vue-query';
+import { useQueries, useQuery } from '@tanstack/vue-query';
 import {
   strategyQueryClient,
   strategyQueryKey,
-  fetchStrategyQuery,
+  strategySession,
 } from '@/api/platform/strategyQueries';
 import {
   accountCapitalProfile,
@@ -14,7 +16,7 @@ import {
   money,
 } from './strategyFinancialPresentation';
 
-import { getStrategyAccountSnapshot } from '@/api/platform/trading';
+import { getStrategyAccountBindings, getStrategyAccountSnapshot } from '@/api/platform/trading';
 import type { StrategyAccountSnapshotResult } from '@/api/platform/trading.types';
 import { strategyRegistryMap } from '@/views/strategy/shared/strategyRegistry';
 import type {
@@ -36,7 +38,7 @@ const instanceIds: Record<AccountStrategyDesk, string> = {
 
 const labels: Record<AccountStrategyDesk, string> = {
   funding: '资费套利',
-  dip: '抄底',
+  dip: strategyRegistryMap.dip.name,
   shortLineTraderL: '短线交易员 WW',
   shortLineTraderW: '短线交易员 BL',
 };
@@ -144,7 +146,47 @@ function distributionPositions(
   return snapshot?.positions ?? [];
 }
 
-export function useStrategyAccountSnapshots() {
+export function useBetaAccounts(active: ComputedRef<boolean>) {
+  const route = useRoute();
+  const router = useRouter();
+  const bindings = useQuery(
+    {
+      queryKey: computed(() => strategyQueryKey('account-bindings', instanceIds.dip)),
+      queryFn: () => getStrategyAccountBindings(instanceIds.dip),
+      enabled: computed(() => active.value && !!strategySession.value.userId),
+      refetchInterval: 30_000,
+    },
+    strategyQueryClient,
+  );
+  const accounts = computed(() => {
+    const eligible = (bindings.data.value || []).filter(
+      (b) => b.status === 'active' && b.capability === 'read_only' && b.role !== 'local_test',
+    );
+    return eligible
+      .sort((a, b) => Number(b.role === 'primary') - Number(a.role === 'primary'))
+      .filter((b, i, all) => all.findIndex((a) => a.accountId === b.accountId) === i);
+  });
+  const accountId = computed({
+    get: () => {
+      const requested = route.query.betaAccount;
+      if (!requested) return accounts.value[0]?.accountId;
+      return accounts.value.find((b) => b.accountId === requested)?.accountId;
+    },
+    set: (id: string | undefined) => {
+      if (!accounts.value.some((b) => b.accountId === id)) return;
+      void router.replace({ query: { ...route.query, betaAccount: id } });
+    },
+  });
+  const message = computed(() => {
+    if (bindings.isError.value) return '贝塔账户列表加载失败，请刷新重试';
+    if (!bindings.data.value) return '正在读取贝塔账户…';
+    if (!accounts.value.length) return '贝塔暂无可用的只读账户';
+    return accountId.value ? '' : '原账户已不可用，请重新选择贝塔账户';
+  });
+  return { accounts, accountId, message, reload: bindings.refetch };
+}
+
+export function useStrategyAccountSnapshots(betaAccountId: ComputedRef<string | undefined>) {
   const detailsModes = reactive<Record<AccountStrategyDesk, boolean>>({
     funding: false,
     dip: false,
@@ -152,35 +194,50 @@ export function useStrategyAccountSnapshots() {
     shortLineTraderW: false,
   });
   let disposed = false;
+  const desks = Object.keys(instanceIds) as AccountStrategyDesk[];
+  function snapshotOptions(desk: AccountStrategyDesk) {
+    const includeDetails = detailsModes[desk];
+    const accountId = desk === 'dip' ? betaAccountId.value : undefined;
+    return {
+      queryKey: strategyQueryKey(
+        'account-snapshot',
+        instanceIds[desk],
+        includeDetails ? 'full' : 'summary',
+        ...(desk === 'dip' ? [accountId] : []),
+      ),
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const data = await getStrategyAccountSnapshot(instanceIds[desk], accountId, signal, {
+          includeDetails,
+        });
+        if (desk === 'dip' && (!accountId || data.accountId !== accountId)) {
+          throw new Error('贝塔账户与返回数据不一致');
+        }
+        return data;
+      },
+      // A first request for an account's detail projection can return Retry-After: 2.
+      retry: (count: number, error: unknown) =>
+        desk === 'dip' &&
+        count < 3 &&
+        isAxiosError(error) &&
+        error.response?.status === 503 &&
+        error.response.headers['retry-after'] === '2',
+      retryDelay: 2000,
+    };
+  }
   const queries = useQueries(
     {
-      queries: computed(() =>
-        (Object.keys(instanceIds) as AccountStrategyDesk[]).map((desk) => {
-          const includeDetails = detailsModes[desk];
-          return {
-            queryKey: strategyQueryKey(
-              'account-snapshot',
-              instanceIds[desk],
-              includeDetails ? 'full' : 'summary',
-            ),
-            queryFn: ({ signal }: { signal: AbortSignal }) =>
-              getStrategyAccountSnapshot(instanceIds[desk], undefined, signal, {
-                includeDetails,
-              }),
-            enabled: false,
-          };
-        }),
-      ),
+      queries: computed(() => desks.map((desk) => ({ ...snapshotOptions(desk), enabled: false }))),
     },
     strategyQueryClient,
   );
-  const desks = Object.keys(instanceIds) as AccountStrategyDesk[];
   const snapshots = computed(
     () =>
       Object.fromEntries(
         queries.value.map((query, index) => [
           desks[index],
-          query.data && (query.isError ? { ...query.data, isStale: true } : query.data),
+          desks[index] === 'dip' && query.data?.accountId !== betaAccountId.value
+            ? undefined
+            : query.data && (query.isError ? { ...query.data, isStale: true } : query.data),
         ]),
       ) as Partial<Record<AccountStrategyDesk, StrategyAccountSnapshotResult>>,
   );
@@ -203,15 +260,9 @@ export function useStrategyAccountSnapshots() {
       detailsModes[key] = section !== 'capital';
     });
     await Promise.allSettled(
-      keys.map((key) =>
-        fetchStrategyQuery(
-          ['account-snapshot', instanceIds[key], detailsModes[key] ? 'full' : 'summary'],
-          (signal) =>
-            getStrategyAccountSnapshot(instanceIds[key], undefined, signal, {
-              includeDetails: detailsModes[key],
-            }),
-        ),
-      ),
+      keys
+        .filter((key) => key !== 'dip' || betaAccountId.value)
+        .map((key) => strategyQueryClient.fetchQuery(snapshotOptions(key))),
     );
   }
 
@@ -222,6 +273,11 @@ export function useStrategyAccountSnapshots() {
   return {
     refresh,
     errors,
+    paused: computed(() =>
+      Object.fromEntries(
+        desks.map((desk) => [desk, snapshots.value[desk]?.syncStatus === 'paused']),
+      ),
+    ),
     financialSyncFailures: computed(
       () =>
         Object.fromEntries(

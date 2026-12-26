@@ -9,6 +9,7 @@ import logging
 import ssl
 from datetime import UTC, datetime, timedelta
 from threading import Lock
+from zoneinfo import ZoneInfo
 
 import httpx
 import truststore
@@ -16,6 +17,7 @@ import truststore
 from app import research_china_breakdown as breakdown
 from app import research_macro_supplement as macro
 from app import research_us_breakdown as us
+from app.data_audit_calendar import cached_sessions
 from app.research_index_composition import (
     CNI,
     CSI,
@@ -24,7 +26,6 @@ from app.research_index_composition import (
     composition_view,
     parse_weights,
 )
-from app.research_limit_board import archived_limit_dates
 from app.research_local_data import (
     hedge_board_data_root,
     local_json_revision,
@@ -300,8 +301,31 @@ def _billboard(client, day):
     )
 
 
+def closed_lhb_dates(now=None):
+    local = (now or datetime.now(UTC)).astimezone(ZoneInfo("Asia/Shanghai"))
+    end = local.date()
+    if (local.hour, local.minute) < (15, 35):
+        end -= timedelta(days=1)
+    return sorted(
+        (d for d in cached_sessions(end.isoformat()) if d <= end.isoformat()), reverse=True
+    )
+
+
+def archived_lhb_dates():
+    folder = hedge_board_data_root() / ROOT / "lhb"
+    dates = []
+    for path in folder.glob("????-??-??.json"):
+        try:
+            day = datetime.strptime(path.stem, "%Y-%m-%d").date().isoformat()
+        except ValueError:
+            continue
+        if day == path.stem and local_json_revision(f"{ROOT}/lhb/{day}.json"):
+            dates.append(day)
+    return sorted(dates, reverse=True)
+
+
 def _update_lhb(client):
-    days = archived_limit_dates()[:14]
+    days = closed_lhb_dates()[:14]
     if not days:
         raise ValueError("waiting for a closing session")
     failed = []
@@ -460,7 +484,7 @@ def read_topic(topic: str, day: str | None = None):
     key = "housing" if topic in ("homes", "property") else topic
     state = _item("state/" + key)
     if topic == "lhb":
-        dates = [d for d in archived_limit_dates() if local_json_revision(f"{ROOT}/lhb/{d}.json")]
+        dates = archived_lhb_dates()
         selected = day or (dates[0] if dates else "")
         result = (
             _item("lhb/" + selected)
@@ -502,7 +526,7 @@ def refresh_due(*, force=False, only=None):
                     continue
                 state = _item("state/" + key)
                 now = datetime.now(UTC)
-                days = archived_limit_dates() if key == "lhb" else []
+                days = closed_lhb_dates() if key == "lhb" else []
                 day = days[0] if days else ""
                 if (
                     not force

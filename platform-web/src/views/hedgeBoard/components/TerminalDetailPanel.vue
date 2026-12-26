@@ -1,9 +1,6 @@
 <template>
   <section ref="motionPlot" class="market-terminal__detail">
-    <div
-      v-if="!readonly || marketId === 'global'"
-      class="market-terminal__panel-head market-terminal__panel-head--detail"
-    >
+    <div class="market-terminal__panel-head market-terminal__panel-head--detail">
       <div
         v-if="marketId === 'global'"
         class="global-view-toggle"
@@ -25,6 +22,24 @@
           >收益热图</button
         >
       </div>
+      <label v-if="heatmap" class="column-picker"
+        >比较范围
+        <select v-model="dateScope" aria-label="收益热图比较范围">
+          <option value="latest">各市场最新</option>
+          <option v-for="[day, count] in coverageByDay" :key="day" :value="day">
+            同日 · {{ day }}（{{ count }}/{{ marketRows.length }}）
+          </option>
+        </select>
+      </label>
+      <label v-else-if="!editMode" class="column-picker"
+        >显示列
+        <select v-model="columnScope" aria-label="行情显示列">
+          <option value="all">全部指标</option>
+          <option value="core">核心行情</option>
+          <option value="returns">区间涨跌</option>
+          <option value="trend">均线与趋势</option>
+        </select>
+      </label>
       <template v-if="missingRows.length === 1">
         <button
           type="button"
@@ -43,6 +58,14 @@
           </li>
         </ul>
       </details>
+      <button
+        v-if="!editMode && shownGroups.length"
+        class="market-terminal__toolbar-btn"
+        type="button"
+        title="按筛选和排序导出全部分组与指标，含折叠行"
+        @click="exportRows"
+        >导出全部指标</button
+      >
       <div v-if="!readonly" class="market-terminal__detail-actions">
         <button
           type="button"
@@ -123,14 +146,68 @@
       </div>
     </section>
 
+    <p v-if="heatmap && !shownGroups.length && marketRows.length" role="status">
+      当前快照没有 {{ dateScope }} 的可比记录。
+      <button type="button" class="market-terminal__toolbar-btn" @click="dateScope = 'latest'"
+        >查看各市场最新</button
+      >
+    </p>
+    <dialog ref="details" class="indicator-dialog" aria-label="行情全部指标">
+      <form method="dialog"
+        ><button autofocus>关闭</button
+        ><strong>{{ detailRow?.name }} {{ detailRow?.symbol }}</strong></form
+      >
+      <template v-if="detailRow">
+        <p>{{
+          [
+            detailRow.observationDate,
+            detailRow.asOf,
+            detailRow.source,
+            detailRow.currency,
+            detailRow.dataStatus,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        }}</p>
+        <dl
+          ><template v-for="column in detailColumns" :key="column.key">
+            <dt>{{ column.label }}</dt
+            ><dd>
+              <svg
+                v-if="
+                  column.key.startsWith('spark') && sparkValues(detailRow, column.key).length > 1
+                "
+                width="96"
+                height="24"
+              >
+                <polyline
+                  stroke="currentColor"
+                  fill="none"
+                  :points="compactSparkline(sparkValues(detailRow, column.key), 96, 24)"
+                />
+              </svg>
+              <template v-else>{{ rowValue(detailRow, column.key) || '—' }}</template>
+            </dd></template
+          ></dl
+        > </template
+      ><p v-else>该行已更新，请重新选择。</p>
+    </dialog>
     <div
       ref="tableShell"
+      @scroll="savePosition"
+      @keydown="moveColumn"
       class="market-terminal__table-shell"
       tabindex="0"
       role="region"
       :aria-label="MARKET_DETAIL_TITLE"
     >
-      <table class="market-terminal__table" :class="{ 'market-terminal__table--heatmap': heatmap }">
+      <table
+        class="market-terminal__table"
+        :class="{
+          'market-terminal__table--heatmap': heatmap,
+          'table-compact': !heatmap && !editMode && ['core', 'returns'].includes(columnScope),
+        }"
+      >
         <thead>
           <tr>
             <th v-for="column in tableColumns" :key="column.key" :class="alignClass(column.align)">
@@ -149,7 +226,7 @@
           </tr>
         </thead>
         <tbody>
-          <template v-for="group in displayGroups" :key="group.label">
+          <template v-for="group in shownGroups" :key="group.label">
             <tr class="market-terminal__group-row">
               <td :colspan="tableColumns.length">
                 <div class="market-terminal__group-meta">
@@ -220,6 +297,14 @@
                   }}
                   <span v-if="row.currency"> · {{ row.currency }}</span>
                 </small>
+                <button
+                  v-if="!editMode"
+                  type="button"
+                  class="row-details"
+                  :aria-label="row.name + '全部指标'"
+                  @click="showDetails(row.id)"
+                  >全部指标</button
+                >
                 <div v-if="editMode && !isPinned(row.symbol)" class="market-terminal__row-tools">
                   <button
                     type="button"
@@ -476,6 +561,8 @@
   } from 'vue';
   import { mountTickerChart } from './tickerChart';
   import { prepareTradingView } from './tradingViewResources';
+  import { useResearchTable } from '../composables/researchTable';
+  import { exportResearch } from '../exportResearch';
   import { useResearchViewState } from '../composables/researchWorkspace';
   import { getMarketLayout, saveMarketLayout, type MarketLayoutGroup } from '@/api/hedgeResearch';
   import { useUserStore } from '@/store/modules/user';
@@ -571,7 +658,7 @@
     tvSymbol: '',
     error: '',
   });
-  const addForm = ref<AddFormState>({
+  const addForm = useResearchViewState<AddFormState>('terminal:' + props.marketId + ':add', {
     groupLabel: '',
     name: '',
     symbol: '',
@@ -619,7 +706,7 @@
       ...editableGroups.value.filter((group) => group.label !== pinned.label),
     ];
   });
-  const tableShell = ref<HTMLElement>();
+
   const globalHeatmap = useResearchViewState('global-return-heatmap', false);
   const heatmap = computed({
     get: () => props.marketId === 'global' && globalHeatmap.value,
@@ -627,11 +714,85 @@
       globalHeatmap.value = value;
     },
   });
-  const tableColumns = computed(() =>
-    heatmap.value
-      ? props.columns.filter(({ key }) => ['name', 'd1', 'ytd', 'w1', 'm1', 'y1'].includes(key))
-      : props.columns,
+  const columnScope = useResearchViewState(
+    `terminal:${props.marketId}:columnScope`,
+    window.matchMedia('(max-width: 840px)').matches ? 'core' : 'all',
   );
+  const marketRows = computed(() => displayGroups.value.flatMap((g) => g.rows));
+  const coverageByDay = computed(() => {
+    const counts = new Map<string, number>();
+    for (const row of marketRows.value) {
+      const day = row.observationDate;
+      if (day && row.dataStatus === 'ready') counts.set(day, (counts.get(day) || 0) + 1);
+    }
+    return [...counts.entries()].sort(([a], [b]) => b.localeCompare(a));
+  });
+  const dateScope = useResearchViewState('global-heatmap-date', 'latest');
+  const shownGroups = computed(() => {
+    if (!heatmap.value || dateScope.value === 'latest') return displayGroups.value;
+    return displayGroups.value
+      .map((g) => ({
+        ...g,
+        rows: g.rows.filter(
+          (r) => r.observationDate === dateScope.value && r.dataStatus === 'ready',
+        ),
+      }))
+      .filter((g) => g.rows.length);
+  });
+  const { tableShell, savePosition, moveColumn, details, selected, showDetails } = useResearchTable(
+    'terminal:' + props.marketId,
+    () => !!shownGroups.value.length && !layoutLoading.value,
+  );
+  const detailRow = computed(() => marketRows.value.find((row) => row.id === selected.value));
+  const detailColumns = computed(() => props.columns.filter((c) => c.key !== 'name'));
+  function rowValue(row: TerminalTableRow, key: string) {
+    if (key.startsWith('spark')) return sparkValues(row, key).join(' ');
+    const signal = signalColumnKeys.some((k) => k === key);
+    if ((signal || key === 'd1') && isNonDailyMacro(row)) return '不适用';
+    const raw = String(row[key as keyof TerminalTableRow] ?? '');
+    return signal ? normalizeArrow(raw) : raw;
+  }
+  function exportRows() {
+    exportResearch(props.marketId + '-行情', [
+      [
+        '分组',
+        '名称',
+        '代码',
+        '观测日期',
+        '更新时点',
+        '来源',
+        '币种',
+        '状态',
+        ...detailColumns.value.map((c) => c.label),
+      ],
+      ...shownGroups.value.flatMap((g) =>
+        sortedGroupRows(g).map((r) => [
+          g.label,
+          r.name,
+          r.symbol,
+          r.observationDate,
+          r.asOf,
+          r.source,
+          r.currency,
+          r.dataStatus,
+          ...detailColumns.value.map((c) => rowValue(r, c.key)),
+        ]),
+      ),
+    ]);
+  }
+  const tableColumns = computed(() => {
+    const columns = props.columns;
+    if (heatmap.value)
+      return columns.filter(({ key }) => ['name', 'd1', 'ytd', 'w1', 'm1', 'y1'].includes(key));
+    if (editMode.value || columnScope.value === 'all') return columns;
+    if (columnScope.value === 'core')
+      return columns.filter(({ key }) => ['name', 'price', 'd1', 'w1', 'm1', 'ytd'].includes(key));
+    if (columnScope.value === 'returns')
+      return columns.filter(({ key }) =>
+        ['name', 'price', 'd1', 'ytd', 'qtd', 'w1', 'm1', 'y1', 'high'].includes(key),
+      );
+    return columns.filter(({ key }) => !['ytd', 'qtd', 'w1', 'm1', 'y1'].includes(key));
+  });
   const tableColumnKeys = computed(() => new Set(tableColumns.value.map(({ key }) => key)));
   const sparkColumns = computed(() =>
     tableColumns.value.filter(({ key }) => key === 'spark' || key === 'spark360d'),
@@ -658,6 +819,7 @@
         ),
   );
   async function locateRow(item: { id: string; group: string }) {
+    dateScope.value = 'latest';
     expandedGroups.value[item.group] = true;
     await nextTick();
     const row = tableShell.value?.querySelector<HTMLElement>(
@@ -847,15 +1009,12 @@
   function openAddForm() {
     if (editingBlocked.value) return;
     addFormVisible.value = true;
-    addForm.value = {
-      groupLabel: editableGroups.value[0]?.label || '',
-      name: '',
-      symbol: '',
-      tvSymbol: '',
-    };
+    if (!editableGroups.value.some((group) => group.label === addForm.value.groupLabel))
+      addForm.value.groupLabel = editableGroups.value[0]?.label || '';
   }
 
   function closeAddForm() {
+    addForm.value = { groupLabel: '', name: '', symbol: '', tvSymbol: '' };
     addFormVisible.value = false;
   }
 
@@ -972,7 +1131,7 @@
   function sortedGroupRows(group: TerminalTableGroup) {
     const rows = [...group.rows];
     const state = tableSortState.value;
-    if (!state) return rows;
+    if (!state || !tableColumnKeys.value.has(state.key)) return rows;
     return rows.sort((left, right) =>
       compareValues(
         readTableValue(left, state.key),
@@ -1202,6 +1361,7 @@
   watchMotion(displayGroups, () => void reveal(), { flush: 'post', deep: true });
 </script>
 
+<style scoped src="./researchDetails.css"></style>
 <style lang="less" scoped>
   .market-terminal__detail,
   .market-terminal__rotation {
@@ -1332,7 +1492,27 @@
     overflow-x: auto;
   }
 
+  .column-picker {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    color: var(--strategy-text-2);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .column-picker select {
+    padding: 4px 8px;
+    border: 1px solid var(--strategy-border);
+    border-radius: 4px;
+    background: var(--strategy-surface);
+    color: var(--strategy-text-1);
+  }
+
   .market-terminal__table-shell {
+    max-height: clamp(300px, 64vh, 850px);
+    overflow: auto;
+    scroll-padding: 48px 0 0 162px;
     border: 1px solid var(--strategy-border, #d9e3ee);
     border-radius: var(--strategy-radius-control, 8px);
     background: var(--strategy-surface, #fff);
@@ -1547,6 +1727,33 @@
     border-color: #8db2e3;
     background: #eaf2ff;
     color: #245da3;
+  }
+
+  .market-terminal__table.table-compact {
+    min-width: 630px;
+  }
+
+  .market-terminal__table thead th {
+    position: sticky;
+    z-index: 3;
+    top: 0;
+  }
+
+  .market-terminal__table .market-terminal__name-cell,
+  .market-terminal__table thead th:first-child {
+    position: sticky;
+    left: 0;
+    max-width: min(210px, 42vw);
+    box-shadow: 1px 0 var(--strategy-border);
+  }
+
+  .market-terminal__table .market-terminal__name-cell {
+    z-index: 2;
+    background: var(--strategy-surface);
+  }
+
+  .market-terminal__table thead th:first-child {
+    z-index: 4;
   }
 
   .market-terminal__table--heatmap {

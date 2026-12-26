@@ -103,7 +103,7 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
     var INDEX_SECID = '1.000300';
     var REFRESH_TRADING = 60,
       REFRESH_IDLE = 300;
-    var BAR_LABEL = '25只ETF分钟成交额合计',
+    var BAR_LABEL = '25只ETF 5分钟成交额合计',
       IDX_LABEL = '沪深300';
     /* 左轴（分钟成交额）上限，单位亿元。
      两难：开盘集合竞价的第一分钟常有 15~40 亿的脉冲，若按它定标，盘中真正有意义的
@@ -335,7 +335,7 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
       ensureChart().setOption(
         {
           title: {
-            text: '25只ETF分钟成交额与沪深300分时',
+            text: '25只ETF 5分钟成交额与沪深300分时',
             left: 8,
             top: 6,
             padding: 0,
@@ -601,7 +601,7 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
       ps.forEach(function (p) {
         if (p.seriesType === 'bar') {
           out.push(
-            'ETF分钟成交额：' + (p.value == null ? '--' : Number(p.value).toFixed(2) + ' 亿'),
+            'ETF 5分钟成交额：' + (p.value == null ? '--' : Number(p.value).toFixed(2) + ' 亿'),
           );
         } else {
           out.push('沪深300：' + (p.value == null ? '--' : Number(p.value).toFixed(2)));
@@ -695,15 +695,24 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
       var times = [],
         bars = [],
         closes = [];
+      FULL_T = fullAxis();
+      if (idxRows.every((row) => Number(row.t.slice(3)) % 5 === 0)) {
+        FULL_T = FULL_T.filter((t) => Number(t.slice(3)) % 5 === 0);
+        const lookup = new Map(idxRows.map((r) => [r.t, r]));
+        const last = idxRows[idxRows.length - 1].t;
+        idxRows = FULL_T.slice(1)
+          .filter((t) => t <= last)
+          .map((t) => lookup.get(t) || { t, close: null });
+      }
       idxRows.forEach(function (r) {
         times.push(r.t);
-        bars.push(counts[r.t] === ETFS.length ? sums[r.t] / 1e8 : null);
+        bars.push(r.close != null && counts[r.t] === ETFS.length ? sums[r.t] / 1e8 : null);
         closes.push(r.close);
       });
       minuteTimes = times;
       minuteBars = bars;
       minuteCloses = closes;
-      minuteDate = String(((idxRows[0] && idxRows[0].dt) || '').slice(0, 10));
+      minuteDate = indexTr.rows[0].dt.slice(0, 10);
       buildCum(bars);
       if (snap && snap.idx && Number(snap.idx.f18)) preClose = Number(snap.idx.f18);
 
@@ -1245,7 +1254,7 @@ export function mountEtfObservation(root, initialData, request, options = {}) {
       refreshToday();
       setInterval(function () {
         if (isTradingTime()) refreshToday();
-      }, 60000);
+      }, 300000);
     }
     on(window, 'resize', function () {
       c1.resize();

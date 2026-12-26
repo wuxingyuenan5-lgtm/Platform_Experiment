@@ -7,7 +7,7 @@ from hashlib import sha256
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from app.research_etf_cumulative import MINUTES, YI, day_curve
+from app.research_etf_cumulative import MINUTES, SLOTS, YI, day_curve
 from app.research_local_data import read_local_json
 from app.research_provider_errors import ResearchProviderError
 
@@ -20,12 +20,14 @@ def _closed_amount(minutes, symbol, day):
     """Check the actual archived slots, including the optional auction minutes."""
     coverage = minutes["minuteCoverage"][symbol]
     rows = minutes["data"]["klines"][symbol]
+    interval = coverage.get("intervalMinutes", 1)
+    required = set(SLOTS) if interval == 5 else _REQUIRED
     if (
         coverage["date"] != day
         or coverage["through"] != "15:00"
         or coverage["missingTimes"] != []
         or coverage["covered"] != coverage["expected"]
-        or coverage["expected"] != len(_REQUIRED)
+        or coverage["expected"] != len(required)
         or not coverage["sourceUrl"]
         or not rows
         or rows[-1]["day"] != day + " 15:00:00"
@@ -34,9 +36,9 @@ def _closed_amount(minutes, symbol, day):
     slots = {
         row["day"][11:16] for row in rows if row["day"] == day + " " + row["day"][11:16] + ":00"
     }
-    if len(slots) != len(rows) or not _REQUIRED <= slots <= _SLOTS:
+    if len(slots) != len(rows) or not required <= slots <= (required if interval == 5 else _SLOTS):
         return None
-    curve = day_curve(rows, day, 1)
+    curve = day_curve(rows, day, interval)
     return curve[-1] * YI if curve else None
 
 
@@ -87,6 +89,9 @@ def _alternate_close_checks(members, minutes, expected, now):
             return {}
     except (ResearchProviderError, KeyError, TypeError, ValueError):
         return {}
+    from app.research_etf_sse import matches, verified_sessions
+
+    exchange = None
     checked = {}
     for symbol, raw in lines:
         code = symbol[2:]
@@ -113,7 +118,26 @@ def _alternate_close_checks(members, minutes, expected, now):
             "dailyAmountYuan": str(daily),
             "minuteAmountYuan": format(total.normalize(), "f"),
             "relativeDifference": str(difference),
+            "minuteSourceUrl": minutes["minuteCoverage"][symbol]["sourceUrl"],
         }
+        if checked[code]["reason"] == "daily_minute_turnover_mismatch":
+            if exchange is None:
+                exchange = verified_sessions(expected, now)
+            session = exchange.get(symbol)
+            if matches(session, quote):
+                checked[code].update(
+                    reason="verified_alternate_close",
+                    source="上海证券交易所 / 腾讯行情",
+                    originalMinuteAmountYuan=checked[code]["minuteAmountYuan"],
+                    originalRelativeDifference=str(difference),
+                    originalMinuteSourceUrl=checked[code]["minuteSourceUrl"],
+                    minuteAmountYuan=str(session["amount"]),
+                    relativeDifference="0",
+                    minuteSourceUrl=session["url"],
+                    exchangeCheckedAt=session["retrievedAt"],
+                    exchangeSha256=session["hashes"],
+                    exchangeVolume=session["volume"],
+                )
     return checked
 
 
@@ -189,15 +213,31 @@ def broad_etf_checks(document, now, sessions, *, minutes=None):
             result[-1]["evidence"].update(comparison)
             if comparison["reason"] == "verified_alternate_close":
                 result[-1].update(
-                    status="info", message="东方财富请求失败，腾讯收盘与同日分钟成交额核对通过"
+                    status="info",
+                    message=(
+                        f"{expected} 上交所日线、快照和截至 15:00 的分钟成交额均与腾讯一致，"
+                        f"原分钟汇总差异 {Decimal(comparison['originalRelativeDifference']):.4%}"
+                        if comparison.get("exchangeSha256")
+                        else "东方财富请求失败，腾讯收盘与同日分钟成交额核对通过"
+                    ),
                 )
             else:
-                result[-1]["message"] = "腾讯收盘与新浪同日分钟成交额差异超过千分之一"
+                daily = Decimal(comparison["dailyAmountYuan"])
+                minute = Decimal(comparison["minuteAmountYuan"])
+                delta = Decimal(comparison["relativeDifference"])
+                direction = "低于" if minute < daily else "高于"
+                difference = f"{delta:.4%}" if delta >= Decimal("0.0010005") else "超过 0.1%"
+                result[-1]["message"] = (
+                    f"{expected} 新浪分钟成交额合计{direction}腾讯收盘成交额 {difference}，待核实"
+                )
+                result[-1]["evidence"]["source"] = "腾讯行情 / 新浪财经"
         host = urlsplit(member.get("primarySourceUrl") or member.get("sourceUrl") or "").hostname
         if host:
             result[-1]["evidence"].setdefault("source", host)
-            if source_error and cached and (
-                not comparison or comparison["reason"] == "verified_alternate_close"
+            if (
+                source_error
+                and cached
+                and (not comparison or comparison["reason"] == "verified_alternate_close")
             ):
                 signature = sha256(f"{host}|{source_error}|{expected}".encode()).hexdigest()[:16]
                 result[-1]["evidence"].update(
@@ -279,7 +319,10 @@ def minute_etf_check(document, now, sessions):
             time(9, 35) <= local.time() <= time(11, 35)
             or time(13, 5) <= local.time() <= time(15, 10)
         )
-        if (trading and age > 300) or age < -300:
+        tolerance = 600 if coverage and all(
+            c.get("intervalMinutes") == 5 for c in coverage.values()
+        ) else 300
+        if (trading and age > tolerance) or age < -300:
             ready = False
     except (ValueError, TypeError):
         ready = False

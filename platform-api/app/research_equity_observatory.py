@@ -760,6 +760,31 @@ def _themes_with_industry_memberships(themes):
     ]}
 
 
+def _hk_common_close(indices):
+    """Align end dates only. Each return still uses that index's own complete sessions."""
+    common = None
+    for row in indices:
+        sessions = {
+            p["date"] for p in row.get("history", []) if (number(p.get("value")) or 0) > 0
+        }
+        common = sessions if common is None else common & sessions
+    if not common:
+        return None
+    end = max(common)
+    return {
+        "date": end,
+        "metrics": {
+            row["id"]: {
+                field: str(value) if value is not None else None
+                for field, value in hk_session_metrics(
+                    [p for p in row["history"] if p["date"] <= end]
+                ).items()
+            }
+            for row in indices
+        },
+    }
+
+
 def read_equity_observatory(market, view=None, theme=None):
     from app.research_shenwan_valuation import read_shenwan_valuation
 
@@ -769,6 +794,9 @@ def read_equity_observatory(market, view=None, theme=None):
     # Only the projection is mutable. Freshness and field pruning must never
     # change the cached source or another view of the same artifact.
     result = dict(source)
+    if market == "cn" and view in (None, "hk") and (result.get("hongKong") or {}).get("indices"):
+        hk = result["hongKong"]
+        result["hongKong"] = {**hk, "commonClose": _hk_common_close(hk["indices"])}
     if market == "cn" and view in (None, "crowding", "structure") and source.get("date"):
         from app.research_core_index_participation import SOURCE, core_index_projection
 

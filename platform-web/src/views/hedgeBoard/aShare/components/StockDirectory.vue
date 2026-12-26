@@ -132,6 +132,7 @@
   </section>
 </template>
 <script setup lang="ts">
+  import { useResearchViewState } from '../../composables/researchWorkspace';
   import {
     computed,
     onActivated,
@@ -167,9 +168,9 @@
     refreshKey?: number;
   }>();
   const emit = defineEmits<{ focusChange: [code: string] }>();
-  const query = ref(''),
-    board = ref(''),
-    industry = ref(''),
+  const query = useResearchViewState('StockDirectory:query', ''),
+    board = useResearchViewState('StockDirectory:board', ''),
+    industry = useResearchViewState('StockDirectory:industry', ''),
     focused = ref(false),
     page = ref(1),
     size = ref(10),

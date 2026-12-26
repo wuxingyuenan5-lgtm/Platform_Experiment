@@ -357,7 +357,8 @@ def a_share_archive_check(db: sqlite3.Connection, *, since=None) -> AuditCheck:
     ).fetchall()
     conflict_count = db.execute(
         "SELECT COUNT(*) AS n FROM research_a_share_archive_conflicts "
-        "WHERE reason != 'premature_close_corrected'" + (" AND observed_at>=?" if since else ""),
+        "WHERE reason NOT IN ('premature_close_corrected', 'market_pool_verified')"
+        + (" AND observed_at>=?" if since else ""),
         args,
     ).fetchone()["n"]
     rounded, conflicts = (
@@ -375,7 +376,8 @@ def a_share_archive_check(db: sqlite3.Connection, *, since=None) -> AuditCheck:
     )
     corrected_count = db.execute(
         "SELECT COUNT(*) AS n FROM research_a_share_archive_conflicts "
-        "WHERE reason = 'premature_close_corrected'" + (" AND observed_at>=?" if since else ""),
+        "WHERE reason IN ('premature_close_corrected', 'market_pool_verified')"
+        + (" AND observed_at>=?" if since else ""),
         args,
     ).fetchone()["n"]
     markets = {row["universe_key"]: dict(row) for row in market_rows}
@@ -404,6 +406,19 @@ def a_share_archive_check(db: sqlite3.Connection, *, since=None) -> AuditCheck:
         if status == "warning"
         else "A股来源归档完整且无待核对冲突"
     )
+    if (
+        status == "warning"
+        and not missing_markets
+        and not missing_prices
+        and conflict_count == len(conflicts) == 1
+        and conflicts[0]["key"].startswith("all_a:")
+        and len(conflicts[0]["values"]) == 1
+    ):
+        field, (stored, incoming) = next(iter(conflicts[0]["values"].items()))
+        label = {"limit_down": "跌停数", "limit_up": "涨停数"}.get(field)
+        if label and type(stored) is int and type(incoming) is int:
+            day = conflicts[0]["key"].split(":", 1)[1]
+            message = f"{day} 全 A {label}冲突，归档 {stored} 家，后一次采集 {incoming} 家，待核实"
     return check(
         "a_share.archive",
         "A股来源归档",
@@ -517,6 +532,38 @@ def _recent_field_checks():
             )
 
 
+def _affected_market_row(row, retrieved):
+    details = {
+        k: row.get(k) for k in ("id", "name", "symbol", "status", "observationDate", "qualityFlags")
+    }
+    flags = details["qualityFlags"] or []
+    day = details["observationDate"] or "未知日期"
+    label = details["name"]
+    if not label or label == details["id"]:
+        label = details["symbol"] or details["id"]
+    explanation = f"截至 {day}"
+    if "native_futures_daily_close_missing" in flags:
+        explanation = f"{day} 仅有盘中报价，缺少原生日收盘"
+    elif "latest_utc_daily_close_missing" in flags:
+        explanation = "缺少最近完整 UTC 日收盘"
+        try:
+            stamp = datetime.fromisoformat(retrieved)
+            if stamp.tzinfo is not None:
+                missing = stamp.astimezone(UTC).date() - timedelta(days=1)
+                details["missingCloseDate"] = missing.isoformat()
+                explanation = f"缺少 {missing} 的 UTC 日收盘"
+        except (TypeError, ValueError, OverflowError):
+            pass
+    elif row.get("priceKind") == "intraday" and "official_history_closes" in flags:
+        history = row.get("history") or []
+        if isinstance(history, list) and history and isinstance(history[-1], dict):
+            closed = history[-1].get("date")
+            if isinstance(closed, str) and isinstance(day, str) and closed and closed < day:
+                details["lastCloseDate"] = closed
+                explanation = f"报价截至 {day}，正式收盘截至 {closed}"
+    return details, f"{label} {explanation}"
+
+
 def inspect_database(now):
     checks = []
     with read_only_connection() as db:
@@ -553,7 +600,7 @@ def inspect_database(now):
         local = now.astimezone(ZoneInfo("Asia/Shanghai"))
         latest_run = db.execute(
             "SELECT started_at,status FROM research_a_share_refresh_runs "
-            "WHERE run_id LIKE 'a-share-%' ORDER BY started_at DESC LIMIT 1"
+            "WHERE run_id GLOB 'a-share-*' ORDER BY started_at DESC LIMIT 1"
         ).fetchone()
         calendar = calendar_snapshot(db, local.date().isoformat())
         china_sessions = [date.fromisoformat(day) for day in calendar["days"]] if calendar else []
@@ -656,23 +703,26 @@ def inspect_database(now):
             )
             if payload.get("status") != "ready":
                 affected = [
-                    {
-                        k: r.get(k)
-                        for k in ("id", "name", "status", "observationDate", "qualityFlags")
-                    }
+                    _affected_market_row(r, payload.get("retrievedAt"))
                     for r in (payload.get("rows") or [])
                     if isinstance(r, dict) and r.get("status") != "ready"
                 ]
-                details = [
-                    f"{r['name']} "
-                    + (
-                        "缺少原生日收盘"
-                        if "native_futures_daily_close_missing" in (r["qualityFlags"] or [])
-                        else f"截至 {r['observationDate'] or '未知日期'}"
-                    )
-                    for r in affected[:3]
-                ]
-                item["evidence"]["affectedRows"] = affected
+                from app.research_provider_market_detail import MARKET_SYMBOLS, US_RETIRED_SYMBOLS
+
+                present = {r.get("id") for r in (payload.get("rows") or []) if isinstance(r, dict)}
+                for row_id, code in MARKET_SYMBOLS.get(market_id, {}).items():
+                    if (
+                        row_id in present
+                        or row_id.endswith("-source")
+                        or (market_id == "us" and code in US_RETIRED_SYMBOLS)
+                    ):
+                        continue
+                    symbol = code.replace("%5E", "^")
+                    label = "彭博商品指数 BCOM" if row_id == "gold-bcom-row" else symbol
+                    missing = dict(id=row_id, name=label, symbol=symbol, status="no_data")
+                    affected.append((missing, f"{label} 未取得行情"))
+                details = [message for _, message in affected[:3]]
+                item["evidence"]["affectedRows"] = [evidence for evidence, _ in affected]
                 item.update(
                     status="warning"
                     if payload.get("status") == "partial" and item["status"] == "healthy"
@@ -855,7 +905,9 @@ def inspect_database(now):
                     )
                 )
         for row in db.execute(
-            "SELECT account_id,status,last_success_at,error_code FROM account_sync_status"
+            "SELECT s.account_id,s.last_success_at,s.error_code,s.last_attempt_at,"
+            "a.status AS account_state "
+            "FROM account_sync_status s LEFT JOIN accounts a ON a.id=s.account_id"
         ):
             item = freshness(
                 "account." + row["account_id"],
@@ -864,11 +916,22 @@ def inspect_database(now):
                 row["last_success_at"],
                 0.25,
                 now,
+                lastAttemptAt=row["last_attempt_at"],
             )
-            if row["error_code"]:
+            if row["account_state"] == "paused":
+                item.update(
+                    status="info",
+                    message="账户已暂停同步，保留最近成功快照",
+                    evidence={**item["evidence"], "reason": "account_sync_paused"},
+                )
+            elif row["error_code"]:
                 item.update(
                     status="error",
-                    message="账户同步失败",
+                    message=(
+                        "MT5 认证失败，请在对应终端核对账户和登录服务器"
+                        if row["error_code"] == "mt5_authorization_failed"
+                        else "账户同步失败"
+                    ),
                     evidence={**item["evidence"], "errorCode": row["error_code"]},
                 )
             checks.append(item)
@@ -1968,12 +2031,19 @@ def source_check(source, value, now):
             sourceStatus=status,
         )
     if status in {"received", "receiving", "up_to_date", "interval_measured"}:
+        deadline = 0.25
+        if source.endswith(":1d") or source in {"bybit:daily_review", "bybit:spot_catalog"}:
+            deadline = 26
+        elif source.startswith(("bybit:rates:", "bybit:open_interest:")) or source in {
+            "bybit:borrow", "bybit:borrow_history", "bybit:open_interest"
+        }:
+            deadline = 2
         return freshness(
             key,
             source,
             "策略行情",
             timestamp,
-            0.25,
+            deadline,
             now,
             sourceStatus=status,
             sourceDate=value.get("through"),
@@ -2196,6 +2266,12 @@ def inspect_runtime(now):
 
 
 def persist_report(checks, now):
+    # Track the current run of consecutive failed checks, not the alert's lifetime.
+    for item in checks:
+        if item["status"] in {"error", "warning"}:
+            item["evidence"]["unresolvedSince"] = now.isoformat()
+        else:
+            item["evidence"].pop("unresolvedSince", None)
     # Daily structural results remain visible between light scans with their own timestamp.
     for item in checks:
         item["checkedAt"] = now.isoformat()
@@ -2206,6 +2282,17 @@ def persist_report(checks, now):
     if previous:
         current = {item["key"]: item for item in checks}
         for item in decode_report(previous[0])["checks"]:
+            successor = current.get(item["key"])
+            if (
+                successor
+                and successor["status"] in {"error", "warning"}
+                and item["status"] in {"error", "warning"}
+                and item["evidence"].get("issueKey") == successor["evidence"].get("issueKey")
+            ):
+                prior = item["evidence"].get("unresolvedSince") or item["checkedAt"]
+                last_success = successor["evidence"].get("lastSuccessAt")
+                if not last_success or last_success == item["evidence"].get("lastSuccessAt"):
+                    successor["evidence"]["unresolvedSince"] = prior
             if item["key"] not in current and (pending := retained_mt5_query(item, current, now)):
                 checks.append(pending)
                 continue
@@ -2535,11 +2622,20 @@ def read_report(*, summary_only=False):
         if c["status"] in {"error", "warning"}
     }
     report["issueCount"] = len(set(issues.values()))
+    priority_issues: dict[str, set[str]] = {}
+    for item in report["checks"]:
+        if item["key"] in issues:
+            priority_issues.setdefault(data_priority(item), set()).add(issues[item["key"]])
+    priority = min(priority_issues, default=None)
+    report["highestIssuePriority"] = priority
+    report["highestIssueCount"] = len(priority_issues[priority]) if priority else 0
     if summary_only:
         return {
             "checkedAt": report["checkedAt"],
             "summary": report["summary"],
             "issueCount": report["issueCount"],
+            "highestIssuePriority": priority,
+            "highestIssueCount": report["highestIssueCount"],
             "monitorStale": age is None or age > INTERVAL * 3,
         }
     for item in report["checks"]:

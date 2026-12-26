@@ -117,37 +117,50 @@ class BybitConnections:
             if account_id not in self.settings.bybit_accounts:
                 raise GatewayConfigurationError("Account is not mapped to Bybit")
             try:
-                from pybit import _helpers
-                from pybit.unified_trading import HTTP
-            except ImportError as exc:
-                raise GatewayConfigurationError("pybit dependency is not installed") from exc
-            try:
                 secret = resolve_secret_reference(
                     self.settings.bybit_credential_for_account(account_id),
                     required_fields=("API_KEY", "SECRET"),
                 )
             except ValueError as exc:
                 raise GatewayConfigurationError(str(exc)) from exc
-            client = HTTP(
-                testnet=False,
-                demo=False,
-                api_key=secret["API_KEY"],
-                api_secret=secret["SECRET"],
-                recv_window=self.settings.bybit_recv_window,
-                force_retry=False,
-                max_retries=1,
-            )
-            session = _managed_session()
-            session.headers.update(client.client.headers)
-            client.client.close()
-            client.client = session
-            try:
-                self._sync_clock(_helpers, client)
-            except Exception:
-                session.close()
-                raise
+            client = self.new_client(secret)
+            if account_id in self.settings._beta_monitors:
+                from app.bybit_monitor import identity
+
+                try:
+                    if identity(client, monitor=True) != account_id:
+                        raise GatewayConfigurationError("Unexpected Bybit monitor identity")
+                except Exception:
+                    client.client.close()
+                    raise GatewayConfigurationError("Invalid Bybit monitor identity") from None
             self._clients[account_id] = client
             return client
+
+    def new_client(self, secret: dict[str, str]) -> Any:
+        try:
+            from pybit import _helpers
+            from pybit.unified_trading import HTTP
+        except ImportError as exc:
+            raise GatewayConfigurationError("pybit dependency is not installed") from exc
+        client = HTTP(
+            testnet=False,
+            demo=False,
+            api_key=secret["API_KEY"],
+            api_secret=secret["SECRET"],
+            recv_window=self.settings.bybit_recv_window,
+            force_retry=False,
+            max_retries=1,
+        )
+        session = _managed_session()
+        session.headers.update(client.client.headers)
+        client.client.close()
+        client.client = session
+        try:
+            self._sync_clock(_helpers, client)
+        except Exception:
+            session.close()
+            raise
+        return client
 
     def _sync_clock(self, helpers, client) -> None:
         original = getattr(helpers, "_vg_original_generate_timestamp", None)

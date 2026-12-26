@@ -35,13 +35,8 @@ FUNDING_RESEARCH_SYMBOLS = tuple(
 )
 FUNDING_PAIRED_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "XAUTUSDT")
 
-STREAMS = (
-    ("linear", "BTCUSDT", "trade"),
-    ("spot", "BTCUSDT", "trade"),
-    ("linear", "XAUTUSDT", "trade"),
-    ("linear", "BTCUSDT", "mark"),
-    ("linear", "XAUTUSDT", "mark"),
-)
+# Trade streams are already included in the native five-minute research universe.
+MARK_SYMBOLS = ("BTCUSDT", "XAUTUSDT")
 
 
 def checkpoint(path, state):
@@ -73,16 +68,23 @@ def _valid_bar(row):
         return False
 
 
-def capture_prices(client, spool, category, symbol, price_type, days=30, *, interval="1"):
+def exchange_time_ms(client):
+    server = client.get_server_time()
+    if server.get("retCode") != 0:
+        raise ValueError("history clock unavailable")
+    return int(server["result"]["timeNano"]) // 1000000
+
+
+def capture_prices(
+    client, spool, category, symbol, price_type, days=30, *, interval="1", now_ms=None
+):
     interval_ms = {"1": INTERVAL_MS, "5": 300000, "60": 3600000, "D": 86400000}[interval]
     resolution = {"1": "1m", "5": "5m", "60": "1h", "D": "1d"}[interval]
     # Resolution is part of cursor identity; a prior overview cannot skip finer history.
     path = spool.root / f"price-{category}-{symbol}-{price_type}-{resolution}.json"
     state = json.loads(path.read_text()) if path.exists() else {}
-    server = client.get_server_time()
-    if server.get("retCode") != 0:
-        raise ValueError("history clock unavailable")
-    now_ms = int(server["result"]["timeNano"]) // 1000000
+    if now_ms is None:
+        now_ms = exchange_time_ms(client)
     last_closed = (now_ms - CLOSE_GRACE_MS) // interval_ms * interval_ms - interval_ms
     requested_floor = last_closed - days * 86400000 + interval_ms
     floor = int(state.get("floor", requested_floor))
@@ -109,6 +111,76 @@ def capture_prices(client, spool, category, symbol, price_type, days=30, *, inte
     recheck = bool(state.get("complete")) and after >= floor
     start = after if recheck else after + interval_ms
     end = min(last_closed, start + 999 * interval_ms)
+    count = _window(
+        client,
+        spool,
+        category,
+        symbol,
+        price_type,
+        interval,
+        resolution,
+        interval_ms,
+        start,
+        end,
+        recheck=recheck,
+    )
+    state = {
+        "floor": floor,
+        "through": end,
+        "complete": end >= last_closed,
+        "returnedRows": count,
+        "intervalMs": interval_ms,
+        "totalRows": state.get("totalRows", 0) + count - int(recheck),
+        "emptyWindows": state.get("emptyWindows", 0) + (not count),
+        "lastReceivedAtMs": str(time.time_ns() // 1000000),
+    }
+    checkpoint(path, state)
+    return state
+
+
+def review_previous_day(client, spool, category, symbol, price_type, interval, now_ms):
+    """Read the prior UTC day once, independently of the forward cursor."""
+    duration = int(interval) * INTERVAL_MS
+    day = (now_ms - CLOSE_GRACE_MS) // 86400000 - 1
+    path = spool.root / f"review-{category}-{symbol}-{price_type}-{interval}m.json"
+    if path.exists() and json.loads(path.read_text()).get("day") == day:
+        return
+    start = day * 86400000
+    stop = start + 86400000
+    while start < stop:
+        end = min(stop - duration, start + 999 * duration)
+        _window(
+            client,
+            spool,
+            category,
+            symbol,
+            price_type,
+            interval,
+            interval + "m",
+            duration,
+            start,
+            end,
+            review_day=day,
+        )
+        start = end + duration
+    checkpoint(path, {"day": day})
+
+
+def _window(
+    client,
+    spool,
+    category,
+    symbol,
+    price_type,
+    interval,
+    resolution,
+    interval_ms,
+    start,
+    end,
+    *,
+    recheck=False,
+    review_day=None,
+):
     method = getattr(
         client,
         {
@@ -147,7 +219,8 @@ def capture_prices(client, spool, category, symbol, price_type, days=30, *, inte
             "intervalMs": str(interval_ms),
             "requestedFromMs": str(start),
             "requestedThroughMs": str(end),
-            **({"recheckThroughMs": str(after)} if recheck else {}),
+            **({"recheckThroughMs": str(start)} if recheck else {}),
+            **({"reviewDay": review_day} if review_day is not None else {}),
             "response": response,
         },
         mode="backfill",
@@ -160,15 +233,4 @@ def capture_prices(client, spool, category, symbol, price_type, days=30, *, inte
         raise ValueError("history returned outside requested closed interval")
     if invalid_window:
         raise ValueError("incomplete or mismatched closed price window")
-    state = {
-        "floor": floor,
-        "through": end,
-        "complete": end >= last_closed,
-        "returnedRows": len(rows),
-        "intervalMs": interval_ms,
-        "totalRows": state.get("totalRows", 0) + len(rows) - int(recheck),
-        "emptyWindows": state.get("emptyWindows", 0) + (not rows),
-        "lastReceivedAtMs": str(time.time_ns() // 1000000),
-    }
-    checkpoint(path, state)
-    return state
+    return len(rows)

@@ -225,12 +225,58 @@ test('cross spread reports strategy P&L failure independently from account reads
   assert.equal(state.pnlProfile.value.note, '策略损益加载失败，保留最近成功数据');
 });
 
-test('cross spread finance marks first-load and partial-leg failures', () => {
-  const source = read('src/views/strategy/management/composables/useCrossSpreadFinance.ts');
-  assert.equal(source.includes('const refreshFailure = ref(false);'), true);
-  assert.equal(source.includes("'账户数据加载失败，连接状态待核验'"), true);
-  assert.equal(source.includes("'账户绑定不完整'"), true);
-  assert.equal(source.includes('refreshFailure.value || missingCrossLeg'), true);
+test('cross exposure requires both current accounts and recovers after a failed read', async () => {
+  const ids = ['bybit-live-main', 'mt5-live-main'];
+  let scenario = 'timeout';
+  let quantity = '1';
+  const load = require('./load-strategy-module.cjs')({
+    '@/data/sample/strategy': { strategyPnlProfiles: {} },
+    '@/views/strategy/shared/strategyRegistry': {
+      getStrategyManifest: () => ({ category: 'arbitrage' }),
+    },
+    '@/api/platform/strategyQueries': {
+      fetchStrategyQuery: (_key, query) => query(new AbortController().signal),
+    },
+    '@/api/platform/trading': {
+      getStrategyAccountBindings: async () =>
+        ids.map((accountId) => ({ accountId, status: 'active', role: 'primary' })),
+      getStrategyPnl: async () => null,
+      getStrategyAccountSnapshot: async (_, id) => {
+        const mt5 = id === ids[1];
+        if (mt5 && scenario === 'timeout') throw new Error('fixture timeout');
+        return {
+          accountId: mt5 && scenario === 'wrong' ? ids[0] : id,
+          accountCode: mt5 ? 'MT5-LIVE-001' : 'BYBIT-LIVE-001',
+          syncStatus: mt5 && scenario === 'paused' ? 'paused' : 'ready',
+          asOf: mt5 ? '2026-12-22T06:00:00Z' : '2026-12-22T06:00:01Z',
+          isStale: mt5 && scenario === 'stale',
+          positions: [
+            mt5
+              ? { symbol: 'XAUUSD.S', instrumentType: 'mt5_contract', netQuantity: '-0.01' }
+              : { symbol: 'XAUTUSDT', instrumentType: 'crypto_perp', netQuantity: quantity },
+          ],
+        };
+      },
+    },
+  });
+  const state = load(
+    'src/views/strategy/management/composables/useCrossSpreadFinance.ts',
+  ).useCrossSpreadFinance();
+  async function exposure(next) {
+    scenario = next;
+    await state.refresh('capital');
+    const cards = state.liveCapitalProfile.value.riskCards;
+    const alert = cards.find((c) => c.label === '数据状态');
+    assert.equal(alert.tone, next === 'ok' ? 'neutral' : 'negative');
+    return cards.find((c) => c.label === '净敞口').value;
+  }
+  assert.equal(await exposure('timeout'), '待核验');
+  assert.match(await exposure('ok'), /净额 0 oz/);
+  for (const issue of ['timeout', 'wrong', 'stale', 'paused']) {
+    assert.equal(await exposure(issue), '待核验');
+  }
+  quantity = '2';
+  assert.match(await exposure('ok'), /未配平.*净多 1 oz/);
 });
 
 test('strategy management honors the cross-spread route context before rendering profile data', () => {

@@ -3,8 +3,10 @@
     <main class="page">
       <section class="hero">
         <div>
-          <p class="eyebrow">{{ tradeDate ? 'A 股交易日 · ' + tradeDate : 'DAILY REVIEW' }}</p>
-          <h2>当日市场复盘</h2>
+          <p v-if="tradeDate" class="eyebrow">A 股交易日 · {{ tradeDate }}</p>
+          <p v-if="emotion?.tradeDate && emotion.tradeDate !== tradeDate" class="warn">
+            涨跌停与连板截至 {{ emotion.tradeDate }}，当日股票池待更新
+          </p>
           <p v-if="!loaded">更新行情后，可对照股市宽度、跨资产走势和近期事件生成复盘。</p>
           <p v-else
             >{{ indices.length }} 个指数 · {{ assetRows.length }} 项跨资产行情 ·
@@ -19,6 +21,13 @@
           <button v-else class="primary" :disabled="!hasFacts || loading" @click="runAiReview"
             >生成 AI 复盘</button
           >
+          <small v-if="!aiLoading && !hasFacts" role="status">{{
+            loading
+              ? '正在读取研究数据…'
+              : loaded
+              ? '没有可用的复盘数据，请重试更新。'
+              : '请先更新数据'
+          }}</small>
         </div>
       </section>
       <ResearchRecords ref="records" kind="daily" />
@@ -374,9 +383,11 @@
         breadth.value?.up ?? '—'
       } 家、下跌 ${breadth.value?.down ?? '—'} 家；短线情绪为“${
         breadth.value?.speculationState || '待确认'
-      }”，涨停 ${emotion.value?.limitUpCount ?? '—'} 家、跌停 ${
-        emotion.value?.limitDownCount ?? '—'
-      } 家，连板高度 ${emotion.value?.highestBoardCount ?? '—'} 板。成交额领先方向为 ${
+      }”。${emotion.value?.tradeDate || '日期待核'} 涨停 ${
+        emotion.value?.limitUpCount ?? '—'
+      } 家、跌停 ${emotion.value?.limitDownCount ?? '—'} 家，连板高度 ${
+        emotion.value?.highestBoardCount ?? '—'
+      } 板。成交额领先方向为 ${
         topIndustries.value
           .slice(0, 3)
           .map((i) => i.swL2Name)

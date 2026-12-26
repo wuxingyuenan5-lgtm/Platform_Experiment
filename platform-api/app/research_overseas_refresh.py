@@ -476,9 +476,7 @@ async def _run_market_periodic() -> None:
 async def _run_periodic(interval_seconds: float) -> None:
     while True:
         await refresh_overseas()
-        # Prediction-market probabilities are short-lived observations.  They
-        # are refreshed on the same bounded five-minute loop as intraday data,
-        # while the page continues to read the local artifact only.
+        # Each prediction feed checks its own hourly checkpoint.
         try:
             await asyncio.to_thread(refresh_macro_expectations)
         except Exception:

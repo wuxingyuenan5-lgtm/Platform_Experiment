@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+HUSKY_DIR="$(dirname "$0")"
+if [ -f "$HUSKY_DIR/_/husky.sh" ]; then
+  . "$HUSKY_DIR/_/husky.sh"
+fi
+# Keep Git's ref updates on stdin. common.sh may redirect it to the terminal.
+exec sh "$HUSKY_DIR/scan.sh" --push "$1"

@@ -64,6 +64,8 @@ jobs:
           fi
       - name: Check maintained versions
         run: python scripts/check-version-consistency.py
+      - name: Test local release acceptance
+        run: python -m unittest discover -s scripts/tests -p test_local_release.py
       - name: Check repository structure and architecture
         run: python scripts/check-repository-structure.py
       - name: Check active documentation and links

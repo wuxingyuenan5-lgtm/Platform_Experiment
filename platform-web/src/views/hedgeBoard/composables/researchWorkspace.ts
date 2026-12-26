@@ -4,12 +4,26 @@ interface Workspace {
   states: Map<string, Ref>;
   snapshots: Map<string, { expires: number; value: unknown }>;
   page: () => string;
+  cursor: Ref<number | undefined>;
 }
 const key: InjectionKey<Workspace> = Symbol('research-workspace');
 
-// Only the current board owns these values; no chart instances or DOM are retained.
+// Keep only research view settings across routes. Snapshots and DOM stay with the mounted page.
+let owner: string | undefined;
+const states = new Map<string, Ref>();
+const positions = new Map<string, number>();
+const lastPage = ref<{ title: string; path: string; query: Record<string, string> }>();
+export function researchSession(sessionId: string | undefined) {
+  if (owner !== sessionId) {
+    owner = sessionId;
+    states.clear();
+    positions.clear();
+    lastPage.value = undefined;
+  }
+  return { positions, lastPage };
+}
 export function provideResearchWorkspace(page: () => string) {
-  const workspace: Workspace = { states: new Map(), snapshots: new Map(), page };
+  const workspace: Workspace = { states, snapshots: new Map(), page, cursor: ref<number>() };
   provide(key, workspace);
   return workspace;
 }
@@ -22,6 +36,9 @@ export function useResearchViewState<T>(name: string, initial: T): Ref<T> {
   return workspace.states.get(id) as Ref<T>;
 }
 
+export function useResearchCursor() {
+  return inject(key, null)?.cursor;
+}
 export function useResearchSnapshots() {
   const workspace = inject(key, null);
   return {

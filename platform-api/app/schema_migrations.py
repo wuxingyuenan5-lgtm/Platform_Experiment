@@ -1315,6 +1315,18 @@ PLATFORM_MIGRATIONS += (
             "ON balance_snapshots(account_id,upper(currency),as_of DESC)",
         ),
     ),
+    Migration(
+        version=51,
+        name="beta-monitor-display-names",
+        statements=(
+            "UPDATE strategy_definitions SET name='贝塔' "
+            "WHERE id='strategy_bottom_fishing' AND name='抄底'",
+            "UPDATE strategy_instances SET name='贝塔 默认实例' "
+            "WHERE id='strategy_bottom_fishing_instance_default' AND name='抄底 默认实例'",
+            "UPDATE accounts SET name='贝塔账户' "
+            "WHERE id='account_bybit_bottom_fishing' AND name='抄底账户'",
+        ),
+    ),
 )
 
 

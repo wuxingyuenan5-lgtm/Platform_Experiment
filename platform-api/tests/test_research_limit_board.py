@@ -1,174 +1,131 @@
-from __future__ import annotations
+from datetime import date
 
-from copy import deepcopy
-from typing import Any
-
-import httpx
 import pytest
 
 from app import research_limit_board as board
-from app.research_limit_reference import read_reference_close
+from app.research_provider_a_share import AShareResearchProvider
 from app.research_provider_errors import ResearchProviderError
 
+DAY = "2026-12-21"
+PRIOR = "2026-12-18"
 
-def _review(*, date: str = "20261208") -> dict[str, Any]:
-    return {
-        "sentiment": {"date": date, "zt_count": 2, "dt_count": 0, "zb_count": 1},
-        "limit_up": [
-            {"code": "600001", "name": "甲公司", "pct": 10, "streak": 1, "first_seal": "09:30:00"},
-            {"code": "600002", "name": "乙公司", "pct": 10, "streak": 2, "first_seal": "09:25:00"},
+
+@pytest.fixture(autouse=True)
+def isolated_archive(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+
+
+def pools():
+    return dict(
+        date=DAY,
+        previousDate=PRIOR,
+        zt=[
+            dict(
+                c="600001",
+                n="*ST甲",
+                lbc=2,
+                p=5580,
+                zdp=10.06,
+                amount=2500000,
+                fund=750000,
+                fbt=92500,
+                lbt=100001,
+                zbc=1,
+                hybk="行业",
+                zttj={"days": 3, "ct": 2},
+            ),
+            dict(c="000006", n="首板", lbc=1),
         ],
-        "limit_down": [],
-        "broken": [
-            {
-                "code": "603608",
-                "name": "天创股份",
-                "pct": 6.74,
-                "streak": 4,
-                "days": 8,
-                "boards": 4,
-                "last_break": "13:06",
-            }
+        zb=[dict(c="000002", n="ST乙")],
+        dt=[dict(c="000003", n="*ST丙")],
+        previous=[
+            dict(c="600001", n="*ST甲", ylbc=1, zdp=10.06),
+            dict(c="600004", n="ST丁", ylbc=1, zdp=-1.02),
         ],
-        "kpl": {
-            "stocks": {
-                "600001": {"sector": "当日KPL"},
-                "603608": {"sector": "天创当日标签", "theme": "天创主题"},
-            }
-        },
-    }
-
-
-def _geese(*, date: str = "20261208") -> dict[str, Any]:
-    return {
-        "date": date,
-        "prev_date": "20261207",
-        "groups": [
-            {
-                "key": "4进5",
-                "label": "4进5",
-                "total": 1,
-                "promoted": 0,
-                "rate": 0,
-                "stocks": [{"code": "603608", "name": "天创股份", "status": "broken", "streak": 4}],
-            },
-            {
-                "key": "1进2",
-                "label": "1进2",
-                "total": 1,
-                "promoted": 1,
-                "rate": 1,
-                "stocks": [{"code": "600001", "name": "甲公司", "status": "promoted", "streak": 1}],
-            },
-            {
-                "key": "首板",
-                "label": "首板",
-                "total": 1,
-                "promoted": 1,
-                "rate": 1,
-                "stocks": [{"code": "600001", "name": "甲公司", "status": "promoted", "streak": 1}],
-            },
-        ],
-    }
-
-
-def _market(*, date: str = "20261208") -> dict[str, Any]:
-    return {
-        "date": date,
-        "dashboard": {"short": {"temp": 0, "dm": None}},
-        "breadth": {"up": 0, "down": 0},
-        "turnover": {"value": 0},
-    }
-
-
-def _client(payloads: dict[str, dict[str, Any]]) -> httpx.Client:
-    def handler(request: httpx.Request) -> httpx.Response:
-        key = request.url.path.rsplit("/", 1)[-1]
-        return (
-            httpx.Response(200, json=payloads[key], request=request)
-            if key in payloads
-            else httpx.Response(404, request=request)
-        )
-
-    return httpx.Client(transport=httpx.MockTransport(handler))
-
-
-def test_read_reference_close_uses_current_kpl_sector_priority_and_preserves_zero() -> None:
-    with _client({"review": _review(), "geese": _geese(), "market": _market()}) as client:
-        snapshot = read_reference_close(client, "20261208")
-    assert snapshot["pools"]["up"][0]["sector"] == "当日KPL"
-    assert snapshot["pools"]["broken"][0]["sector"] == "天创当日标签"
-    assert snapshot["metricsRaw"]["temperature"] == 0
-    assert snapshot["metricsRaw"]["turnover"] == 0
-    assert snapshot["metricsRaw"]["bigLoss"] is None
-
-
-def test_read_reference_close_rejects_wrong_source_date_and_incomplete_pool() -> None:
-    with (
-        _client(
-            {"review": _review(date="20261207"), "geese": _geese(), "market": _market()}
-        ) as client,
-        pytest.raises(ValueError, match="date mismatch"),
-    ):
-        read_reference_close(client, "20261208")
-    incomplete = _review()
-    incomplete["sentiment"]["zb_count"] = 2
-    with (
-        _client({"review": incomplete, "geese": _geese(), "market": _market()}) as client,
-        pytest.raises(ValueError, match="broken total/list mismatch"),
-    ):
-        read_reference_close(client, "20261208")
-
-
-def test_ladder_preserves_published_denominator_when_the_named_list_differs() -> None:
-    geese = _geese()
-    geese["groups"][1].update(total=3, rate=0.3333)
-    with _client({"review": _review(), "geese": geese, "market": _market()}) as client:
-        group = read_reference_close(client, "20261208")["groups"][1]
-    assert (group["promoted"], group["total"], group["rate"]) == (1, 3, 33.33)
-    assert len(group["stocks"]) == 1
-
-
-def test_get_limit_board_uses_snapshot_metric_pairs_and_excludes_nonconsecutive_tianchuang(
-    monkeypatch,
-) -> None:
-    with _client({"review": _review(), "geese": _geese(), "market": _market()}) as client:
-        snapshot = read_reference_close(client, "20261208")
-    snapshot["metricPairs"] = {"promotionRate": {"current": 0, "previous": 12.34}}
-    previous = deepcopy(snapshot)
-    previous["date"], previous["previousDate"] = "20261207", None
-    snapshot["previousDate"] = "20261207"
-    monkeypatch.setattr(
-        board, "read_local_json", lambda _: {"days": {"20261208": snapshot, "20261207": previous}}
     )
-    board._read_archive.cache_clear()
-    result = board.get_limit_board("20261208")
-    assert result["metrics"]["promotionRate"] == {"current": 0, "previous": 12.34}
-    first = next(group for group in result["groups"] if group["level"] == 0)
-    assert "603608" not in {row["code"] for row in first["stocks"]}
 
 
-def test_get_limit_board_rejects_unvalidated_date(monkeypatch) -> None:
-    monkeypatch.setattr(board, "read_local_json", lambda _: {"days": {}})
-    board._read_archive.cache_clear()
-    with pytest.raises(ResearchProviderError, match="archive_unavailable"):
-        board.get_limit_board("2099-01-01")
+def test_all_four_eastmoney_pools_are_used_verbatim():
+    raw = pools()
+    board.save_closes({DAY: raw})
+    page = board.get_limit_board()
+    assert "东方财富" in page["source"]
+    assert page["dates"] == [DAY]
+    assert page["previousDate"] == PRIOR
+    assert page["metrics"]["upLimit"] == {"current": 2, "previous": None}
+    assert page["metrics"]["broken"]["current"] == page["metrics"]["downLimit"]["current"] == 1
+    assert page["metrics"]["promotionRate"]["current"] == 50
+    assert page["history"][0]["priorReturn"] == 4.52
+    up = page["pools"]["up"][0]
+    assert (up["code"], up["name"], up["price"], up["firstTime"], up["lastTime"]) == (
+        "600001",
+        "*ST甲",
+        5.58,
+        "09:25:00",
+        "10:00:01",
+    )
+    assert (up["sealRatio"], up["days"], up["boards"]) == (30, 3, 2)
+    assert page["groups"][0]["promoted"] == 1
+    assert page["groups"][0]["stocks"][1]["name"] == "ST丁"
+    assert page["groups"][-1]["rate"] == 50
+    assert board.has_limit_stock(DAY, "600004") and not board.has_limit_stock(DAY, "600005")
+    assert not board.has_limit_stock(PRIOR, "600001")
+    snapshot = AShareResearchProvider.emotion_from_pools(
+        date.fromisoformat(DAY), board.archived_pools(DAY)
+    )
+    assert snapshot.limit_up_count == 2 and snapshot.limit_down_count == 1
+    assert float(snapshot.seal_rate_pct) == page["metrics"]["sealRate"]["current"]
+    assert float(snapshot.promotion_rate_pct) == page["metrics"]["promotionRate"]["current"]
+    assert snapshot.leaders[0].security_name == "*ST甲"
 
 
-def test_legacy_promotion_comparison_uses_the_selected_days_prior_pool(monkeypatch) -> None:
-    with _client({"review": _review(), "geese": _geese(), "market": _market()}) as client:
-        current = read_reference_close(client, "20261208")
-    current.pop("metricPairs")
-    prior = deepcopy(current)
-    prior["previousDate"] = "2026-12-04"
-    earlier = deepcopy(prior)
-    earlier["pools"]["up"] = earlier["pools"]["up"][:1]
-    earlier["totals"]["up"] = 1
-    days = {"2026-12-08": current, "2026-12-07": prior, "2026-12-04": earlier}
-    monkeypatch.setattr(board, "read_local_json", lambda _: {"days": days})
-    board._read_archive.cache_clear()
-    assert board.get_limit_board("2026-12-08")["metrics"]["promotionRate"] == {
-        "current": 50,
-        "previous": 50,
-    }
-    assert board.get_limit_board("2026-12-07")["metrics"]["promotionRate"]["current"] == 100
+def test_revision_and_previous_trading_day_are_exact():
+    board.save_closes({DAY: pools()})
+    assert board.get_limit_board()["metrics"]["upLimit"]["previous"] is None
+    before = dict(pools(), date=PRIOR, previousDate="2026-12-17", zt=[], zb=[], previous=[])
+    board.save_closes({PRIOR: before})
+    assert board.get_limit_board()["metrics"]["upLimit"]["previous"] == 0
+    old = board.get_limit_board(PRIOR)
+    assert old["metrics"]["sealRate"]["current"] is None
+    assert old["metrics"]["promotionRate"]["current"] is None
+    assert [row["date"] for row in old["history"]] == [PRIOR]
+    with pytest.raises(ResearchProviderError):
+        board.get_limit_board("2026-12-17")
+
+
+@pytest.mark.parametrize(
+    "fault", ["date", "duplicate", "missing", "conflict", "empty", "invalid_level"]
+)
+def test_bad_batch_never_overwrites_good_snapshot(fault):
+    board.save_closes({DAY: pools()})
+    bad = pools()
+    if fault == "date":
+        bad["date"] = PRIOR
+    elif fault == "duplicate":
+        bad["zt"] *= 2
+    elif fault == "missing":
+        del bad["previous"]
+    elif fault == "conflict":
+        bad["dt"] = bad["zt"]
+    elif fault == "empty":
+        bad.update(zt=[], dt=[], zb=[])
+    else:
+        bad["zt"][0]["lbc"] = 0
+    with pytest.raises(ResearchProviderError):
+        board.save_closes({PRIOR: dict(pools(), date=PRIOR), DAY: bad})
+    assert board.archived_limit_dates() == [DAY]
+    assert board.archived_pools(DAY) == pools()
+
+
+def test_refresh_rejects_another_day(monkeypatch):
+    from app import data_audit_calendar, research_providers
+
+    monkeypatch.setattr(data_audit_calendar, "cached_sessions", lambda _: [PRIOR, DAY])
+
+    async def fetch(self, day):
+        return date.fromisoformat(PRIOR), pools()
+
+    monkeypatch.setattr(research_providers.FreeResearchProvider, "limit_pools", fetch)
+    with pytest.raises(ResearchProviderError, match="not_ready"):
+        board.refresh_limit_board(through=DAY)
+    assert not board.limit_board_ready(DAY)

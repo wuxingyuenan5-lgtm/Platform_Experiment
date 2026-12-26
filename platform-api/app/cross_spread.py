@@ -145,6 +145,27 @@ def get_cross_spread_history(limit: int = 200) -> list[CrossSpreadHistoryPointRe
     return list_cross_spread_market_history(strategy_key=STRATEGY_KEY, limit=limit)
 
 
+def _cross_spread_write_checks(accounts: list[str]) -> dict[str, object]:
+    """Display-only snapshot. Order submission still runs the live checks."""
+    from app import execution_risk_repository
+
+    settings = get_settings()
+    if not _cross_spread_live_execution_gate_allows_write(settings):
+        return {"liveTradingEnabled": False}
+    if execution_risk_repository.first_enabled_kill_switch(STRATEGY_INSTANCE_ID, accounts):
+        return {"liveTradingEnabled": True, "killSwitchClear": False}
+    result: dict[str, object] = {"liveTradingEnabled": True, "killSwitchClear": True}
+    try:
+        response = runtime_transport.get(f"{settings.runtime_base_url}/gateway/capabilities", timeout=5)
+        response.raise_for_status()
+        capabilities = response.json()
+    except (httpx.HTTPError, ValueError):
+        return result
+    if isinstance(capabilities, dict) and isinstance(capabilities.get("liveWriteEnabled"), bool):
+        result["runtimeLiveWriteEnabled"] = capabilities["liveWriteEnabled"]
+    return result
+
+
 def get_cross_spread_trading_rules() -> CrossSpreadTradingRulesResponse:
     """Return native Venue specifications plus the current executable session state."""
     bybit_account_id = _bound_cross_spread_account_id(BYBIT_LEG_ROLE)
@@ -166,6 +187,8 @@ def get_cross_spread_trading_rules() -> CrossSpreadTradingRulesResponse:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
     snapshot = get_cross_spread_snapshot()
 
+    write_checks = _cross_spread_write_checks([bybit_account_id, mt5_account_id])
+
     def venue_rule(
         venue: Literal["bybit", "mt5"], spec, state
     ) -> CrossSpreadVenueTradingRuleResponse:
@@ -182,7 +205,7 @@ def get_cross_spread_trading_rules() -> CrossSpreadTradingRulesResponse:
             contractSize=spec.contract_size,
             tradeMode=spec.trade_mode,
             fillingMode=spec.filling_mode,
-            accessChecks=spec.access_checks,
+            accessChecks={**spec.access_checks, "platformWrite": write_checks},
             openAllowed=state.open_allowed,
             closeAllowed=state.close_allowed,
             executionBlockReason=state.execution_block_reason,

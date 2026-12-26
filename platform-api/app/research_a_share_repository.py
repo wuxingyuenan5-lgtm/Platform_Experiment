@@ -535,6 +535,107 @@ def _verified_choice_close(db: sqlite3.Connection, conflict_id: int) -> tuple[st
     return day, old["close"], new["close"]
 
 
+def confirm_archived_limit_down(conflict_id: int, *, dry_run: bool = True) -> tuple[str, int]:
+    """Keep the original Eastmoney pool count only after an offline, scoped cross-check."""
+    from hashlib import sha256
+
+    from bs4 import BeautifulSoup
+
+    from app.database_connection import read_only_connection
+    from app.research_local_data import read_local_json
+
+    if type(dry_run) is not bool:
+        raise ValueError("Expected explicit dry_run boolean")
+    with read_only_connection() if dry_run else connection() as db:
+        db.execute("BEGIN" if dry_run else "BEGIN IMMEDIATE")
+        conflict = db.execute(
+            """SELECT * FROM research_a_share_archive_conflicts
+            WHERE id=? AND table_name='market' AND reason='natural_key_conflict'""",
+            (conflict_id,),
+        ).fetchone()
+        if not conflict or not conflict["natural_key"].startswith("all_a:"):
+            raise ValueError("Expected unresolved all-A market conflict")
+        day = date.fromisoformat(conflict["natural_key"].split(":", 1)[1])
+        archive = db.execute(
+            """SELECT * FROM research_a_share_market_archive
+            WHERE universe_key='all_a' AND trade_date=?""",
+            (day.isoformat(),),
+        ).fetchone()
+        old = json.loads(conflict["existing_payload_json"])
+        new = json.loads(conflict["incoming_payload_json"])
+        down, up = old["limit_down"], old["limit_up"]
+        if (
+            not archive
+            or archive["quality_status"] != "ready"
+            or archive["definition_version"] != "platform-daily-v1"
+            or archive["source_name"] != "东方财富全市场延迟行情 / 涨跌停池"
+            or conflict["source_name"] != archive["source_name"]
+            or type(down) is not int
+            or down <= 0
+            or type(up) is not int
+            or old["payload"]["date"] != day.isoformat()
+            or old["payload"]["universe"] != "all_a"
+            or old["payload"]["limit_down"] != down
+            or old["payload"]["limit_up"] != up
+            or old["payload"] != json.loads(archive["payload_json"])
+            or any(archive[k] != v for k, v in old.items() if k != "payload")
+            or new != {**old, "limit_down": 0, "payload": {**old["payload"], "limit_down": 0}}
+            or type(new["limit_down"]) is not int
+            or type(new["payload"]["limit_down"]) is not int
+        ):
+            raise ValueError("Not an isolated later zero for the archived Eastmoney pool")
+        for field in ("imported_at", "observed_at"):
+            stamp = datetime.fromisoformat((archive if field == "imported_at" else conflict)[field])
+            local = stamp.astimezone(ZoneInfo("Asia/Shanghai"))
+            if not stamp.tzinfo or local.date() != day or local.hour < 15:
+                raise ValueError("Expected two same-session post-close records")
+        if datetime.fromisoformat(archive["imported_at"]) >= datetime.fromisoformat(
+            conflict["observed_at"]
+        ):
+            raise ValueError("Invalid order of market observations")
+
+        # Independent archives of the *same pool*. Whole-market limit-price
+        # counts have different coverage and cannot replace this observation.
+        receipts = read_local_json(f"raw/research/a-share-limit-pool/{day}.json")
+        for url, required in (
+            (
+                f"https://www.ppfoo.com/shortline/{day:%Y%m%d}.html",
+                (
+                    f"短线博弈 · {day}",
+                    "东方财富涨停 / 跌停 / 炸板池",
+                    f"{day:%m-%d}（{up}涨停/{down}跌停/",
+                ),
+            ),
+            (
+                f"https://fearandgreed.cn/d/{day}",
+                (
+                    f"{day:%Y} 年 {day.month} 月 {day.day} 日 A股情绪日报",
+                    f"涨跌家数 {old['up']} / {old['down']} 上涨 / 下跌 涨停 / 跌停 {up} / {down} ",
+                ),
+            ),
+            (
+                f"https://quantagent.chat/market/limit-board/{day}",
+                (f"{day} A股涨停 {up} 家、跌停 {down} 家、",),
+            ),
+        ):
+            page = receipts[url]
+            body = page["body"]
+            if sha256(body.encode("utf-8")).hexdigest() != page["sha256"]:
+                raise ValueError("Pool corroboration digest mismatch")
+            text = " ".join(BeautifulSoup(body, "html.parser").stripped_strings)
+            if not all(token in text for token in required):
+                raise ValueError("Pool date, scope or counts disagree")
+        if not dry_run:
+            result = db.execute(
+                """UPDATE research_a_share_archive_conflicts SET reason='market_pool_verified'
+                WHERE id=? AND reason='natural_key_conflict'""",
+                (conflict_id,),
+            )
+            if result.rowcount != 1:
+                raise ValueError("Market conflict changed during verification")
+        return day.isoformat(), down
+
+
 def repair_premature_choice_closes(
     conflict_ids: tuple[int, ...], *, dry_run: bool = True
 ) -> dict[int, tuple[str, str, str]]:

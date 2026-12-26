@@ -126,7 +126,7 @@ def test_limit_artifact_periodic_skips_complete_local_day(monkeypatch):
     assert calls == []
 
 
-def test_limit_artifact_periodic_repairs_missing_rankings_and_skips_future_dates(monkeypatch):
+def test_limit_artifact_periodic_does_not_backdate_eastmoney_rankings(monkeypatch):
     calls = []
     monkeypatch.setattr(
         "app.research_limit_board.archived_limit_dates",
@@ -147,7 +147,7 @@ def test_limit_artifact_periodic_repairs_missing_rankings_and_skips_future_dates
     )
 
     research_a_share_refresh._refresh_limit_artifacts_once("2026-12-08")
-    assert calls == [{"through": "2026-12-08"}, "2026-12-07", "2026-12-04"]
+    assert calls == [{"through": "2026-12-08"}]
 
 
 def test_limit_artifact_periodic_waits_for_current_board_archive(monkeypatch):

@@ -127,3 +127,37 @@ def test_global_uses_moex_and_preserves_identity_and_units(monkeypatch):
     assert result.status == "ready" and row.symbol == "IMOEX"
     assert row.unit == "index" and row.currency == "RUB" and row.source == "Moscow Exchange"
     assert row.change_1d == (Decimal("2410") / Decimal("2400") - 1) * 100
+
+
+def test_secondary_only_for_transport_failure_and_official_recovery(tmp_path, monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("HEDGE_BOARD_DATA_ROOT", str(tmp_path))
+    moex.write_local_json(
+        moex.CACHE_PATH,
+        {
+            "symbol": "IMOEX",
+            "sourceUrl": moex.SOURCE_URL,
+            "historyStartRequested": "1990-01-01",
+            "observations": [{"date": "2026-10-13", "value": "2400"}],
+        },
+    )
+
+    class Offline:
+        async def get(self, *args, **kwargs):
+            raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(
+        moex, "_read_public_closes", lambda *args: {"2026-10-14": Decimal("2409.95")}
+    )
+    result = asyncio.run(moex.fetch_imoex(Offline(), "test", now=NOW))
+    assert result[3]["price_kind"] == "close" and result[3]["source"] == moex.DUAL_SOURCE
+    assert (
+        moex.read_local_json(moex.CACHE_PATH)["observations"][-1]["closeSource"] == moex.DUAL_CLOSE
+    )
+    restored = asyncio.run(moex.fetch_imoex(Client(), "test", now=NOW))
+    assert restored[3]["source"] == "Moscow Exchange"
+    assert moex.read_local_json(moex.CACHE_PATH)["observations"][-1] == {
+        "date": "2026-10-14",
+        "value": "2410",
+    }

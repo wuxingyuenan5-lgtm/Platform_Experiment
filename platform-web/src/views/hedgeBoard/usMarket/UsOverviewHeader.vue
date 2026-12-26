@@ -6,6 +6,9 @@
     @select-instrument="openInstrument"
   >
     <template #summary-info>
+      <small v-if="indicatorDate" style="grid-column: 1 / -1; align-self: center"
+        >共同观测日 · {{ indicatorDate }}</small
+      >
       <button
         v-for="s in overview.indicators"
         :key="s.key"
@@ -17,9 +20,12 @@
         <span>{{ s.label }}</span>
         <strong>{{ display(s.value, s.unit) }}</strong>
         <small v-if="s.change !== null"
-          >{{ change(s.change, s.changeUnit) }} · {{ s.date?.slice(5) }}</small
+          >{{ change(s.change, s.changeUnit)
+          }}{{ !indicatorDate && s.date ? ' · ' + s.date : '' }}</small
         >
-        <small v-else>{{ s.date || '暂无观测' }}</small>
+        <small v-else-if="!indicatorDate || s.value == null">{{
+          s.value == null ? '暂无观测' : s.date
+        }}</small>
         <small v-if="s.status === 'stale' || s.status === 'partial'">{{
           s.status === 'stale' ? '待更新' : '部分缺数'
         }}</small>
@@ -45,6 +51,10 @@
     marketTabs: Array<{ id: TerminalMarketId; label: string; path: string }>;
   }>();
   const emit = defineEmits<{ inspect: [series: OverviewSeries] }>();
+  const indicatorDate = computed(() => {
+    const dates = new Set(props.overview.indicators.map((item) => item.date));
+    return dates.size === 1 ? props.overview.indicators[0]?.date : null;
+  });
   const instruments = computed(
     () => new Map([...props.market.benchmarks, ...props.market.styles].map((r) => [r.symbol, r])),
   );

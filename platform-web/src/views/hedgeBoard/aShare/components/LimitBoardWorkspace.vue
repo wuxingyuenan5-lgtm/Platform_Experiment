@@ -17,7 +17,7 @@
             >{{ label }}</button
           >
         </nav>
-        <div class="date-control">
+        <div v-if="section !== 'lhb'" class="date-control">
           <label for="limit-date">复盘日期</label>
           <div class="date-picker">
             <button
@@ -45,79 +45,56 @@
           </div>
         </div>
       </header>
-      <div v-if="boardBusy || boardError || !board?.date" class="feedback" role="status">
+      <BoardTopicPanel
+        v-if="section === 'lhb'"
+        v-model="billboardTable"
+        :refresh-key="refreshKey"
+      />
+      <div v-else-if="boardBusy || boardError || !board?.date" class="feedback" role="status">
         {{ boardBusy ? '正在读取复盘数据…' : boardError || '暂无已归档的复盘数据' }}
         <button v-if="boardError" type="button" @click="loadBoard">重试</button>
+        <button
+          v-if="boardError && date"
+          type="button"
+          @click="router.replace({ query: { ...route.query, boardDate: undefined } })"
+          >返回最新交易日</button
+        >
       </div>
       <template v-else-if="section === 'overview'">
-        <div class="subnav">
-          <button type="button" :aria-pressed="!compareIntraday" @click="compareIntraday = false"
-            >情绪总览</button
+        <div class="metric-grid">
+          <div
+            v-for="item in metrics"
+            :key="item.key"
+            class="metric"
+            :class="'metric--' + item.key"
+            :title="item.hint"
           >
-          <button type="button" :aria-pressed="compareIntraday" @click="compareIntraday = true"
-            >分时对比</button
-          >
-          <span v-if="board.previousDate" class="compare-date">上日 {{ board.previousDate }}</span>
-        </div>
-        <div v-if="compareIntraday" class="intraday">
-          <div class="subnav">
-            <button
-              v-for="(item, i) in intradayTabs"
-              :key="item.name"
-              :aria-pressed="i === intradayGroup"
-              @click="intradayGroup = i"
-              >{{ item.name }}</button
-            >
-          </div>
-          <div class="overview-body">
-            <LimitBoardMetricCurve
-              v-for="key in intradayTabs[intradayGroup].keys"
-              :key="key"
-              :metric-key="curveKeys[key]"
-              :label="metrics.find((m) => m.key === key)?.label || ''"
-              :curves="board.metricCurves?.[curveKeys[key]]"
-            />
-          </div>
-        </div>
-        <div v-else class="overview-body">
-          <div class="metric-grid">
-            <component
-              :is="curveKeys[item.key] ? 'button' : 'div'"
-              v-for="item in metrics"
-              :key="item.key"
-              class="metric"
-              :class="'metric--' + item.key"
-              :title="item.hint"
-              :type="curveKeys[item.key] ? 'button' : undefined"
-              :aria-pressed="curveKeys[item.key] ? activeMetric === item.key : undefined"
-              @click="curveKeys[item.key] && (activeMetric = item.key)"
-            >
-              <span class="metric-name"
-                >{{ item.label }}
-                <svg v-if="sparklines[item.key]" aria-hidden="true" viewBox="0 0 48 16">
-                  <polyline :points="sparklines[item.key]" />
-                </svg>
-              </span>
-              <div class="metric-today">
-                <strong>{{ formatValue(item.key, board.metrics[item.key]?.current) }}</strong>
-                <span
-                  v-if="direction(item.key)"
-                  :class="direction(item.key) > 0 ? 'rise' : 'fall'"
-                  :aria-label="direction(item.key) > 0 ? '较前日上升' : '较前日下降'"
-                  >{{ direction(item.key) > 0 ? '▲' : '▼' }}</span
-                >
-              </div>
-              <small :title="board.previousDate || undefined"
-                >上日 <b>{{ formatValue(item.key, board.metrics[item.key]?.previous) }}</b></small
+            <span class="metric-name">{{ item.label }}</span>
+            <div class="metric-today">
+              <strong>{{ formatValue(item.key, board.metrics[item.key]?.current) }}</strong>
+              <span
+                v-if="direction(item.key)"
+                :class="direction(item.key) > 0 ? 'rise' : 'fall'"
+                :aria-label="direction(item.key) > 0 ? '较前日上升' : '较前日下降'"
+                >{{ direction(item.key) > 0 ? '▲' : '▼' }}</span
               >
-            </component>
+            </div>
+            <small
+              v-if="board.metrics[item.key]?.previous != null"
+              :title="board.previousDate || undefined"
+              >上日 <b>{{ formatValue(item.key, board.metrics[item.key].previous) }}</b></small
+            >
           </div>
-          <LimitBoardMetricCurve
-            :metric-key="curveKeys[activeMetric]"
-            :label="metrics.find((m) => m.key === activeMetric)?.label || ''"
-            :curves="board.metricCurves?.[curveKeys[activeMetric]]"
-          />
         </div>
+        <details class="close-basis">
+          <summary
+            >{{ board.source }} · 昨日涨停样本 {{ board.promotionSample ?? '—' }} 只 ·
+            统计口径</summary
+          >
+          <p
+            >涨停、跌停、炸板和连板数沿用东方财富股票池。封板率和炸板率的分母为涨停与炸板家数之和。晋级率为当日连板家数除以昨日涨停池家数。</p
+          >
+        </details>
       </template>
     </section>
     <div v-if="board?.date && !boardBusy && !boardError" class="board-sections">
@@ -139,7 +116,7 @@
               @click="trend = i"
               >{{ view.label }}</button
             >
-            <span class="rt-muted">{{ board.history.length }} 个交易日</span>
+            <span class="rt-muted">{{ board.history.length }} 个交易日 · 点击走势查看当日名单</span>
           </div>
           <FinancingChart
             v-if="board.history.length > 1"
@@ -147,6 +124,8 @@
             :title="trends[trend].label"
             :rows="historyRows"
             :lines="trends[trend].lines"
+            pick-date
+            @pick="showPools"
             hide-ranges
             allow-table
             embedded
@@ -155,14 +134,6 @@
         </div>
         <TopicTable title="每日复盘" :rows="board.history" :columns="historyColumns" no-search />
       </div>
-      <BoardTopicPanel
-        v-if="section === 'lhb'"
-        v-model="billboardTable"
-        :date="board.date"
-        :dates="board.dates"
-        :refresh-key="refreshKey"
-        @date="changeDate"
-      />
       <div
         v-if="selection && ['sectors', 'ladder'].includes(section)"
         class="selection-strip"
@@ -233,7 +204,12 @@
           @kind="changeKind"
         />
       </section>
-      <LimitBoardStockDetail :stock="activeStock" :date="board.date" @close="activeStock = null" />
+      <LimitBoardStockDetail
+        :stock="activeStock"
+        :date="board.date"
+        :latest="board.date === board.dates[0]"
+        @close="activeStock = null"
+      />
     </div>
   </div>
 </template>
@@ -259,7 +235,6 @@
   import LimitBoardPools from './LimitBoardPools.vue';
   import LimitBoardLadder from './LimitBoardLadder.vue';
   import LimitBoardSectorStrength from './LimitBoardSectorStrength.vue';
-  import LimitBoardMetricCurve from './LimitBoardMetricCurve.vue';
   import LimitBoardStockDetail from './LimitBoardStockDetail.vue';
   import type {
     LimitBoard,
@@ -275,7 +250,6 @@
     router = useRouter();
   const billboardTable = shallowRef(tables[0]);
   const section = ref('overview'),
-    compareIntraday = ref(false),
     trend = ref(0);
   const mapping: Record<string, string> = {
     intraday: 'overview',
@@ -293,7 +267,6 @@
       const requested = String(tab || 'overview');
       section.value =
         sections.find(([key]) => key === requested)?.[0] || mapping[requested] || 'overview';
-      if (requested === 'intraday') compareIntraday.value = true;
       if (requested === 'seats') {
         billboardTable.value = tables.find((t) => t.key === 'buySeats') || tables[0];
       }
@@ -313,45 +286,27 @@
       query: { ...route.query, view: 'limit-board', section: key === 'overview' ? undefined : key },
     });
   }
-  const intradayGroup = ref(0);
-  const intradayTabs = [
-    { name: '涨跌与封板', keys: ['upLimit', 'downLimit', 'broken', 'sealRate'] },
-    { name: '连板与亏损', keys: ['consecutive', 'promotionRate', 'bigLoss', 'temperature'] },
-    { name: '广度与量能', keys: ['advances', 'declines', 'turnover'] },
-  ];
-  const activeMetric = ref('turnover');
-  const curveKeys: Record<string, string> = {
-    temperature: 'temp',
-    upLimit: 'zt',
-    downLimit: 'dt',
-    broken: 'zb',
-    consecutive: 'lb',
-    sealRate: 'fb',
-    promotionRate: 'lj',
-    bigLoss: 'dm',
-    advances: 'up',
-    declines: 'down',
-    turnover: 'pace',
-  };
   const metrics = [
-    { key: 'temperature', label: '情绪温度', hint: '收盘情绪评分' },
-    { key: 'upLimit', label: '涨停家数' },
+    { key: 'upLimit', label: '涨停家数', hint: '东方财富涨停池' },
     { key: 'downLimit', label: '跌停家数' },
     { key: 'broken', label: '炸板家数' },
+    { key: 'sealRate', label: '封板率' },
+    { key: 'breakRate', label: '炸板率' },
     { key: 'consecutive', label: '连板家数' },
     { key: 'highest', label: '最高板' },
-    { key: 'sealRate', label: '封板率', hint: '涨停 ÷（涨停 + 炸板）' },
-    {
-      key: 'promotionRate',
-      label: '晋级率',
-      hint: '两栏分别显示本日、上日的连板家数占上日涨停家数的比例',
-    },
-    { key: 'bigLoss', label: '大面家数', hint: '收盘跌幅达到或超过 9% 的股票数' },
-    { key: 'advances', label: '上涨家数' },
-    { key: 'declines', label: '下跌家数' },
-    { key: 'turnover', label: '大盘量能', hint: '沪深北成交额' },
+    { key: 'promotionRate', label: '晋级率', hint: '连板家数 ÷ 昨日涨停池家数' },
   ];
   const date = ref('');
+  watch(
+    () => [route.query.view, route.query.boardDate],
+    ([view, raw]) => {
+      if (view !== 'limit-board') return;
+      const day = typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : '';
+      if (day === date.value) return;
+      date.value = day;
+    },
+    { immediate: true },
+  );
   const board = shallowRef<LimitBoard | null>(null);
   const trends = [
     {
@@ -408,24 +363,6 @@
   const sessionIndex = computed(() => board.value?.dates.indexOf(board.value.date || '') ?? -1);
   const olderDay = computed(() => board.value?.dates[sessionIndex.value + 1]);
   const newerDay = computed(() => board.value?.dates[sessionIndex.value - 1]);
-  const sparklines = computed(() => {
-    const paths: Record<string, string> = {};
-    for (const [key, curve] of Object.entries(curveKeys)) {
-      const points = board.value?.metricCurves?.[curve]?.today;
-      if (!points || points.length < 2) continue;
-      const values = points.map((point) => point.value);
-      const min = Math.min(...values);
-      const range = Math.max(...values) - min;
-      paths[key] = values
-        .map((value, i) => {
-          const x = 1 + (i * 46) / (values.length - 1);
-          const y = range ? 14 - ((value - min) / range) * 12 : 8;
-          return x.toFixed(1) + ',' + y.toFixed(1);
-        })
-        .join(' ');
-    }
-    return paths;
-  });
   const activeStock = shallowRef<LimitStock | null>(null);
   const sectors = shallowRef<LimitSectors | null>(null);
   const kind = ref<SectorKind>('industry');
@@ -477,7 +414,7 @@
       });
       if (!req.signal.aborted) sectors.value = data;
     } catch {
-      if (!req.signal.aborted) sectorError.value = '板块行情读取失败';
+      if (!req.signal.aborted) sectorError.value = '暂无该日东方财富板块快照';
     } finally {
       if (!req.signal.aborted) sectorBusy.value = false;
     }
@@ -486,7 +423,11 @@
   let reload = false;
   watch(
     [date, () => props.refreshKey],
-    () => {
+    ([day], [last]) => {
+      if (day !== last) {
+        activeStock.value = null;
+        selection.value = null;
+      }
       if (visible.value) void loadBoard();
       else reload = true;
     },
@@ -518,11 +459,17 @@
     boardRequest?.abort();
     sectorRequest?.abort();
   });
+  function showPools(day: string) {
+    if (!board.value?.dates.includes(day)) return;
+    selection.value = null;
+    activeStock.value = null;
+    void router.push({ query: { ...route.query, boardDate: day, section: 'pools' } });
+  }
   function changeDate(day?: string) {
     if (!day || day === board.value?.date) return;
     activeStock.value = null;
     selection.value = null;
-    date.value = day;
+    void router.push({ query: { ...route.query, boardDate: day } });
   }
   function changeKind(next: SectorKind) {
     if (kind.value === next) return;
@@ -554,21 +501,6 @@
     if (chosen.kind === 'stock') {
       return new Set(stocks.filter((s) => s.sector === chosen.name).map((s) => s.code));
     }
-    const normalize = (name: string) =>
-      name
-        .replace(/[（(][^）)]*[）)]/g, '')
-        .replace(/板块指数|概念|板块|指数|题材|行业/g, '')
-        .replace(/[\s·・—_-]/g, '');
-    const key = normalize(chosen.name),
-      related = new Set<string>();
-    for (const stock of stocks) {
-      const label = normalize(stock.sector || '');
-      if (key && label === key) result.add(stock.code);
-      else if (key.length > 1 && label.length > 1 && (label.includes(key) || key.includes(label)))
-        related.add(stock.code);
-    }
-    if (result.size) return result;
-    if (related.size) return related;
     const row = chosen.row;
     const codes = row?.codes?.length
       ? row.codes
@@ -585,14 +517,21 @@
   }
   function formatValue(key: string, v: number | null | undefined) {
     if (v == null) return '—';
-    if (key === 'temperature') return Math.round(v) + '°C';
-    if (key === 'turnover')
-      return (v / 1e8).toLocaleString('zh-CN', { maximumFractionDigits: 0 }) + '亿';
-    if (key === 'promotionRate' || key === 'sealRate') return v.toFixed(1) + '%';
+    if (key.endsWith('Rate')) return v.toFixed(1) + '%';
     return v.toLocaleString('zh-CN') + (key === 'highest' ? '板' : '');
   }
 </script>
 <style scoped>
+  .close-basis {
+    margin-top: 10px;
+    color: var(--strategy-text-2, #53687c);
+    font-size: 12px;
+  }
+
+  .close-basis summary {
+    cursor: pointer;
+  }
+
   .limit-workspace,
   .board-sections {
     display: grid;
@@ -689,47 +628,6 @@
     gap: 10px;
   }
 
-  .subnav {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    padding-top: 12px;
-    border-top: 1px solid var(--board-line);
-    gap: 4px 8px;
-  }
-
-  .subnav button {
-    padding: 6px 11px;
-    border: 0;
-    border-radius: var(--strategy-radius-control);
-    background: none;
-    color: var(--strategy-text-2);
-    font-size: 13px;
-    cursor: pointer;
-  }
-
-  .subnav button:is(:hover, [aria-pressed='true']) {
-    background: var(--strategy-accent-soft);
-    color: var(--strategy-accent);
-    font-weight: 600;
-  }
-
-  .subnav .compare-date {
-    margin-left: auto;
-  }
-
-  .subnav + .overview-body {
-    margin-top: 14px;
-  }
-
-  .intraday .subnav {
-    margin: 8px 0 16px;
-  }
-
-  .intraday :deep(.metric-curve) {
-    min-height: 300px;
-  }
-
   .overview-head .board-switch {
     flex-wrap: wrap;
   }
@@ -791,16 +689,9 @@
     color: var(--strategy-accent);
   }
 
-  .overview-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr);
-    align-items: stretch;
-    gap: 22px;
-  }
-
   .metric-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(8, minmax(0, 1fr));
     overflow: hidden;
     border: 1px solid var(--board-line);
     border-radius: 10px;
@@ -821,21 +712,6 @@
     text-align: left;
   }
 
-  button.metric {
-    transition: background-color 140ms ease;
-    cursor: pointer;
-  }
-
-  button.metric:hover {
-    background: var(--strategy-surface-2);
-  }
-
-  button.metric[aria-pressed='true'] {
-    background: var(--strategy-accent-soft);
-    box-shadow: inset 0 -3px var(--strategy-accent);
-    color: var(--strategy-accent);
-  }
-
   .metric-name,
   .metric-today,
   .metric small {
@@ -849,26 +725,6 @@
     justify-content: space-between;
     color: var(--strategy-text-2);
     font-size: 13px;
-  }
-
-  .metric-name svg {
-    width: min(38%, 50px);
-    height: 16px;
-    stroke-width: 1.45;
-    stroke-linecap: round;
-    stroke: #87a4c9;
-    fill: none;
-    stroke-linejoin: round;
-  }
-
-  .metric[aria-pressed='true'] .metric-name,
-  .metric[aria-pressed='true'] strong {
-    color: var(--strategy-accent);
-  }
-
-  .metric[aria-pressed='true'] svg,
-  .metric:hover svg {
-    stroke: var(--strategy-accent);
   }
 
   .metric-today strong {
@@ -933,23 +789,8 @@
       padding: 9px 11px;
     }
 
-    .metric-name svg {
-      width: 34px;
-    }
-  }
-
-  @container board (max-width: 980px) {
-    .overview-body {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 16px;
-    }
-
     .metric-grid {
-      grid-template-columns: repeat(6, minmax(0, 1fr));
-    }
-
-    .metric-name svg {
-      width: min(36%, 48px);
+      grid-template-columns: repeat(4, minmax(0, 1fr));
     }
   }
 
@@ -973,14 +814,12 @@
       --board-pad: 12px;
     }
 
-    .compare-date,
-    .date-control label,
-    .metric-name svg {
+    .date-control label {
       display: none;
     }
 
     .metric-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .metric {

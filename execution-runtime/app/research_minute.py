@@ -1,8 +1,10 @@
-"""Observed minute aggregates; no invented ticks, gap filling or leg extrema subtraction."""
+"""Observed five-minute aggregates; no invented ticks, gap filling or leg extrema subtraction."""
 
 from decimal import Decimal, InvalidOperation
 from threading import RLock
 from typing import Any
+
+SAMPLE_MS = 300_000
 
 
 class MinuteHistory:
@@ -11,11 +13,10 @@ class MinuteHistory:
         self.buckets = {}
         self.latest = {}
         self.first_bucket = None
-        self.invalid_counts = {}
 
     def observe(self, stream, at_ms, source_ms, bid, ask, quality=()):
         with self.lock:
-            bucket = at_ms // 60000 * 60000
+            bucket = at_ms // SAMPLE_MS * SAMPLE_MS
             if self.first_bucket is None:
                 self.first_bucket = bucket
             try:
@@ -24,13 +25,12 @@ class MinuteHistory:
                     raise ValueError("invalid quote")
             except (ValueError, InvalidOperation):
                 self.latest.pop(stream, None)
-                key = (stream, bucket)
-                self.invalid_counts[key] = self.invalid_counts.get(key, 0) + 1
-                self._add("quote_minute", stream, bucket, at_ms, {}, ("numeric_invalid",))
                 return
-            quote = dict(at=at_ms, source=source_ms, bid=bid, ask=ask, quality=list(quality))
+            flags = list(quality)
+            if ask - bid > bid * Decimal("0.05"):
+                flags.append("wide_spread")
+            quote = dict(at=at_ms, source=source_ms, bid=bid, ask=ask, quality=flags)
             self.latest[stream] = quote
-            self._add("quote_minute", stream, bucket, at_ms, {"bid": bid, "ask": ask}, quality)
             for pair, left, right in (
                 ("funding-btc", "bybit:spot:BTCUSDT", "bybit:linear:BTCUSDT"),
                 ("cross-gold", "bybit:linear:XAUTUSDT", "mt5:XAUUSD"),
@@ -42,6 +42,8 @@ class MinuteHistory:
                 ):
                     continue
                 a, b = self.latest[left], self.latest[right]
+                if min(a["at"], b["at"]) < bucket:
+                    continue
                 flags = set(a["quality"] + b["quality"])
                 ages = [at_ms - q["at"] for q in (a, b)]
                 if min(ages) < 0 or max(ages) > 2000:
@@ -67,7 +69,7 @@ class MinuteHistory:
                 kind=kind,
                 entity=entity,
                 bucketStartMs=bucket,
-                intervalMs=60000,
+                intervalMs=SAMPLE_MS,
                 count=0,
                 firstObservedMs=at,
                 lastObservedMs=at,
@@ -80,9 +82,10 @@ class MinuteHistory:
         row["maxGapMs"] = max(row["maxGapMs"], at - row["lastObservedMs"])
         row["lastObservedMs"] = at
         row["count"] += 1
+        row["lastQuality"] = sorted(flags)
         row["quality"].update(flags)
         if bucket == self.first_bucket:
-            row["quality"].add("collector_partial_minute")
+            row["quality"].add("collector_partial_bucket")
         for metric, value in values.items():
             ohlc = row["values"].setdefault(
                 metric, dict(open=value, high=value, low=value, close=value)
@@ -93,7 +96,7 @@ class MinuteHistory:
         with self.lock:
             for key in sorted(self.buckets):
                 row = self.buckets[key]
-                if row["bucketStartMs"] + 62000 > now_ms:
+                if row["bucketStartMs"] + SAMPLE_MS + 2000 > now_ms:
                     continue
                 result: dict[str, Any] = dict(
                     row,
@@ -106,17 +109,12 @@ class MinuteHistory:
                 result["maxGapMs"] = max(
                     row["maxGapMs"],
                     row["firstObservedMs"] - row["bucketStartMs"],
-                    row["bucketStartMs"] + 60000 - row["lastObservedMs"],
+                    row["bucketStartMs"] + SAMPLE_MS - row["lastObservedMs"],
                 )
-                invalid_key = (row["entity"], row["bucketStartMs"])
-                result["invalidQuoteCount"] = self.invalid_counts.get(invalid_key, 0)
                 if row["entity"] == "funding-btc":
                     result["basisDefinition"] = "funding-spot-minus-perpetual.v1"
-                if result["invalidQuoteCount"]:
-                    result["quality"] = sorted(set(result["quality"] + ["numeric_invalid"]))
                 if result["maxGapMs"] > 2000:
                     result["quality"] = sorted(set(result["quality"] + ["observation_gap"]))
                 if emit(result) is False:
                     return
                 del self.buckets[key]
-                self.invalid_counts.pop(invalid_key, None)

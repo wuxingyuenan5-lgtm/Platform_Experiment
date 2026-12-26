@@ -91,14 +91,15 @@ test('audit badge drops obsolete requests, pauses off-screen and checks once whe
   );
   const { descriptor } = parse(fs.readFileSync(file, 'utf8'), { filename: file });
   const source = compileScript(descriptor, { id: 'audit-badge' }).content;
-  const user = vue.reactive({ getAuthentication: { session: { sessionId: 'first' } } });
-  const permissions = vue.reactive({ getPermCodeList: ['risk.read'] });
+  const user = vue.reactive({ getAuthentication: { session: { sessionId: 'first' }, permissions:['risk.read'] } });
+  const dashboardAudit = vue.shallowRef(null);
   const requests = [];
   const deps = {
     vue,
     '@/store/modules/user': { useUserStore: () => user },
-    '@/store/modules/permission': { usePermissionStore: () => permissions },
+    '@/access/userAccess': createLoader()('src/access/userAccess.ts'),
     '@/api/platform/dataAudit': {
+      dashboardAudit,
       getDataAuditSummary: () => {
         const pending = deferred();
         requests.push(pending);
@@ -138,15 +139,16 @@ test('audit badge drops obsolete requests, pauses off-screen and checks once whe
   assert.equal(requests.length, 0);
   visible(true);
   assert.equal(requests.length, 1);
-  permissions.getPermCodeList = [];
+  user.getAuthentication.permissions = [];
   await vue.nextTick();
-  permissions.getPermCodeList = ['risk.read'];
+  user.getAuthentication.permissions = ['risk.read'];
   await vue.nextTick();
   assert.equal(requests.length, 2);
   requests[1].resolve({ issueCount: 2, monitorStale: false });
   requests[0].resolve({ issueCount: 8, monitorStale: false });
   await vue.nextTick();
   assert.equal(state.count.value, 2);
+  assert.equal(dashboardAudit.value.issueCount, 2);
   assert.equal(timers.size, 1);
   visible(false);
   assert.equal(timers.size, 0);
@@ -161,6 +163,7 @@ test('audit badge drops obsolete requests, pauses off-screen and checks once whe
   user.getAuthentication.session.sessionId = 'other';
   await vue.nextTick();
   assert.equal(requests.length, 4);
+  assert.equal(dashboardAudit.value, null);
   assert.equal(state.count.value, 0);
   requests[2].reject(new Error('old failure'));
   await vue.nextTick();

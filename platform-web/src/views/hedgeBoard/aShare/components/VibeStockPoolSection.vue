@@ -41,223 +41,6 @@
           @focus-change="toggleFocus"
         />
       </template>
-      <div class="pool-grid">
-        <section class="sub-panel"
-          ><div class="sub-panel-head"
-            ><h3>行业 / 指数强弱</h3
-            ><select aria-label="指数排行周期" v-model="rankingPeriod"
-              ><option value="change">今日</option
-              ><option value="change_5d">5日</option
-              ><option value="change_20d">20日</option
-              ><option value="ytd">YTD</option></select
-            ></div
-          ><div class="rank-list"
-            ><div v-for="row in rankingRows" :key="row.code" class="rank-row"
-              ><span>{{ row.name }}</span
-              ><i
-                ><b
-                  :class="tone(row[rankingPeriod])"
-                  :style="{
-                    width: `${Math.min(
-                      100,
-                      (Math.abs(Number(row[rankingPeriod] || 0)) / rankingMax) * 100,
-                    )}%`,
-                  }"
-                ></b></i
-              ><strong :class="tone(row[rankingPeriod])">{{
-                formatPct(row[rankingPeriod])
-              }}</strong></div
-            ><div v-if="!rankingRows.length" class="empty">暂无数据</div></div
-          ></section
-        >
-        <section class="sub-panel"
-          ><h3>今日最强 / 最弱</h3
-          ><div class="leader-columns"
-            ><div
-              ><h4>最强</h4
-              ><button
-                v-for="row in leaders.today?.up || []"
-                :key="row.instrument_id"
-                type="button"
-                class="leader-row"
-                @click="openStockData(row.code)"
-                ><span>{{ row.name }}</span
-                ><small>{{ row.industry || '—' }}</small
-                ><b :class="tone(row.change)">{{ formatPct(row.change) }}</b></button
-              ></div
-            ><div
-              ><h4>最弱</h4
-              ><button
-                v-for="row in leaders.today?.down || []"
-                :key="row.instrument_id"
-                type="button"
-                class="leader-row"
-                @click="openStockData(row.code)"
-                ><span>{{ row.name }}</span
-                ><small>{{ row.industry || '—' }}</small
-                ><b :class="tone(row.change)">{{ formatPct(row.change) }}</b></button
-              ></div
-            ></div
-          ></section
-        >
-      </div>
-      <section class="leader-grid">
-        <section v-for="group in leaderGroups" :key="group.key" class="sub-panel leader-panel">
-          <h3>{{ group.label }}</h3>
-          <div class="leader-columns">
-            <div>
-              <h4>最强</h4>
-              <button
-                v-for="row in group.up"
-                :key="row.instrument_id"
-                type="button"
-                class="leader-row"
-                @click="openStockData(row.code)"
-              >
-                <span>{{ row.name }}</span
-                ><small>{{ row.industry || '—' }}</small
-                ><b :class="tone(row[group.field])">{{ formatPct(row[group.field]) }}</b>
-              </button>
-            </div>
-            <div>
-              <h4>最弱</h4>
-              <button
-                v-for="row in group.down"
-                :key="row.instrument_id"
-                type="button"
-                class="leader-row"
-                @click="openStockData(row.code)"
-              >
-                <span>{{ row.name }}</span
-                ><small>{{ row.industry || '—' }}</small
-                ><b :class="tone(row[group.field])">{{ formatPct(row[group.field]) }}</b>
-              </button>
-            </div>
-          </div>
-        </section>
-      </section>
-
-      <div ref="heavyVisualsRoot" class="heavy-visuals-anchor">
-        <template v-if="heavyVisualsReady">
-          <section class="sub-panel matrix-panel">
-            <div class="sub-panel-head">
-              <div class="matrix-heading"><span>STRENGTH MAP</span><h3>强弱矩阵</h3></div>
-              <div class="matrix-legend">
-                <span class="matrix-legend--leader">领涨 {{ matrixQuadrants.leader }}</span>
-                <span class="matrix-legend--improving">改善 {{ matrixQuadrants.improving }}</span>
-                <span class="matrix-legend--weakening">转弱 {{ matrixQuadrants.weakening }}</span>
-                <span class="matrix-legend--lagging">领跌 {{ matrixQuadrants.lagging }}</span>
-              </div>
-            </div>
-            <div v-if="matrixPoints.length" class="matrix-wrap">
-              <svg
-                ref="motionPlot"
-                viewBox="0 0 1000 420"
-                preserveAspectRatio="xMidYMid meet"
-                aria-label="股票池强弱矩阵"
-              >
-                <rect
-                  x="52"
-                  y="52"
-                  width="448"
-                  height="158"
-                  class="matrix-zone matrix-zone--improving"
-                />
-                <rect
-                  x="500"
-                  y="52"
-                  width="448"
-                  height="158"
-                  class="matrix-zone matrix-zone--leader"
-                />
-                <rect
-                  x="52"
-                  y="210"
-                  width="448"
-                  height="158"
-                  class="matrix-zone matrix-zone--lagging"
-                />
-                <rect
-                  x="500"
-                  y="210"
-                  width="448"
-                  height="158"
-                  class="matrix-zone matrix-zone--weakening"
-                />
-                <line
-                  :x1="52 + (matrixDomain.x / (2 * matrixDomain.x)) * 896"
-                  y1="0"
-                  :x2="52 + (matrixDomain.x / (2 * matrixDomain.x)) * 896"
-                  y2="420"
-                  class="matrix-axis"
-                />
-                <line
-                  x1="0"
-                  :y1="420 - 52 - (matrixDomain.y / (2 * matrixDomain.y)) * 316"
-                  x2="1000"
-                  :y2="420 - 52 - (matrixDomain.y / (2 * matrixDomain.y)) * 316"
-                  class="matrix-axis"
-                />
-                <text x="70" y="76" class="matrix-quadrant-label">改善</text>
-                <text x="930" y="76" text-anchor="end" class="matrix-quadrant-label">领涨</text>
-                <text x="70" y="348" class="matrix-quadrant-label">领跌</text>
-                <text x="930" y="348" text-anchor="end" class="matrix-quadrant-label">转弱</text>
-                <text x="500" y="414" text-anchor="middle" class="matrix-axis-label">
-                  20日涨幅 →
-                </text>
-                <text
-                  x="16"
-                  y="210"
-                  text-anchor="middle"
-                  class="matrix-axis-label"
-                  transform="rotate(-90 16 210)"
-                >
-                  今日涨幅 ↑
-                </text>
-                <g
-                  v-for="point in matrixPoints"
-                  :key="point.row.instrument_id"
-                  class="matrix-point"
-                  tabindex="0"
-                  role="button"
-                  :aria-label="`${point.row.name}，今日${formatPct(
-                    point.row.change,
-                  )}，20日${formatPct(point.row.change_20d)}`"
-                  @focus="matrixHoverId = point.row.instrument_id"
-                  @blur="matrixHoverId = null"
-                  @keydown.enter="openStockData(point.row.code)"
-                  :class="{ 'is-hover': matrixHoverId === point.row.instrument_id }"
-                  @mouseenter="matrixHoverId = point.row.instrument_id"
-                  @mouseleave="matrixHoverId = null"
-                  @click="openStockData(point.row.code)"
-                >
-                  <circle
-                    :cx="point.x"
-                    :cy="point.y"
-                    :r="point.radius"
-                    :class="
-                      point.positive ? 'is-positive' : point.negative ? 'is-negative' : 'is-mixed'
-                    "
-                  />
-                  <text
-                    v-if="matrixHoverId === point.row.instrument_id"
-                    :x="point.x + 8"
-                    :y="point.y - 8"
-                    class="matrix-label"
-                  >
-                    {{ point.row.name }} {{ formatPct(point.row.change) }}
-                  </text>
-                  <title>
-                    {{ point.row.name }} · {{ point.row.code || '—' }} · 今日
-                    {{ formatPct(point.row.change) }} · 20日 {{ formatPct(point.row.change_20d) }}
-                  </title>
-                </g>
-              </svg>
-            </div>
-            <div v-else class="empty">暂无数据</div>
-          </section>
-        </template>
-      </div>
       <div
         v-if="operationMessage && !directoryOpen"
         class="operation-message"
@@ -341,7 +124,13 @@
           ></div
         >
       </section>
-      <div v-if="stockTableOpen" id="a-share-stock-pool-table" class="table-shell"
+      <div
+        v-if="stockTableOpen"
+        id="a-share-stock-pool-table"
+        class="table-shell"
+        tabindex="0"
+        role="region"
+        aria-label="自选股与核心股票池明细"
         ><table
           ><thead
             ><tr
@@ -560,44 +349,267 @@
           ></table
         ></div
       >
-      <div v-if="visibleRows.length > renderedRows.length" class="table-more"
+      <div v-if="stockTableOpen && visibleRows.length > renderedRows.length" class="table-more"
         ><button type="button" class="toolbar" @click="visibleLimit += 50"
           >显示更多（剩余 {{ visibleRows.length - renderedRows.length }}）</button
         ></div
       >
-      <section v-if="heavyVisualsReady" class="sub-panel heat-panel heat-panel--bottom"
-        ><div class="sub-panel-head"
-          ><h3>股票池热力图</h3
-          ><select aria-label="热力图周期" v-model="heatPeriod"
-            ><option value="change">今日</option
-            ><option value="change_5d">5日</option
-            ><option value="change_20d">20日</option
-            ><option value="ytd">YTD</option></select
-          ></div
-        ><div class="heatmap"
-          ><button
-            v-for="tile in heatTiles"
-            :key="tile.instrument_id"
-            type="button"
-            class="heat-tile"
-            :class="[tile.size, { 'group-start': tile.groupStart }]"
-            :style="{
-              background: heatColor(tile.status === 'stale' ? null : tile[heatPeriod], heatMaxAbs),
-            }"
-            :title="`${tile.name} · ${tile.industry || '—'} · ${formatPct(tile[heatPeriod])}`"
-            @click="openStockData(tile.code)"
-            ><span>{{ tile.name }}</span
-            ><b>{{ formatPct(tile[heatPeriod]) }}</b
-            ><small>{{ tile.status === 'stale' ? '旧数据' : tile.industry }}</small></button
-          ><div v-if="!heatTiles.length" class="empty">暂无数据</div></div
-        ><div v-if="heatTiles.length" class="heat-legend"
-          ><div class="heat-legend-gradient"></div
-          ><div class="heat-legend-scale"
-            ><span>{{ formatPct(-heatMaxAbs) }}</span
-            ><span>0%</span><span>{{ formatPct(heatMaxAbs) }}</span></div
-          ></div
-        ></section
-      >
+      <details class="pool-analysis">
+        <summary>行业与个股排行 · 强弱矩阵 · 热力图</summary>
+        <div class="pool-grid">
+          <section class="sub-panel"
+            ><div class="sub-panel-head"
+              ><h3>行业 / 指数强弱</h3
+              ><select aria-label="指数排行周期" v-model="rankingPeriod"
+                ><option value="change">今日</option
+                ><option value="change_5d">5日</option
+                ><option value="change_20d">20日</option
+                ><option value="ytd">YTD</option></select
+              ></div
+            ><div class="rank-list"
+              ><div v-for="row in rankingRows" :key="row.code" class="rank-row"
+                ><span>{{ row.name }}</span
+                ><i
+                  ><b
+                    :class="tone(row[rankingPeriod])"
+                    :style="{
+                      width: `${Math.min(
+                        100,
+                        (Math.abs(Number(row[rankingPeriod] || 0)) / rankingMax) * 100,
+                      )}%`,
+                    }"
+                  ></b></i
+                ><strong :class="tone(row[rankingPeriod])">{{
+                  formatPct(row[rankingPeriod])
+                }}</strong></div
+              ><div v-if="!rankingRows.length" class="empty">暂无数据</div></div
+            ></section
+          >
+          <section class="sub-panel"
+            ><h3>今日最强 / 最弱</h3
+            ><div class="leader-columns"
+              ><div
+                ><h4>最强</h4
+                ><button
+                  v-for="row in leaders.today?.up || []"
+                  :key="row.instrument_id"
+                  type="button"
+                  class="leader-row"
+                  @click="openStockData(row.code)"
+                  ><span>{{ row.name }}</span
+                  ><small>{{ row.industry || '—' }}</small
+                  ><b :class="tone(row.change)">{{ formatPct(row.change) }}</b></button
+                ></div
+              ><div
+                ><h4>最弱</h4
+                ><button
+                  v-for="row in leaders.today?.down || []"
+                  :key="row.instrument_id"
+                  type="button"
+                  class="leader-row"
+                  @click="openStockData(row.code)"
+                  ><span>{{ row.name }}</span
+                  ><small>{{ row.industry || '—' }}</small
+                  ><b :class="tone(row.change)">{{ formatPct(row.change) }}</b></button
+                ></div
+              ></div
+            ></section
+          >
+        </div>
+        <section class="leader-grid">
+          <section v-for="group in leaderGroups" :key="group.key" class="sub-panel leader-panel">
+            <h3>{{ group.label }}</h3>
+            <div class="leader-columns">
+              <div>
+                <h4>最强</h4>
+                <button
+                  v-for="row in group.up"
+                  :key="row.instrument_id"
+                  type="button"
+                  class="leader-row"
+                  @click="openStockData(row.code)"
+                >
+                  <span>{{ row.name }}</span
+                  ><small>{{ row.industry || '—' }}</small
+                  ><b :class="tone(row[group.field])">{{ formatPct(row[group.field]) }}</b>
+                </button>
+              </div>
+              <div>
+                <h4>最弱</h4>
+                <button
+                  v-for="row in group.down"
+                  :key="row.instrument_id"
+                  type="button"
+                  class="leader-row"
+                  @click="openStockData(row.code)"
+                >
+                  <span>{{ row.name }}</span
+                  ><small>{{ row.industry || '—' }}</small
+                  ><b :class="tone(row[group.field])">{{ formatPct(row[group.field]) }}</b>
+                </button>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <div ref="heavyVisualsRoot" class="heavy-visuals-anchor">
+          <template v-if="heavyVisualsReady">
+            <section class="sub-panel matrix-panel">
+              <div class="sub-panel-head">
+                <div class="matrix-heading"><span>STRENGTH MAP</span><h3>强弱矩阵</h3></div>
+                <div class="matrix-legend">
+                  <span class="matrix-legend--leader">领涨 {{ matrixQuadrants.leader }}</span>
+                  <span class="matrix-legend--improving">改善 {{ matrixQuadrants.improving }}</span>
+                  <span class="matrix-legend--weakening">转弱 {{ matrixQuadrants.weakening }}</span>
+                  <span class="matrix-legend--lagging">领跌 {{ matrixQuadrants.lagging }}</span>
+                </div>
+              </div>
+              <div v-if="matrixPoints.length" class="matrix-wrap">
+                <svg
+                  ref="motionPlot"
+                  viewBox="0 0 1000 420"
+                  preserveAspectRatio="xMidYMid meet"
+                  aria-label="股票池强弱矩阵"
+                >
+                  <rect
+                    x="52"
+                    y="52"
+                    width="448"
+                    height="158"
+                    class="matrix-zone matrix-zone--improving"
+                  />
+                  <rect
+                    x="500"
+                    y="52"
+                    width="448"
+                    height="158"
+                    class="matrix-zone matrix-zone--leader"
+                  />
+                  <rect
+                    x="52"
+                    y="210"
+                    width="448"
+                    height="158"
+                    class="matrix-zone matrix-zone--lagging"
+                  />
+                  <rect
+                    x="500"
+                    y="210"
+                    width="448"
+                    height="158"
+                    class="matrix-zone matrix-zone--weakening"
+                  />
+                  <line
+                    :x1="52 + (matrixDomain.x / (2 * matrixDomain.x)) * 896"
+                    y1="0"
+                    :x2="52 + (matrixDomain.x / (2 * matrixDomain.x)) * 896"
+                    y2="420"
+                    class="matrix-axis"
+                  />
+                  <line
+                    x1="0"
+                    :y1="420 - 52 - (matrixDomain.y / (2 * matrixDomain.y)) * 316"
+                    x2="1000"
+                    :y2="420 - 52 - (matrixDomain.y / (2 * matrixDomain.y)) * 316"
+                    class="matrix-axis"
+                  />
+                  <text x="70" y="76" class="matrix-quadrant-label">改善</text>
+                  <text x="930" y="76" text-anchor="end" class="matrix-quadrant-label">领涨</text>
+                  <text x="70" y="348" class="matrix-quadrant-label">领跌</text>
+                  <text x="930" y="348" text-anchor="end" class="matrix-quadrant-label">转弱</text>
+                  <text x="500" y="414" text-anchor="middle" class="matrix-axis-label">
+                    20日涨幅 →
+                  </text>
+                  <text
+                    x="16"
+                    y="210"
+                    text-anchor="middle"
+                    class="matrix-axis-label"
+                    transform="rotate(-90 16 210)"
+                  >
+                    今日涨幅 ↑
+                  </text>
+                  <g
+                    v-for="point in matrixPoints"
+                    :key="point.row.instrument_id"
+                    class="matrix-point"
+                    tabindex="0"
+                    role="button"
+                    :aria-label="`${point.row.name}，今日${formatPct(
+                      point.row.change,
+                    )}，20日${formatPct(point.row.change_20d)}`"
+                    @focus="matrixHoverId = point.row.instrument_id"
+                    @blur="matrixHoverId = null"
+                    @keydown.enter="openStockData(point.row.code)"
+                    :class="{ 'is-hover': matrixHoverId === point.row.instrument_id }"
+                    @mouseenter="matrixHoverId = point.row.instrument_id"
+                    @mouseleave="matrixHoverId = null"
+                    @click="openStockData(point.row.code)"
+                  >
+                    <circle
+                      :cx="point.x"
+                      :cy="point.y"
+                      :r="point.radius"
+                      :class="
+                        point.positive ? 'is-positive' : point.negative ? 'is-negative' : 'is-mixed'
+                      "
+                    />
+                    <text
+                      v-if="matrixHoverId === point.row.instrument_id"
+                      :x="point.x + 8"
+                      :y="point.y - 8"
+                      class="matrix-label"
+                    >
+                      {{ point.row.name }} {{ formatPct(point.row.change) }}
+                    </text>
+                    <title>
+                      {{ point.row.name }} · {{ point.row.code || '—' }} · 今日
+                      {{ formatPct(point.row.change) }} · 20日 {{ formatPct(point.row.change_20d) }}
+                    </title>
+                  </g>
+                </svg>
+              </div>
+              <div v-else class="empty">暂无数据</div>
+            </section>
+          </template>
+        </div>
+        <section v-if="heavyVisualsReady" class="sub-panel heat-panel heat-panel--bottom"
+          ><div class="sub-panel-head"
+            ><h3>股票池热力图</h3
+            ><select aria-label="热力图周期" v-model="heatPeriod"
+              ><option value="change">今日</option
+              ><option value="change_5d">5日</option
+              ><option value="change_20d">20日</option
+              ><option value="ytd">YTD</option></select
+            ></div
+          ><div class="heatmap"
+            ><button
+              v-for="tile in heatTiles"
+              :key="tile.instrument_id"
+              type="button"
+              class="heat-tile"
+              :class="[tile.size, { 'group-start': tile.groupStart }]"
+              :style="{
+                background: heatColor(
+                  tile.status === 'stale' ? null : tile[heatPeriod],
+                  heatMaxAbs,
+                ),
+              }"
+              :title="`${tile.name} · ${tile.industry || '—'} · ${formatPct(tile[heatPeriod])}`"
+              @click="openStockData(tile.code)"
+              ><span>{{ tile.name }}</span
+              ><b>{{ formatPct(tile[heatPeriod]) }}</b
+              ><small>{{ tile.status === 'stale' ? '旧数据' : tile.industry }}</small></button
+            ><div v-if="!heatTiles.length" class="empty">暂无数据</div></div
+          ><div v-if="heatTiles.length" class="heat-legend"
+            ><div class="heat-legend-gradient"></div
+            ><div class="heat-legend-scale"
+              ><span>{{ formatPct(-heatMaxAbs) }}</span
+              ><span>0%</span><span>{{ formatPct(heatMaxAbs) }}</span></div
+            ></div
+          ></section
+        >
+      </details>
       <Modal
         v-model:open="editOpen"
         title="管理核心股票池"
@@ -661,7 +673,7 @@
   } = useStockPool();
   const directoryOpen = ref(false);
   const query = useResearchViewState('query', '');
-  const stockTableOpen = useResearchViewState('stockTableOpen', false);
+  const stockTableOpen = useResearchViewState('stockTableOpen', true);
   const filter = useResearchViewState('filter', '');
   const basketFilter = useResearchViewState('basketFilter', '');
   const sortKey = useResearchViewState<keyof Stock | null>('sortKey', null);
@@ -940,6 +952,7 @@
 
   .pool-head {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     gap: 14px;
   }
@@ -1617,10 +1630,46 @@
     flex: 1 1 280px;
   }
 
+  .pool-analysis {
+    margin-top: 14px;
+
+    summary {
+      padding: 8px 0;
+      color: var(--strategy-text-1);
+      font-weight: 600;
+      cursor: pointer;
+    }
+  }
+
   .table-shell {
+    max-height: clamp(260px, 52vh, 700px);
     overflow: auto;
+    scroll-padding: 42px 0 0 130px;
     border: 1px solid var(--strategy-border);
     border-radius: 10px;
+
+    th {
+      position: sticky;
+      z-index: 2;
+      top: 0;
+    }
+
+    td:first-child,
+    th:first-child {
+      position: sticky;
+      left: 0;
+      background: var(--strategy-surface);
+      box-shadow: 1px 0 var(--strategy-border);
+    }
+
+    td:first-child {
+      z-index: 1;
+    }
+
+    th:first-child {
+      z-index: 3;
+      background: var(--strategy-surface-2);
+    }
   }
 
   table {

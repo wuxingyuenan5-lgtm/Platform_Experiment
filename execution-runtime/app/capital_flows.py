@@ -7,6 +7,8 @@ from app.gateway_errors import GatewayConfigurationError
 
 
 def bybit_capital_flows(adapter, account_id, start_time, end_time):
+    from pybit.exceptions import InvalidRequestError
+
     uta = adapter._snapshot_pages(
         account_id,
         "get_transaction_log",
@@ -24,15 +26,23 @@ def bybit_capital_flows(adapter, account_id, start_time, end_time):
     }
     funding, cursors = [], set()
     for _ in range(100):
-        response = adapter._read_with_retry(
-            account_id,
-            lambda client: client._submit_request(
-                method="GET",
-                path=client.endpoint + "/v5/asset/fundinghistory",
-                query=query,
-                auth=True,
-            ),
-        )
+        try:
+            response = adapter._read_with_retry(
+                account_id,
+                lambda client: client._submit_request(
+                    method="GET",
+                    path=client.endpoint + "/v5/asset/fundinghistory",
+                    query=query,
+                    auth=True,
+                ),
+            )
+        except InvalidRequestError as exc:
+            if exc.status_code != 10005:
+                raise
+            # Never return the SDK request or treat missing permission as an empty window.
+            raise GatewayConfigurationError(
+                "bybit_funding_history_permission_denied_10005"
+            ) from None
         adapter._require_success(response, "Bybit funding history query failed")
         result = response.get("result") or {}
         funding.extend(result.get("list") or [])

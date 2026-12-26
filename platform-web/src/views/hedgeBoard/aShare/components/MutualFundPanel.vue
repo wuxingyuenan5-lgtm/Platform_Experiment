@@ -373,6 +373,7 @@
 </template>
 
 <script setup lang="ts">
+  import { useResearchViewState } from '../../composables/researchWorkspace';
   import {
     computed,
     defineAsyncComponent,
@@ -412,8 +413,8 @@
   const selectedPeriod = ref(''),
     selectedCode = ref(''),
     detailPeriod = ref('');
-  const fundSearch = ref(''),
-    stockSearch = ref(''),
+  const fundSearch = useResearchViewState('MutualFundPanel:fundSearch', ''),
+    stockSearch = useResearchViewState('MutualFundPanel:stockSearch', ''),
     industryMarket = ref('CN'),
     stockLimit = ref(20),
     fundLimit = ref(20);

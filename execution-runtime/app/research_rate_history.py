@@ -1,63 +1,99 @@
 """Bounded funding pagination; progress is saved only after capture fsync."""
 
 import json
-import os
 import time
+from decimal import Decimal
+
+from app.research_price_history import checkpoint, durable
 
 
-def capture_funding_history(client, spool, symbol, days):
+def _funding_page(client, spool, symbol, start, end, known):
+    request = {"category": "linear", "symbol": symbol, "limit": 200, "endTime": end}
+    if start is not None:
+        request["startTime"] = start
+    response = client.get_funding_rate_history(**request)
+    if response.get("retCode") != 0:
+        raise ValueError("funding history rejected")
+    rows = response["result"]["list"]
+    rates = {}
+    for row in rows:
+        stamp = int(row["fundingRateTimestamp"])
+        rate = row["fundingRate"]
+        if (
+            row["symbol"] != symbol
+            or not (start or 0) <= stamp <= end
+            or stamp in rates
+            or not Decimal(rate).is_finite()
+        ):
+            raise ValueError("unexpected settlement")
+        rates[stamp] = rate
+    changed = [r for r in rows if known.get(int(r["fundingRateTimestamp"])) != r["fundingRate"]]
+    if changed:
+        compact = dict(response, result=dict(response["result"], list=changed))
+        durable(
+            spool,
+            spool.capture(
+                "funding_settlements",
+                f"bybit:linear:{symbol}",
+                "public",
+                compact,
+                mode="backfill",
+                source_layer="rest_paginated",
+            ),
+        )
+    return rates
+
+
+def capture_funding_history(client, spool, symbol, days, *, expected=()):
+    """Check the last two settlements and resume after outages, including >200 periods."""
     path = spool.root / ("funding-" + symbol + ".json")
     state = json.loads(path.read_text()) if path.exists() else {}
-    now_ms = time.time_ns() // 1_000_000
-    floor = state.get("floor", now_ms - days * 86400000)
-    end = state.get("end", now_ms)
-    complete = state.get("complete", False)
-    for _ in range(1 if complete else 4):
-        arguments = {"category": "linear", "symbol": symbol, "limit": 200}
-        if not complete:
-            arguments.update(endTime=end, startTime=floor)
-        history = client.get_funding_rate_history(**arguments)
-        rows = history.get("result", {}).get("list", [])
-        if history.get("retCode") != 0:
-            raise ValueError("funding history rejected")
-        accepted = spool.capture(
-            "funding_settlements",
-            f"bybit:linear:{symbol}",
-            "public",
-            history,
-            mode="backfill",
-            source_layer="rest_paginated",
-        )
-        if not accepted:
-            return
-        deadline = time.monotonic() + 5
-        while spool.durable_sequence < accepted and not spool.error:
-            if time.monotonic() > deadline:
-                raise TimeoutError("funding capture is not durable")
-            time.sleep(0.02)
-        if spool.error:
-            raise OSError("funding capture paused")
-        if complete:
-            return
-        oldest = min((int(row["fundingRateTimestamp"]) for row in rows), default=floor)
-        finished = not rows or len(rows) < 200 or oldest <= floor
-        if oldest > end:
-            raise ValueError("funding pagination did not move backwards")
-        end = oldest - 1
-        temp = path.with_suffix(".pending")
-        with temp.open("w") as file:
-            file.write(json.dumps({"floor": floor, "end": end, "complete": finished}))
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temp, path)
-        if finished:
-            return
+    now = time.time_ns() // 1_000_000
+    floor = state.setdefault("floor", now - days * 86400000)
+    recent = {int(k): v for k, v in state.get("recent", {}).items()}
+    if not state.get("complete"):
+        for _ in range(4):
+            end = state.get("end", now)
+            page = _funding_page(client, spool, symbol, floor, end, {})
+            recent = dict(sorted((recent | page).items())[-2:])
+            oldest = min(page, default=floor)
+            state.update(end=oldest - 1, recent=recent, complete=len(page) < 200 or oldest <= floor)
+            checkpoint(path, state)
+            if state["complete"]:
+                break
+        if not state["complete"]:
+            return {"backfill": True}
+    # Pre-upgrade cursors only remember the oldest page. Establish the recent edge once.
+    if not recent:
+        recent = _funding_page(client, spool, symbol, None, now, {})
+        if not recent:
+            raise ValueError("empty funding history")
+        recent = dict(sorted(recent.items())[-2:])
+    start = min(recent)
+    due = {int(t) for t in expected if t <= now} | set(state.get("missing", []))
+    if due:
+        start = min(start, min(due))
+    # A full page is not evidence of the end of history. Page backwards to both anchors.
+    end = now
+    found = {}
+    while end >= start:
+        page = _funding_page(client, spool, symbol, start, end, recent)
+        found.update(page)
+        if len(page) < 200:
+            break
+        end = min(page) - 1
+    if not recent.keys() <= found.keys():
+        raise ValueError("missing settlement overlap")
+    missing = sorted(due - found.keys())
+    edge = dict(sorted(found.items())[-2:])
+    if edge != recent or "recent" not in state or missing != state.get("missing", []):
+        state.update(recent=edge, missing=missing)
+        checkpoint(path, state)
+    return {"through": max(found), "missing": missing}
 
 
 def capture_borrow_history(client, spool):
     """Archive the venue's fixed USDT VIP0 series, with no user balance fields."""
-    from app.research_price_history import checkpoint, durable
-
     path = spool.root / "borrow-usdt-vip0-history.json"
     state = json.loads(path.read_text()) if path.exists() else {}
     now_ms = time.time_ns() // 1_000_000
@@ -101,33 +137,66 @@ def capture_borrow_history(client, spool):
         start = end + 1
 
 
-def capture_daily_open_interest(client, spool, symbols):
-    """Refresh the official daily quantity series after the UTC day boundary."""
-    from app.research_price_history import checkpoint, durable
-
-    path = spool.root / "funding-daily-open-interest.json"
+def capture_hourly_open_interest(client, spool, symbol):
+    """Fetch native hourly snapshots, overlap one, and catch up in <=200-row windows."""
+    hour = 3_600_000
+    through = time.time_ns() // 1_000_000 // hour * hour
+    path = spool.root / f"open-interest-1h-{symbol}.json"
     state = json.loads(path.read_text()) if path.exists() else {}
-    day = (time.time_ns() // 1_000_000) // 86_400_000
-    if state.get("utcDay") == day:
-        return
-    for symbol in symbols:
+    start = state.get("through", through - 167 * hour)
+    if start >= through:
+        return start
+    while start < through:
+        end = min(through, start + 199 * hour)
         response = client.get_open_interest(
-            category="linear", symbol=symbol, intervalTime="1d", limit=7
+            category="linear",
+            symbol=symbol,
+            intervalTime="1h",
+            startTime=start,
+            endTime=end,
+            limit=200,
         )
         result = response.get("result", {})
         if response.get("retCode") != 0 or result.get("symbol") != symbol:
-            raise ValueError("daily open interest rejected")
-        rows = result["list"]
-        if rows:
+            raise ValueError("hourly open interest rejected")
+        values = {}
+        for row in result["list"]:
+            stamp = int(row["timestamp"])
+            size = Decimal(row["openInterest"])
+            if (
+                not start <= stamp <= end
+                or stamp % hour
+                or stamp in values
+                or not size.is_finite()
+                or size < 0
+            ):
+                raise ValueError("invalid hourly open interest")
+            values[stamp] = row
+        if not values or ("through" in state and start not in values):
+            raise ValueError("missing hourly open interest overlap")
+        last = max(values)
+        if len(values) != (last - min(values)) // hour + 1:
+            raise ValueError("hourly open interest gap")
+        changed = [
+            values[t]
+            for t in sorted(values)
+            if t != state.get("through") or values[t]["openInterest"] != state.get("value")
+        ]
+        if changed:
             durable(
                 spool,
                 spool.capture(
                     "funding_open_interest",
                     f"bybit:linear:{symbol}",
                     "public",
-                    {"symbol": symbol, "rows": rows},
+                    {"symbol": symbol, "rows": changed, "intervalMs": hour},
                     mode="backfill",
-                    source_layer="rest_daily_open_interest",
+                    source_layer="rest_hourly_open_interest",
                 ),
             )
-    checkpoint(path, {"utcDay": day})
+            state = {"through": last, "value": values[last]["openInterest"]}
+            checkpoint(path, state)
+        if last < end:
+            raise ValueError("hourly open interest not yet published")
+        start = last
+    return start

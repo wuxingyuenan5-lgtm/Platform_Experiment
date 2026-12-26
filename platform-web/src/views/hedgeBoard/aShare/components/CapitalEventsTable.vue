@@ -95,6 +95,7 @@
   </ChartExpand>
 </template>
 <script setup lang="ts">
+  import { useResearchViewState } from '../../composables/researchWorkspace';
   import { computed, ref, watch } from 'vue';
   import type { CapitalRow, CapitalSource } from '@/api/platform/aShareCapital';
   import ChartExpand from '../../components/ChartExpand.vue';
@@ -109,7 +110,7 @@
   const showOverview = ref(false);
   const effectiveKey = computed(() => tableKey.value);
   const tableSource = computed(() => props.sources[effectiveKey.value]);
-  const query = ref(''),
+  const query = useResearchViewState('CapitalEventsTable:query' + props.sourceKeys.join(','), ''),
     direction = ref(''),
     unlockRange = ref(30),
     page = ref(1);

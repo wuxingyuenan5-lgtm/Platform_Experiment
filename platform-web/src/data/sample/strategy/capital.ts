@@ -477,13 +477,13 @@ export const strategyCapitalProfiles = {
         label: '账户净值',
         value: '1,582,406.22',
         unit: 'USD',
-        note: '抄底组合账户',
+        note: '贝塔组合账户',
         tone: 'neutral',
       },
       {
         label: '累计收益',
         value: '+128,950.40 (+8.88%)',
-        note: '波段抄底累计结果',
+        note: '贝塔累计结果',
         tone: 'positive',
       },
       {
@@ -534,7 +534,7 @@ export const strategyCapitalProfiles = {
       { label: '保护单覆盖', value: '67%', note: '仍需补齐尾部保护', tone: 'negative' },
     ],
     curve: {
-      title: '抄底策略账户净值曲线',
+      title: '贝塔策略账户净值曲线',
       subtitle: '统一保留净值与回撤，观察补仓与止盈节奏。',
       metricOptions: [
         { key: 'account', label: '账户净值' },

@@ -25,6 +25,7 @@ dev = [
   "ruff>=0.12,<1.0",
 ]
 crypto = [
+  "pywin32==312; sys_platform == 'win32'",
   "pybit>=5.17,<6.0",
   "ccxt==4.5.78",
 ]
@@ -33,6 +34,7 @@ mt5 = [
   "psutil==7.2.2; sys_platform == 'win32'",
 ]
 all-gateways = [
+  "pywin32==312; sys_platform == 'win32'",
   "pybit>=5.17,<6.0",
   "ccxt==4.5.78",
   "MetaTrader5>=5.0,<6.0",

@@ -1,10 +1,66 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const createLoader = require('./load-strategy-module.cjs');
+
 const load = createLoader({ '@/data/sample/strategy': { strategyPnlProfiles: {} } });
 const { financialProfile, buildPositionDistribution } = load(
   'src/views/strategy/management/composables/strategyFinancialPresentation.ts',
 );
+
+test('funding group refresh ignores late success and failure and isolates sessions', async () => {
+  const vue = require('vue');
+  const pending = [];
+  const loader = createLoader({
+    '@/api/platform/fundingWorkspace': {
+      getFundingPositionGroups: (scope, signal) =>
+        new Promise((resolve, reject) => pending.push({ scope, signal, resolve, reject })),
+    },
+  });
+  const { strategyQueryClient, setStrategyQuerySession } = loader(
+    'src/api/platform/strategyQueries.ts',
+  );
+  // This test explicitly disposes its cache. Do not keep Node alive on GC timers.
+  strategyQueryClient.setQueryDefaults(['strategy'], { gcTime: Infinity });
+  const scope = vue.effectScope();
+  const state = scope.run(() =>
+    loader(
+      'src/views/strategy/management/composables/useActiveFundingGroups.ts',
+    ).useActiveFundingGroups(),
+  );
+  try {
+    const initial = state.refreshFundingGroups();
+    const duplicate = state.refreshFundingGroups();
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].scope, 'active');
+    pending.shift().resolve([{ instructionId: 'initial' }]);
+    await Promise.all([initial, duplicate]);
+    for (const fail of [false, true]) {
+      const old = state.refreshFundingGroups();
+      const current = state.refreshFundingGroups();
+      const [first, second] = pending.splice(0);
+      assert.equal(first.signal.aborted, true);
+      second.resolve([{ instructionId: 'new' }]);
+      await current;
+      if (fail) first.reject(new Error('late failure'));
+      else first.resolve([{ instructionId: 'old' }]);
+      await old;
+      assert.equal(state.fundingGroups.value[0].instructionId, 'new');
+      assert.equal(state.fundingGroupsLoaded.value, true);
+      assert.equal(state.fundingGroupsError.value, '');
+    }
+    const failed = state.refreshFundingGroups();
+    pending.shift().reject(new Error('current failure'));
+    await failed;
+    assert.equal(state.fundingGroupsLoaded.value, false);
+    assert.match(state.fundingGroupsError.value, /暂不可用/);
+    setStrategyQuerySession('next');
+    await vue.nextTick();
+    assert.deepEqual(state.fundingGroups.value, []);
+  } finally {
+    scope.stop();
+    strategyQueryClient.clear();
+  }
+});
 
 test('Cross overview uses strategy returns and never sums across missing valuation days', () => {
   const finance = { currency: 'USD', issues: [], timeline: [] };
@@ -88,6 +144,59 @@ test('a position without valuation is unknown, not a balanced hedge', () => {
   assert.equal(result.emptyMessage, '持仓暂无可比名义价值');
 });
 
+test('Beta ignores a late response from the previous account and rejects a wrong account', async () => {
+  const vue = require('vue');
+  const selected = vue.ref('first');
+  let finishFirst;
+  const first = new Promise((resolve) => {
+    finishFirst = resolve;
+  });
+  function snapshot(id) {
+    return {
+      accountId: id,
+      snapshotScope: 'account',
+      positions: [{ symbol: id, netQuantity: '1' }],
+      orders: [],
+      fills: [],
+      equityHistory: [],
+      dailyPnl: [],
+      syncStatus: 'ready',
+    };
+  }
+  const loader = createLoader({
+    '@/data/sample/strategy': { strategyPnlProfiles: {} },
+    '@/api/platform/trading': {
+      getStrategyAccountSnapshot: async (_, id) => (id === 'first' ? first : snapshot('second')),
+    },
+  });
+  const scope = vue.effectScope();
+  const state = scope.run(() =>
+    loader(
+      'src/views/strategy/management/composables/useStrategyAccountSnapshots.ts',
+    ).useStrategyAccountSnapshots(vue.computed(() => selected.value)),
+  );
+  const rows = () => state.orderProfiles.value.dip.tables.positions.rows;
+  try {
+    const late = state.refresh('dip', 'orders');
+    selected.value = 'second';
+    await state.refresh('dip', 'orders');
+    await vue.nextTick();
+    assert.equal(rows()[0].instrumentId, 'second');
+    finishFirst(snapshot('first'));
+    await late;
+    await vue.nextTick();
+    assert.equal(rows()[0].instrumentId, 'second');
+    selected.value = 'unexpected';
+    await state.refresh('dip', 'orders');
+    await vue.nextTick();
+    assert.deepEqual(rows(), []);
+    assert.ok(state.errors.value.dip);
+  } finally {
+    scope.stop();
+    loader('src/api/platform/strategyQueries.ts').strategyQueryClient.clear();
+  }
+});
+
 test('current snapshot remains empty even when full historical finance still has positions', async () => {
   const vue = require('vue');
   const loader = createLoader({
@@ -119,7 +228,7 @@ test('current snapshot remains empty even when full historical finance still has
   const state = scope.run(() =>
     loader(
       'src/views/strategy/management/composables/useStrategyAccountSnapshots.ts',
-    ).useStrategyAccountSnapshots(),
+    ).useStrategyAccountSnapshots(vue.computed(() => undefined)),
   );
   try {
     await state.refresh('shortLineTraderL', 'pnl');

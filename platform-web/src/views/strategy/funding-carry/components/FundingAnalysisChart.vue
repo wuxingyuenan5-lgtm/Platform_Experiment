@@ -15,19 +15,16 @@
       <slot name="panel-controls" :index="index"></slot>
     </div>
     <div ref="surface" class="funding-chart-surface" role="img" :aria-label="label"></div>
-    <SpreadRateAxis ref="rateAxis" name="基差率" reference-label="最近配对现货收盘价" />
   </div>
 </template>
 
 <script setup lang="ts">
   import { computed, ref, watch } from 'vue';
   import type { CustomSeriesOption, EChartsOption, LineSeriesOption } from 'echarts';
-  import type { EChartsType } from 'echarts/core';
   import { CustomChart } from 'echarts/charts';
   import { useECharts } from '@/hooks/web/useECharts';
   import echarts from '@/utils/lib/echarts';
   import { spreadBollinger } from '../../spread-carry/components/spreadBollinger';
-  import SpreadRateAxis from '../../shared/SpreadRateAxis.vue';
 
   echarts.use([CustomChart]);
   type Series = {
@@ -38,6 +35,7 @@
     secondary?: boolean;
     bucketMs?: number;
     width?: number;
+    rates?: Map<number, number>;
   };
   type Bollinger = { enabled: boolean; period: number; multiplier: number };
   type Panel = {
@@ -46,7 +44,6 @@
     series: Series[];
     note?: string;
     bollinger?: Bollinger;
-    basisRateReference?: number;
   };
 
   const props = withDefaults(
@@ -54,7 +51,6 @@
       label: string;
       unit: string;
       secondaryUnit?: string;
-      basisRateReference?: number;
       bollinger?: Bollinger;
       lowerPanels?: Panel[];
       bucketMs: number;
@@ -76,20 +72,6 @@
     showMinLabel: false,
     showMaxLabel: false,
   };
-  const rightAxisReference = computed(() => {
-    const references = [
-      props.basisRateReference,
-      ...props.lowerPanels.map((panel) => panel.basisRateReference),
-    ];
-    const gridIndex = references.findIndex((value) => value !== undefined && value > 0);
-    return gridIndex < 0 ? undefined : { gridIndex, spot: references[gridIndex]! };
-  });
-  const rateAxis = ref<InstanceType<typeof SpreadRateAxis>>();
-  function syncRateAxis(chart: EChartsType) {
-    const gridIndex = rightAxisReference.value?.gridIndex ?? 0;
-    const yAxisIndex = gridIndex ? gridIndex + Number(!!props.secondaryUnit) : 0;
-    rateAxis.value?.sync(chart, gridIndex, yAxisIndex, rightAxisReference.value?.spot);
-  }
 
   function readingAt(points: Series['points'], at: number) {
     let first = 0;
@@ -102,7 +84,7 @@
     return points[first]?.[0] === at ? points[first][1] : undefined;
   }
   const surface = ref<HTMLDivElement>() as import('vue').Ref<HTMLDivElement>;
-  const { getInstance, setOptions } = useECharts(surface, 'default', syncRateAxis);
+  const { getInstance, setOptions } = useECharts(surface, 'default');
 
   function bandSeries(
     source: Series,
@@ -160,7 +142,7 @@
 
   const options = computed<EChartsOption>(() => {
     const stacked = props.lowerPanels.length > 0;
-    const exactTooltip = stacked || !!props.bollinger;
+    const exactTooltip = stacked || !!props.bollinger || props.series.some((item) => item.rates);
     const groups = [props.series, ...props.lowerPanels.map((item) => item.series)];
     const indicators = [props.bollinger, ...props.lowerPanels.map((item) => item.bollinger)];
     const series: (LineSeriesOption | CustomSeriesOption)[] = groups.flatMap((items, gridIndex) =>
@@ -266,11 +248,17 @@
               const reading = Array.isArray(parameters) ? parameters[0] : parameters;
               const at = Number(reading && 'axisValue' in reading ? reading.axisValue : NaN);
               if (!Number.isFinite(at)) return '';
-              const observed = streams.flatMap(({ points, name, bars }) => {
+              const observed = streams.flatMap(({ points, name, bars, rates }) => {
                 const value = readingAt(points, at);
+                const rate = rates?.get(at);
                 return value === undefined
                   ? []
-                  : [`${name}  ${numberFormat.format(value)}${bars ? '%' : ''}`];
+                  : [
+                      `${name}  ${numberFormat.format(value)}${bars ? '%' : ''}`,
+                      ...(rates
+                        ? [`基差率  ${rate === undefined ? '—' : rate.toFixed(4) + '%'}`]
+                        : []),
+                    ];
               });
               return [clock.format(at), ...observed].join('\n');
             },
@@ -298,7 +286,7 @@
         : {
             top: 55,
             left: 12,
-            right: rightAxisReference.value ? 76 : 12,
+            right: 12,
             bottom: 43,
             containLabel: true,
           },

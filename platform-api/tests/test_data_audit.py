@@ -14,6 +14,35 @@ def store():
     audit.ensure_alert_schema()
 
 
+def test_paused_account_retires_sync_alert_without_claiming_recovery(store):
+    now = datetime.now(UTC)
+    account = "account_mt5_short_term_a"
+    key = "account." + account
+    with connection() as db:
+        db.execute(
+            "INSERT INTO account_sync_status(account_id,status,error_code,updated_at) "
+            "VALUES (?, 'credential_unavailable', 'mt5_authorization_failed', ?)",
+            (account, now.isoformat()),
+        )
+
+    def observe():
+        item = next(check for check in audit.inspect_database(now) if check["key"] == key)
+        audit.persist_report([item], now)
+        return item["status"]
+
+    assert observe() == "error"
+    with connection() as db:
+        db.execute("UPDATE accounts SET status='paused' WHERE id=?", (account,))
+    assert observe() == "info"
+    with connection() as db:
+        row = db.execute(
+            "SELECT status,resolution_reason FROM operational_alerts WHERE subject_id=?", (key,)
+        ).fetchone()
+        assert row["status"] == "closed" and "暂停" in row["resolution_reason"]
+        db.execute("UPDATE accounts SET status='active' WHERE id=?", (account,))
+    assert observe() == "error"
+
+
 def test_freshness_requires_timezone_and_detects_stopped_and_future_data():
     now = datetime.now(UTC)
     for timestamp in [
@@ -79,6 +108,29 @@ def test_a_share_archive_audit_keeps_instrument_identities_and_conflicts_visible
         assert item["evidence"]["conflicts"] == 1
 
 
+def test_market_audit_distinguishes_live_quote_and_missing_close():
+    crypto = dict(
+        id="crypto-a",
+        name="crypto-a",
+        symbol="A-USD",
+        observationDate="2026-12-20",
+        qualityFlags=["latest_utc_daily_close_missing"],
+    )
+    evidence, message = audit._affected_market_row(crypto, "2026-12-20T08:01:00+08:00")
+    assert evidence["missingCloseDate"] == "2026-12-19"
+    assert "A-USD" in message and "2026-12-19" in message
+    row = dict(
+        name="IMOEX",
+        priceKind="intraday",
+        observationDate="2026-11-23",
+        qualityFlags=["official_history_closes"],
+        history=[{"date": "2026-11-20"}],
+    )
+    evidence, message = audit._affected_market_row(row, None)
+    assert evidence["lastCloseDate"] == "2026-11-20"
+    assert "2026-11-23" in message and "2026-11-20" in message
+
+
 def test_alert_dedup_recovery_reopen_and_restart_read(store):
     now = datetime.now(UTC)
     item = audit.check("x", "test", "test", "error", "stopped")
@@ -87,10 +139,14 @@ def test_alert_dedup_recovery_reopen_and_restart_read(store):
     report = audit.read_report()
     assert len(report["alerts"]) == 1
     assert report["alerts"][0]["occurrence_count"] == 2
+    assert report["checks"][0]["evidence"]["unresolvedSince"] == now.isoformat()
     audit.persist_report([audit.check("x", "test", "test")], now + timedelta(seconds=2))
     assert audit.read_report()["alerts"][0]["status"] == "closed"
     audit.persist_report([item], now + timedelta(seconds=3))
     assert audit.read_report()["alerts"][0]["status"] == "open"
+    assert audit.read_report()["checks"][0]["evidence"]["unresolvedSince"] == (
+        now + timedelta(seconds=3)
+    ).isoformat()
 
 
 def test_auditor_stall_is_not_healthy(store):
@@ -249,7 +305,8 @@ def test_header_summary_keeps_counts_and_staleness_without_detailed_report(store
     full = audit.read_report()
     small = audit.read_report(summary_only=True)
     assert small == {
-        key: full[key] for key in ("checkedAt", "summary", "monitorStale", "issueCount")
+        key: full[key] for key in ("checkedAt", "summary", "monitorStale", "issueCount",
+                                    "highestIssuePriority", "highestIssueCount")
     }
     assert small["issueCount"] == 1
     assert small["summary"]["error"] == 1 and small["monitorStale"] is True
@@ -537,3 +594,15 @@ def test_startup_audit_preserves_persisted_cadence(store):
         )
     assert audit._startup_audit_delay(now) == 255
     assert audit._startup_audit_delay(now + timedelta(minutes=5)) == 15
+
+
+def test_strategy_cadence_audit_separates_hourly_and_daily():
+    now = datetime.now(UTC)
+    def status(source, minutes):
+        entry = {"status": "received", "lastReceivedAt": (now-timedelta(minutes=minutes)).isoformat()}
+        return audit.source_check(source, entry, now)["status"]
+    assert status("bybit:scan", 16) == "error"
+    assert status("bybit:rates:BTCUSDT", 61) == "healthy"
+    assert status("bybit:borrow", 121) == "error"
+    assert status("history:spot:BTCUSDT:trade:1d", 1500) == "healthy"
+    assert status("bybit:daily_review", 1561) == "error"

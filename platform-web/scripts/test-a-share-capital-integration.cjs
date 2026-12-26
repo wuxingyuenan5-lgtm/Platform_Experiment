@@ -34,6 +34,40 @@ const flush = async () => {
   await new Promise(setImmediate);
 };
 
+test('ETF summary separates missing releases, partial coverage and refresh errors', async () => {
+  const scope = vue.effectScope();
+  const etf = {
+    status: 'partial', date: '2026-12-18', partialDates: ['2026-12-21'],
+    flow1Yi: '127.2096031', coveredCount: 221, basketCount: 221,
+  };
+  const panel = component('CapitalPanel.vue', {
+    'vue-router': {
+      useRoute: () => ({ query: { view: 'capital', section: 'etf' } }),
+      useRouter: () => ({}),
+    },
+    '@/api/platform/aShareCapital': {
+      getAShareCapital: async () => ({ asOf: '2026-12-21', broadEtf: etf }),
+    },
+  });
+  try {
+    const state = scope.run(() => panel.setup({ refreshKey: 0 }, { expose() {}, emit() {} }));
+    await flush();
+    assert.equal(state.etfState.value, '2026-12-21 待齐');
+    const change = (fields) => {
+      state.data.value = { ...state.data.value, broadEtf: { ...etf, ...fields } };
+      return state.etfState.value;
+    };
+    assert.equal(change({ date: '2026-12-21', coveredCount: 100 }), '部分覆盖 100/221只');
+    assert.equal(change({ date: '2026-12-21', partialDates: [] }), '宽基已齐');
+    assert.equal(change({ date: '2026-12-21', partialDates: ['2026-12-17'] }), '宽基已齐');
+    assert.equal(change({ status: 'error' }), '更新异常 · 保留历史');
+    assert.equal(change({ flow1Yi: null }), '暂无数据');
+    assert.equal(change({ flow1Yi: '0', status: 'ready', partialDates: [] }), '宽基估算');
+  } finally {
+    scope.stop();
+  }
+});
+
 test('capital API failure does not block domestic sections and tabs preserve the route query', async () => {
   const route = vue.reactive({
     query: { view: 'capital', section: 'derivatives', retained: 'yes' },

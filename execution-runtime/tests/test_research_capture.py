@@ -100,7 +100,7 @@ def test_public_native_callback_precedes_sdk_book_rewrite(monkeypatch):
     assert len(sockets) == 2
 
 
-def test_research_quotes_sample_once_per_minute_and_ticker_deltas_merge(monkeypatch):
+def test_quotes_are_memory_only_and_ticker_deltas_merge(monkeypatch):
     from types import SimpleNamespace
 
     from app import research_market_capture as module
@@ -125,11 +125,8 @@ def test_research_quotes_sample_once_per_minute_and_ticker_deltas_merge(monkeypa
         capture._capture_bybit(
             "bybit_message", "bybit:linear:orderbook.1.BTCUSDT", "public", quote, source_ms=123
         )
-    assert len(saved) == 1
-    assert saved[0][0][0] == "quote_sample"
-    assert saved[0][0][3]["samplingIntervalMs"] == 60000
-    assert saved[0][0][3]["bid"] == "100.00000000001"
-    assert "data" not in saved[0][0][3]
+    assert not saved
+    assert capture.minute_history.latest["bybit:linear:BTCUSDT"]["bid"].is_finite()
     ticker = {
         "topic": "tickers.BTCUSDT",
         "type": "snapshot",
@@ -140,30 +137,28 @@ def test_research_quotes_sample_once_per_minute_and_ticker_deltas_merge(monkeypa
     capture._capture_bybit(
         "bybit_message", stream, "public", dict(ticker, type="delta", data={"fundingRate": "0.002"})
     )
-    assert len(saved) == 2
-    Clock.stamp = Clock.stamp.replace(minute=1)
+    assert len(saved) == 1
+    Clock.stamp = Clock.stamp.replace(minute=4)
     capture._capture_bybit(
         "bybit_message", stream, "public", dict(ticker, type="delta", data={"markPrice": "102"})
     )
     assert saved[-1][0][3]["data"]["fundingRate"] == "0.002"
     assert saved[-1][0][3]["data"]["markPrice"] == "102"
     capture._capture_bybit("bybit_message", "bybit:linear:orderbook.1.BTCUSDT", "public", quote)
-    assert len(saved) == 4
+    assert len(saved) == 2
+    assert all(e[0][0]=="bybit_message" for e in saved)
 
 
-def test_minute_tick_sampling_preserves_identity_and_native_count():
-    from app.research_market_capture import project_scan_fields, sample_ticks
+def test_fee_sample_has_mid_only_and_scan_is_compact():
+    from app.research_market_capture import project_scan_fields, fee_sample
 
-    ticks = [
-        {"time_msc": "60001", "bid": "1"},
-        {"time_msc": "60002", "bid": "2"},
-        {"time_msc": "180001", "bid": "3"},
-    ]
-    batch = {"ticks": ticks, "account": "fixed", "server": "broker", "symbol": "XAUUSD.s"}
-    sampled = sample_ticks(batch, 60000)
-    assert sampled["ticks"] == ticks[1:]
-    assert sampled["nativeTickCount"] == 3 and batch["ticks"] == ticks
-    assert sampled["account"] == "fixed" and sampled["symbol"] == "XAUUSD.s"
+    tick = {"time_msc":"180001", "bid":"3300.1","ask":"3300.3"}
+    batch = {"ticks":[tick], "server":"broker", "symbol":"XAUUSD.s",
+             "specification":{"swap_long":"0.01","bid":"unwanted"}}
+    sampled = fee_sample(batch,{"methodVersion":"test"})
+    assert sampled["referencePrice"] == "3300.2" and sampled["nativeTimeMs"]=="180001"
+    assert sampled["specification"]=={"swap_long":"0.01"}
+    assert not {"bid","ask","ticks"}.intersection(sampled)
     response = {
         "retCode": 0,
         "time": 123,
@@ -565,3 +560,117 @@ def test_daily_spot_history_uses_own_cursor_closed_days_and_no_repeat(tmp_path):
         assert (tmp_path / f"price-spot-{symbol}-trade-1d.json").exists()
     assert events[0][1] == "bybit:spot:BTCUSDT:trade:1d"
     assert events[0][3]["intervalMs"] == str(day)
+
+def test_research_cadence_keeps_basis_and_predecision_slot():
+    from app.research_market_capture import ResearchCapture, next_slot
+
+    streams = ResearchCapture(None, None)._price_streams()
+    assert len(streams) == len(set(streams)) == 31
+    assert {s[3] for s in streams} == {"5", "D"}
+    assert ("spot", "BTCUSDT", "trade", "5", 2) in streams
+    assert ("linear", "BTCUSDT", "trade", "5", 2) in streams
+    assert ("linear", "XAUTUSDT", "trade", "5", 2) in streams
+    assert next_slot(272, 300, 30) == 330
+    assert next_slot(301, 3600, 300) == 3900
+
+
+def test_settlement_overlap_retries_and_no_duplicate_page(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from app import research_rate_history as rates
+
+    path = tmp_path / "funding-BTCUSDT.json"
+    path.write_text(json.dumps({"complete": True, "recent": {"10":"0", "20":"0.01"}}))
+    data = {10:"0", 20:"0.01"}
+    events, requests = [], []
+    def fetch(**kwargs):
+        requests.append(kwargs)
+        return {"retCode":0,"result":{"list":[
+            {"symbol":"BTCUSDT","fundingRateTimestamp":str(t),"fundingRate":value}
+            for t,value in sorted(data.items(), reverse=True)
+            if kwargs["startTime"] <= t <= kwargs["endTime"]][:200]}}
+    monkeypatch.setattr(rates.time, "time_ns", lambda: 1000*1000000)
+    spool = SimpleNamespace(root=tmp_path,durable_sequence=1,error=None,
+                            capture=lambda *args,**kw: events.append(args[3]) or 1)
+    client = SimpleNamespace(get_funding_rate_history=fetch)
+    def poll(due=()):
+        return rates.capture_funding_history(client,spool,"BTCUSDT",30,expected=due)
+    assert poll([30,2000])["missing"] == [30] and not events
+    assert poll()["missing"] == [30]
+    data[30] = "0.0002"
+    assert poll()["missing"] == []
+    assert len(events)==1 and len(events[0]["result"]["list"]) == 1
+    poll()
+    assert requests[-1]["startTime"]==20 and len(events)==1
+    data.update({i:"0.1" for i in range(31,451)})
+    assert poll()["through"]==450
+    assert sum(len(e["result"]["list"]) for e in events)==421
+    before = path.read_bytes()
+    data.pop(449)
+    with pytest.raises(ValueError, match="overlap"):
+        poll()
+    assert before==path.read_bytes()
+
+
+def test_daily_recheck_bound_and_retry(tmp_path):
+    from types import SimpleNamespace
+    from app.research_price_history import review_previous_day
+
+    calls, events = [], []
+    def fetch(**kw):
+        calls.append(kw)
+        rows = [[str(t),"1","2","1","1"] for t in range(kw["start"],kw["end"]+1,60000)]
+        if len(calls)==1:
+            rows.pop()
+        return {"retCode":0, "time": 172860000,
+                "result":{"symbol":"BTCUSDT", "category":"spot","list":rows}}
+    spool = SimpleNamespace(root=tmp_path,durable_sequence=1,error=None,
+                            capture=lambda *args,**kw: events.append(args[3]) or 1)
+    client = SimpleNamespace(get_kline=fetch)
+    def review():
+        review_previous_day(client,spool,"spot","BTCUSDT","trade","1",172860000)
+    with pytest.raises(ValueError, match="incomplete"):
+        review()
+    assert not list(tmp_path.glob("review*"))
+    review()
+    review()
+    assert len(calls)==3 and calls[0]==calls[1]
+    assert [len(e["response"]["result"]["list"]) for e in events[-2:]] == [1000,440]
+    assert all(e["reviewDay"]==1 for e in events)
+    assert not list(tmp_path.glob("price-*"))
+
+
+def test_hourly_oi_overlaps_resumes_and_rejects_gaps(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app import research_rate_history as rates
+
+    hour = 3600000
+    at = 500
+    calls, stored, missing = [], [], set()
+
+    def fetch(**kwargs):
+        assert kwargs["intervalTime"] == "1h"
+        calls.append(kwargs)
+        rows = [
+            {"timestamp": str(t), "openInterest": "1.2345"}
+            for t in range(kwargs["endTime"], kwargs["startTime"] - 1, -hour)
+            if t not in missing
+        ]
+        return {"retCode": 0, "result": {"symbol": "BTCUSDT", "list": rows}}
+
+    monkeypatch.setattr(rates.time, "time_ns", lambda: (at * hour + 300000) * 1000000)
+    spool = SimpleNamespace(root=tmp_path, durable_sequence=1, error=None,
+                            capture=lambda *a, **kw: stored.extend(a[3]["rows"]) or 1)
+    client = SimpleNamespace(get_open_interest=fetch)
+    for _ in range(2):
+        assert rates.capture_hourly_open_interest(client, spool, "BTCUSDT") == 500 * hour
+    assert len(stored) == 168 and len(calls) == 1
+    at = 701
+    missing.add(510 * hour)
+    with pytest.raises(ValueError, match="gap"):
+        rates.capture_hourly_open_interest(client, spool, "BTCUSDT")
+    assert len(stored) == 168
+    missing.clear()
+    assert rates.capture_hourly_open_interest(client, spool, "BTCUSDT") == 701 * hour
+    assert len(stored) == len({r["timestamp"] for r in stored}) == 369

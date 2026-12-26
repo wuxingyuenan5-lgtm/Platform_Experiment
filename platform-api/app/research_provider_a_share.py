@@ -85,11 +85,15 @@ MARKET_DETAIL_ADDITIONS: tuple[tuple[str, str, str], ...] = (
 )
 MARKET_DETAIL_DEFINITIONS = INDEX_DEFINITIONS + MARKET_DETAIL_ADDITIONS
 _MARKET_DETAIL_ADDED_CODES = frozenset(code for code, _, _ in MARKET_DETAIL_ADDITIONS)
-_CSI_THEME_INDEX_CODES = frozenset({"931071", "931238", "932082", "H30590", "932000", "930050", "931087"})
+_CSI_THEME_INDEX_CODES = frozenset(
+    {"931071", "931238", "932082", "H30590", "932000", "930050", "931087"}
+)
 _TENCENT_MARKET_SYMBOLS = frozenset(
     symbol for code, _, symbol in MARKET_DETAIL_DEFINITIONS if code not in _CSI_THEME_INDEX_CODES
 )
-_TENCENT_CORE_INDICES = frozenset(symbol for _, _, symbol in INDEX_DEFINITIONS) & _TENCENT_MARKET_SYMBOLS
+_TENCENT_CORE_INDICES = (
+    frozenset(symbol for _, _, symbol in INDEX_DEFINITIONS) & _TENCENT_MARKET_SYMBOLS
+)
 _CSI_INDEX_PERFORMANCE_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
 
 _EM_ALL_A_PATH = "/api/qt/clist/get"
@@ -723,7 +727,8 @@ class AShareResearchProvider:
             if code in _MARKET_DETAIL_ADDED_CODES or "." in code:
                 now = datetime.now(ZoneInfo("Asia/Shanghai"))
                 history = [
-                    item for item in history
+                    item
+                    for item in history
                     if item["date"] < now.date()
                     or (item["date"] == now.date() and now.time() >= time(16, 15))
                 ]
@@ -785,7 +790,8 @@ class AShareResearchProvider:
         if symbol in _TENCENT_MARKET_SYMBOLS or re.fullmatch(r"(sh|sz|bj)\d{6}", symbol):
             is_core_index = symbol in _TENCENT_CORE_INDICES
             payload = self._direct_json(
-                opener, "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get",
+                opener,
+                "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get",
                 {"param": f"{symbol},day,,,640,{'qfq' if is_core_index else ''}"},
                 headers={"User-Agent": "Mozilla/5.0"},
             )
@@ -850,7 +856,10 @@ class AShareResearchProvider:
         rows = payload.get("data") or []
         if any(isinstance(row, dict) and row.get("indexCode") not in (None, code) for row in rows):
             raise ResearchProviderError("csi_index_history_identity_mismatch")
-        return [{**row, "source": "csindex-index-daily"} for row in self._normalize_csindex_history(rows)]
+        return [
+            {**row, "source": "csindex-index-daily"}
+            for row in self._normalize_csindex_history(rows)
+        ]
 
     def _direct_json(
         self,
@@ -952,33 +961,36 @@ class AShareResearchProvider:
 
         return await collect_shenwan_memberships(timeout=self._timeout_seconds)
 
-    async def short_term_emotion(self) -> ShortTermEmotionSnapshot:
-        selected_date: date | None = None
-        pools: dict[str, list[dict[str, Any]]] = {}
-        for offset in range(0, 8):
-            candidate = date.today() - timedelta(days=offset)
-            date_text = candidate.strftime("%Y%m%d")
-            pool_results = await asyncio.gather(
-                self._limit_pool("getTopicZTPool", date_text, "fbt:asc"),
-                self._limit_pool("getTopicZBPool", date_text, "zttj:desc"),
-                self._limit_pool("getTopicDTPool", date_text, "fund:asc"),
-                self._limit_pool("getYesterdayZTPool", date_text, "zs:desc"),
-            )
-            # A failed pool cannot establish a zero count, even if the other pools succeeded.
-            source_dates = {source_date for source_date, _ in pool_results}
-            if len(source_dates) != 1 or None in source_dates:
-                continue
-            zt, zb, dt, previous = (rows for _, rows in pool_results)
-            if zt or zb or dt:
-                reported_date = next(iter(source_dates))
-                if reported_date is None or reported_date > candidate:
-                    continue
-                selected_date = reported_date
-                pools = {"zt": zt, "zb": zb, "dt": dt, "previous": previous}
-                break
-        if selected_date is None:
-            raise ResearchProviderError("short_term_emotion_empty")
+    async def limit_pools(self, candidate: date):
+        stamp = candidate.strftime("%Y%m%d")
+        results = await asyncio.gather(
+            self._limit_pool("getTopicZTPool", stamp, "amount:desc"),
+            self._limit_pool("getTopicZBPool", stamp, "zttj:desc"),
+            self._limit_pool("getTopicDTPool", stamp, "fund:asc"),
+            self._limit_pool("getYesterdayZTPool", stamp, "zs:desc"),
+        )
+        dates = {day for day, _ in results}
+        if len(dates) != 1 or None in dates or not any(rows for _, rows in results[:3]):
+            return None, {}
+        zt, zb, dt, previous = (rows for _, rows in results)
+        return results[0][0], {"zt": zt, "zb": zb, "dt": dt, "previous": previous}
 
+    async def short_term_emotion(self) -> ShortTermEmotionSnapshot:
+        from app.research_limit_board import archived_pools
+
+        today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        for offset in range(8):
+            candidate = today - timedelta(days=offset)
+            saved = await asyncio.to_thread(archived_pools, candidate.isoformat())
+            if saved:
+                return self.emotion_from_pools(candidate, saved)
+            selected_date, pools = await self.limit_pools(candidate)
+            if selected_date and selected_date <= candidate:
+                return self.emotion_from_pools(selected_date, pools)
+        raise ResearchProviderError("short_term_emotion_empty")
+
+    @staticmethod
+    def emotion_from_pools(selected_date: date, pools: dict) -> ShortTermEmotionSnapshot:
         zt_pool = pools["zt"]
         zb_pool = pools["zb"]
         previous_pool = pools["previous"]
@@ -1060,6 +1072,18 @@ class AShareResearchProvider:
                 if not isinstance(pool, list) or not all(isinstance(r, dict) for r in pool):
                     return None, []
                 source_date = datetime.strptime(str(data.get("qdate")), "%Y%m%d").date()
+                # Out-of-window requests can return an empty pool for the
+                # latest trading day. Only a matching, explicit zero is evidence.
+                total = data.get("tc")
+                if source_date.strftime("%Y%m%d") != trade_date:
+                    return None, []
+                if (not pool or "tc" in data) and (type(total) is not int or total != len(pool)):
+                    return None, []
+                codes = [str(row.get("c") or "") for row in pool]
+                if len(set(codes)) != len(pool) or any(
+                    not re.fullmatch(r"\d{6}", code) for code in codes
+                ):
+                    return None, []
                 return source_date, pool
         except (httpx.HTTPError, ValueError):
             return None, []

@@ -1,12 +1,5 @@
 <template>
   <section class="funding-exec-shell" data-testid="funding-order-panel">
-    <header class="funding-exec-topbar">
-      <div class="selector-chip"
-        ><span>标的</span><strong>{{ strategyLabel }}</strong></div
-      >
-      <button type="button" class="refresh-btn" @click="$emit('refresh-market')">刷新行情</button>
-    </header>
-
     <div class="funding-upper-grid">
       <section class="panel quote-panel">
         <div class="panel-title panel-title--between">
@@ -529,7 +522,6 @@
     (event: 'submit-open'): void;
     (event: 'submit-close'): void;
     (event: 'refresh'): void;
-    (event: 'refresh-market'): void;
     (event: 'select-symbol', perpetualSymbol: string, spotSymbol: string): void;
     (event: 'select-close-instruction', instructionId: string): void;
   }>();
@@ -692,14 +684,17 @@
     fundingRateValue.value !== null && fundingRateValue.value < 0 ? 'red' : 'green',
   );
   const readinessLabel = computed(() => {
+    if (!canTrade.value) return '当前角色仅可查看';
     if (props.contextError) return '交易校验暂不可用';
     const state = props.context?.controlledLiveReadiness;
     if (!state) return '正在读取交易状态';
-    if (props.context?.dataQualityState !== 'complete') return '交易校验暂不可用';
-    if (state.ready === true) return '可执行';
+
     if (state.liveTradingEnabled === false || state.runtimeLiveWriteEnabled === false)
       return '资费实盘写入未启用（与 MT5 休市无关），开仓和平仓均暂停';
     if (state.killSwitchClear === false) return '风控已暂停交易';
+    if (props.context?.dataQualityState !== 'complete') return '交易校验暂不可用';
+    if (!props.marketSynced) return '行情未同步，等待核验';
+    if (state.ready === true) return '写入开关已开启 · 提交前仍需核验';
     return '交易连接或市场状态未就绪';
   });
 
@@ -772,7 +767,6 @@
     color: var(--strategy-text-1);
   }
 
-  .funding-exec-topbar,
   .panel-title--between,
   .exchange-card__head {
     display: flex;
@@ -781,22 +775,6 @@
     gap: 12px;
   }
 
-  .selector-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 42px;
-    padding: 0 14px;
-    border: 1px solid var(--strategy-border);
-    border-radius: 12px;
-    background: var(--strategy-surface);
-  }
-
-  .selector-chip span {
-    color: var(--strategy-text-3);
-  }
-
-  .refresh-btn,
   .flat-action {
     height: 38px;
     padding: 0 14px;
@@ -1212,11 +1190,6 @@
     .funding-metric-grid,
     .positions-metrics {
       grid-template-columns: 1fr;
-    }
-
-    .funding-exec-topbar {
-      flex-direction: column;
-      align-items: stretch;
     }
   }
 

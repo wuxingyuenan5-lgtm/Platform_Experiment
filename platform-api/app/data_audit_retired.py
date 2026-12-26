@@ -47,6 +47,8 @@ def information_resolution(item, previous_json):
     key, ev = item["key"], item["evidence"]
     if ev.get("reviewPending"):
         return None
+    if key.startswith("account.") and ev.get("reason") == "account_sync_paused":
+        return "账户已暂停定时同步，保留原故障记录"
     if ev.get("reason") in {"historical_archive", "fixed_rate_series_ended"}:
         return "归档，不再按日更新"
     try:
@@ -71,7 +73,23 @@ def information_resolution(item, previous_json):
             ):
                 return None
             if previous.get("source") and previous["source"] != ev.get("source"):
-                return None
+                # An SSE review changes the displayed source. Only close the
+                # exact discrepancy tied to the original Tencent receipt.
+                if not (
+                    key.startswith("etf.broad.member.")
+                    and ev.get("reason") == "verified_alternate_close"
+                    and previous.get("reason") == "daily_minute_turnover_mismatch"
+                    and ev.get("source") == "上海证券交易所 / 腾讯行情"
+                    and set(ev.get("exchangeSha256") or {}) == {"dayk", "line", "snap"}
+                    and all(
+                        ev.get(field) and ev[field] == previous.get(field)
+                        for field in ("code", "sourceDate", "sourceSha256", "dailyAmountYuan")
+                    )
+                    and ev["minuteAmountYuan"] == ev["dailyAmountYuan"]
+                    and ev["originalMinuteAmountYuan"] == previous["minuteAmountYuan"]
+                    and ev["originalMinuteSourceUrl"] == previous["minuteSourceUrl"]
+                ):
+                    return None
             if previous.get("sourceDate") and (
                 date.fromisoformat(ev["sourceDate"]) < date.fromisoformat(previous["sourceDate"])
             ):

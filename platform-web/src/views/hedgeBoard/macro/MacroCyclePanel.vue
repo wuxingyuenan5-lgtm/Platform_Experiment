@@ -57,8 +57,8 @@
             </div>
             <div class="cycle-cards">
               <article
-                ><span>最新共同观测月</span
-                ><strong>{{ latestRegime?.month || '—' }}</strong></article
+                ><span>最新共同观测月</span><strong>{{ latestRegime?.month || '—' }}</strong>
+                <small v-if="monthLag > 0">距本月 {{ monthLag }} 个月</small></article
               >
               <article>
                 <span>{{ selectedCondition.axes.join(' / ') }}变化</span>
@@ -397,6 +397,13 @@
     return economicRegimes(indicator(first), indicator(second));
   });
   const latestRegime = computed(() => regimes.value.at(-1));
+  const monthLag = computed(() => {
+    const month = latestRegime.value?.month;
+    if (!month) return 0;
+    const [year, ordinal] = month.split('-').map(Number);
+    const now = new Date(Date.now() + 8 * 3600_000);
+    return (now.getUTCFullYear() - year) * 12 + now.getUTCMonth() + 1 - ordinal;
+  });
   const phase = ref(-1),
     focusOnly = ref(false),
     entriesOnly = ref(false);

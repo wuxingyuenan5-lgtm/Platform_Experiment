@@ -12,7 +12,7 @@ from app.gateway import VenueGateway
 from app.gateway_factory import create_gateway
 from app.gateway_routes import create_gateway_router
 from app.journal import initialize_journal
-from app.live_route_store import ensure_live_store
+from app.live_route_store import beta_monitor_ids, ensure_live_store
 from app.operational_metrics import router as operational_metrics_router
 from app.recovery_routes import create_recovery_router
 from app.research_market_capture import ResearchCapture, create_research_market_router
@@ -37,6 +37,8 @@ def create_app(gateway: VenueGateway | None = None) -> FastAPI:
         initialize_journal()
         ensure_store()
         ensure_live_store()
+        if runtime_gateway.name == "bybit_mt5":
+            settings.load_beta_monitors(beta_monitor_ids())
         if settings.live_write_enabled:
             warm = getattr(runtime_gateway, "warm_live_execution", None)
             if warm is not None:
@@ -59,12 +61,7 @@ def create_app(gateway: VenueGateway | None = None) -> FastAPI:
         version=PLATFORM_VERSION,
         lifespan=lifespan,
     )
-    application.include_router(
-        create_system_router(
-            settings=settings,
-            gateway=runtime_gateway,
-        )
-    )
+    application.include_router(create_system_router(settings=settings, gateway=runtime_gateway))
     application.include_router(
         create_gateway_router(settings=settings, gateway=runtime_gateway)
     )

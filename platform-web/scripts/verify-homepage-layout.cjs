@@ -11,28 +11,9 @@ const workspace = fs.readFileSync(
 );
 const checks = [
   {
-    name: 'desktop hero keeps separate flexible copy and summary columns',
-    pass: /\.home-hero\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1\.42fr\)\s*minmax\(380px,\s*0\.58fr\)/.test(
-      source,
-    ),
-  },
-  {
-    name: 'hero collapses at tablet width and summaries at narrow width',
-    pass:
-      /@media\s*\(max-width:\s*1024px\)[\s\S]*?\.home-hero\s*\{[\s\S]*?grid-template-columns:\s*1fr/.test(
-        source,
-      ) &&
-      /@media\s*\(max-width:\s*768px\)[\s\S]*?\.home-hero__summaries,[\s\S]*?grid-template-columns:\s*1fr/.test(
-        source,
-      ),
-  },
-  {
-    name: 'LESS avoids unsupported native min/max expressions',
-    pass: !/\b(?:min|max)\(/.test(source),
-  },
-  {
-    name: 'homepage title stays real HTML',
-    pass: source.includes('class="home-hero__copy"') && source.includes('<h1>全球变量</h1>'),
+    name: 'workspace is the first content, without sample summaries',
+    pass: /class="home-dashboard__frame">\s*<PersonalWorkspace/.test(source) &&
+      !/marketOverviewItems|portfolio-ring|非实时样例/.test(source),
   },
   {
     name: 'personal workspace replaces old strategy list with bounded responsive cards',

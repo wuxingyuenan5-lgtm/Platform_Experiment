@@ -2,7 +2,7 @@
   <PageWrapper title="对冲基金看板" content-class="a-share-page-content">
     <div class="a-share-board">
       <section class="board-toolbar strategy-top-toolbar">
-        <CompactSegmentTabs
+        <ResearchMarketTabs
           :items="marketTabs"
           model-value="aShare"
           @update:modelValue="navigateMarket"
@@ -64,7 +64,8 @@
   import { useUserStore } from '@/store/modules/user';
   import { refreshAShareResearch } from '@/api/hedgeResearch';
   import ResearchWorkspace from '../components/ResearchWorkspace.vue';
-  import CompactSegmentTabs from '@/views/strategy/shared/CompactSegmentTabs.vue';
+  import ResearchMarketTabs from '../components/ResearchMarketTabs.vue';
+  import { hedgeBoardNav } from '../composables/useHedgeBoardPage';
   import StockResearchDrawer from './components/StockResearchDrawer.vue';
   import { useAShareResearch } from './useAShareResearch';
   import { useDashboardRefresh } from '../useDashboardRefresh';
@@ -163,22 +164,7 @@
   }
   const producing = ref(false);
   const productionMessage = ref('');
-  const marketTabs = [
-    { key: 'macro', label: '宏观' },
-    { key: 'gold', label: '商品' },
-    { key: 'crypto', label: '加密' },
-    { key: 'us', label: '美股' },
-    { key: 'aShare', label: 'A股' },
-    { key: 'tradingTools', label: '工具库' },
-  ];
-  const routeByMarket: Record<string, string> = {
-    macro: '/hedge-board/macro',
-    gold: '/hedge-board/gold',
-    crypto: '/hedge-board/crypto',
-    us: '/hedge-board/us',
-    aShare: '/hedge-board/a-share',
-    tradingTools: '/hedge-board/trading-tools',
-  };
+  const marketTabs = hedgeBoardNav.map(({ id, label }) => ({ key: id, label }));
   const { dashboard, dashboardLoading, dashboardError, loadDashboard, ensureDashboard } =
     useAShareResearch(needsDashboard);
   useDashboardRefresh(loadDashboard, {
@@ -223,7 +209,7 @@
     }
   }
   function navigateMarket(value: string) {
-    const path = routeByMarket[value];
+    const path = hedgeBoardNav.find((item) => item.id === value)?.path;
     if (path) void router.push(path);
   }
 </script>

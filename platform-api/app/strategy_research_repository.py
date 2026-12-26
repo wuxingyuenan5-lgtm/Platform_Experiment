@@ -308,6 +308,15 @@ def publish(batch):
     return part_id
 
 
+def latest_part():
+    with read_only_connection() as db:
+        row = db.execute(
+            "SELECT end_cursor,path,checksum,row_count FROM research_strategy_parts "
+            "ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+    return dict(row) if row else None
+
+
 def parts():
     with read_only_connection() as db:
         rows = db.execute("SELECT * FROM research_strategy_parts ORDER BY rowid").fetchall()

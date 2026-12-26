@@ -33,6 +33,86 @@ def projected_get(client, path):
     return client.get(path)
 
 
+def test_cross_risk_closes_skip_empty_periods_and_filter_before_selecting_close():
+    import sqlite3
+
+    from app.catalog import _cross_risk_closes
+
+    db = sqlite3.connect(":memory:")
+    db.execute("""CREATE TABLE account_risk_snapshots(
+        account_id, as_of TEXT, currency, equity, asset_scope, total_assets,
+        PRIMARY KEY(account_id, as_of))""")
+    db.executemany(
+        "INSERT INTO account_risk_snapshots VALUES (?,date('now',?)||?,?,?,?,'100')",
+        [
+            ("a", "-401 days", "T23:00Z", "USD", 1, "s"),
+            ("a", "-400 days", "T23:00Z", "USD", 2, "s"),
+            ("a", "-15 days", "T01:00Z", "USD", 3, "s"),
+            ("a", "-15 days", "T23:00Z", "USD", 4, "s"),
+            ("a", "-14 days", "T01:00Z", "USD", 5, "s"),
+            ("a", "-14 days", "T01:30Z", "USD", 6, "s"),
+            ("a", "-14 days", "T02:00Z", "USD", 0, "s"),
+            ("a", "-14 days", "T02:01Z", "USD", None, "s"),
+            ("a", "-14 days", "T02:02Z", "USD", 7, "other"),
+            ("a", "-14 days", "T02:03Z", "USDT", 8, "s"),
+            ("b", "-14 days", "T02:00Z", "USD", 9, "s"),
+        ],
+    )
+    assert [r[2] for r in _cross_risk_closes(db, "a", "s", "USD")] == [2, 4, 6, 0]
+    assert _cross_risk_closes(db, "missing", "s", "USD") == []
+    db.close()
+
+
+def test_beta_monitor_bindings_survive_restart_and_isolate_snapshots(tmp_path: Path) -> None:
+    get_settings().database_path = str(tmp_path / "beta.db")
+    instance = "strategy_bottom_fishing_instance_default"
+    path = f"/api/v1/strategies/instances/{instance}"
+    with TestClient(app) as client:
+        with connection() as db:
+            db.execute(
+                """INSERT INTO accounts
+                   SELECT 'beta_second',venue_id,'BETA-02','贝塔二号',account_type,environment,
+                          base_currency,NULL,'active',data_quality_state,created_at
+                   FROM accounts WHERE id='account_bybit_bottom_fishing'"""
+            )
+            db.execute(
+                """INSERT INTO strategy_account_bindings
+                   (id,strategy_instance_id,account_id,role,status,capability,created_at)
+                   VALUES ('beta2',?,'beta_second','monitor','active','read_only',
+                           CURRENT_TIMESTAMP)""",
+                (instance,),
+            )
+            db.execute("UPDATE accounts SET status='paused' WHERE id='account_mt5_short_term_a'")
+        initialize_database()
+        assert client.get(path).json()["name"] == "贝塔 默认实例"
+        accounts = client.get(path + "/accounts").json()
+        assert {a["accountId"] for a in accounts if a["status"] == "active"} == {
+            "account_bybit_bottom_fishing", "beta_second"
+        }
+        for suffix, expected in (
+            ("", "account_bybit_bottom_fishing"), ("?accountId=beta_second", "beta_second")
+        ):
+            snapshot = projected_get(client, path + "/account-snapshot" + suffix).json()
+            assert snapshot["accountId"] == expected
+            assert snapshot["capability"] == "read_only"
+        with connection() as db:
+            db.execute("UPDATE accounts SET status='paused' WHERE id='beta_second'")
+        assert client.get(path + "/account-snapshot?accountId=beta_second").status_code == 404
+        assert client.get(path + "/account-snapshot?accountId=mt5-live-main").status_code == 404
+        remaining = client.get(path + "/accounts").json()
+        assert [a["accountId"] for a in remaining] == ["account_bybit_bottom_fishing"]
+        ww = projected_get(
+            client,
+            "/api/v1/strategies/instances/strategy_short_term_l_instance_default/account-snapshot",
+        )
+        assert ww.json()["syncStatus"] == "paused"
+        assert ww.json()["isStale"]
+        from app.live_venue_snapshot_sync import discover_live_accounts
+
+        assert "account_mt5_short_term_a" not in discover_live_accounts()
+        assert "mt5-live-main" in discover_live_accounts()
+
+
 def test_unconfigured_bybit_strategy_account_is_explicitly_unavailable(tmp_path: Path) -> None:
     get_settings().database_path = str(tmp_path / "strategy-account-snapshot.db")
 

@@ -100,3 +100,33 @@ def test_serving_replaces_broken_pool_and_closes_both_generations(monkeypatch):
     asyncio.run(exercise())
     assert len(pools) == 2
     assert all(pool.closed for pool in pools)
+
+
+
+def test_acknowledgement_uses_only_latest_shard_and_verifies_it(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+    from app import strategy_research_repository as repo
+
+    settings = get_settings()
+    settings.strategy_research_path = str(tmp_path / "archive")
+    settings.strategy_research_min_free_bytes = 0
+    initialize_database()
+    for index in [1, 2]:
+        publish({"schemaVersion":"market-events.v1", "after":"1" if index==2 else None,
+                 "nextCursor":str(index), "events":[event(index)]})
+    monkeypatch.setattr(repo, "parts", lambda: pytest.fail("scanned the whole manifest"))
+    calls = []
+    def post(url, **kwargs):
+        calls.append(kwargs["json"])
+        return SimpleNamespace(raise_for_status=lambda:None)
+
+    monkeypatch.setattr(ingest.runtime_transport, "post", post)
+    ingest.acknowledge_archive()
+    part = repo.latest_part()
+    assert calls == [{"cursor":"2", "checksum":part["checksum"]}]
+    (repo.root_path() / part["path"]).write_bytes(b"corrupt test shard")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        ingest.acknowledge_archive()
+    assert len(calls) == 1

@@ -10,6 +10,11 @@ from app.journal import connection
 from app.models import SubmitOrderCommand
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS bybit_beta_monitors (
+    account_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS live_order_routes (
     platform_order_id TEXT PRIMARY KEY,
     external_order_id TEXT,
@@ -98,6 +103,19 @@ class LiveStrategyRoute:
 def ensure_live_store() -> None:
     with connection() as db:
         db.executescript(SCHEMA_SQL)
+
+
+def beta_monitor_ids() -> frozenset[str]:
+    with connection() as db:
+        return frozenset(row[0] for row in db.execute("SELECT account_id FROM bybit_beta_monitors"))
+
+
+def register_beta_monitor(account_id: str) -> None:
+    with connection() as db:
+        db.execute(
+            "INSERT INTO bybit_beta_monitors (account_id, created_at) VALUES (?,?)",
+            (account_id, datetime.now(UTC).isoformat()),
+        )
 
 
 def stable_external_client_id(prefix: str, platform_order_id: str, length: int = 30) -> str:

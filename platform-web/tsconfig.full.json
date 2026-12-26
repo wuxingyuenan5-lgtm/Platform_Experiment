@@ -53,6 +53,7 @@
     "src/views/hedgeBoard/**/*.ts",
     "src/views/hedgeBoard/**/*.vue",
     "src/views/hedgeBoard/aShare/components/etfObservation/renderer.js",
+    "src/views/hedgeBoard/aShare/components/etfTurnover/renderer.js",
     "src/views/landing/**/*.ts",
     "src/views/landing/**/*.vue",
     "src/views/log/operate/data.tsx",

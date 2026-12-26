@@ -18,6 +18,19 @@ def adapter(uta, pages):
     )
 
 
+def test_funding_history_permission_is_sanitized_and_never_returns_partial_history():
+    from pybit.exceptions import InvalidRequestError
+
+    def denied(*args):
+        raise InvalidRequestError("private-request", "denied", 10005, "", {})
+
+    a = adapter([], [])
+    a._read_with_retry = denied
+    with pytest.raises(GatewayConfigurationError) as error:
+        bybit_capital_flows(a, "a", datetime.now(UTC), datetime.now(UTC))
+    assert str(error.value) == "bybit_funding_history_permission_denied_10005"
+
+
 def test_funding_transfer_internal_and_withdraw_external():
     start = datetime(2026, 9, 1, tzinfo=UTC)
     uta = [

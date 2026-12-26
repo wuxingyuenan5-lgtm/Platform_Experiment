@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import truststore
 
-from app.research_local_data import read_local_json, write_local_json
+from app.research_local_data import local_json_revision, read_local_json, write_local_json
 from app.research_provider_errors import ResearchProviderError
 
 ROOT = "public/v1/etf-native/"
@@ -31,6 +31,7 @@ MARKET = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLin
 DAILY_MARKET = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 TENCENT_DAILY_QUOTE = "https://qt.gtimg.cn/q="
 TENCENT_RECENT_MINUTES = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
+TENCENT_ADJUSTED = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 CHINA = ZoneInfo("Asia/Shanghai")
 YI = Decimal("100000000")
 CATEGORIES = (
@@ -85,8 +86,11 @@ def get(client, url, **kwargs):
     response = client.get(url, **kwargs)
     response.raise_for_status()
     digest = hashlib.sha256(response.content).hexdigest()
+    path = "raw/research/etf-native/" + digest + ".json"
+    if local_json_revision(path) is not None:
+        return response
     write_local_json(
-        "raw/research/etf-native/" + digest + ".json",
+        path,
         {
             "sourceUrl": str(response.url),
             "retrievedAt": datetime.now(UTC).isoformat(),
@@ -367,6 +371,20 @@ def repair_latest_market_quotes(client, symbols, day, stamp, *, recheck=False):
     return updated
 
 
+def _session_close(session):
+    # Do not include the indicative or after-hours observations through 15:30.
+    closes = [r for r in session["data"] if isinstance(r, str) and r.startswith("1500 ")]
+    if len(closes) != 1:
+        raise ValueError("missing or duplicate Tencent close")
+    _, price, volume, amount = closes[0].split()
+    lots, yuan = number(volume), number(amount)
+    close = number(price) if lots > 0 else None
+    if (min(lots, yuan) < 0 or (lots == 0) != (yuan == 0)
+            or (close is not None and close <= 0)):
+        raise ValueError("invalid Tencent close")
+    return close, lots * 100, yuan
+
+
 def repair_recent_market_gaps(client, symbol, dates, stamp):
     previous = read("market/" + symbol)
     rows = {row["date"]: row for row in previous.get("rows", [])}
@@ -378,25 +396,27 @@ def repair_recent_market_gaps(client, symbol, dates, stamp):
         sessions = response.json()["data"][symbol]["data"]
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
         return 0
+    # A new close needs a matching earlier observation. Some index feeds
+    # report different baskets even when their last prices agree.
+    if max(missing) > max(rows):
+        try:
+            anchor = rows[max(rows)]
+            prior = [item for item in sessions if item["date"] == anchor["date"].replace("-", "")]
+            if len(prior) != 1:
+                return 0
+            close, volume, amount = _session_close(prior[0])
+            if (close != number(anchor["close"]) or volume != number(anchor["volume"])
+                    or abs(amount - number(anchor["amount"])) > amount * Decimal("0.001")):
+                return 0
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            return 0
     missing_count = len(missing)
     for session in sessions:
         try:
             day = datetime.strptime(session["date"], "%Y%m%d").date().isoformat()
             if day not in missing or not session.get("data"):
                 continue
-            # Tencent may append cumulative after-hours trades through 15:30.
-            # Only the regular close is comparable to the daily K-line.
-            close_rows = [item for item in session["data"]
-                          if isinstance(item, str) and item.startswith("1500 ")]
-            if len(close_rows) != 1:
-                continue
-            _, price, volume, amount = close_rows[0].split()
-            volume, amount = number(volume), number(amount)
-            if min(volume, amount) < 0 or (volume == 0) != (amount == 0):
-                continue
-            close = number(price) if volume > 0 else None
-            if close is not None and close <= 0:
-                continue
+            close, volume, amount = _session_close(session)
         except (KeyError, TypeError, ValueError, InvalidOperation):
             continue
         rows[day] = {
@@ -404,7 +424,7 @@ def repair_recent_market_gaps(client, symbol, dates, stamp):
             "date": day,
             "close": str(close) if close is not None else None,
             "amount": str(amount),
-            "volume": str(volume * 100),
+            "volume": str(volume),
             "sourceUrl": str(response.url),
             "retrievedAt": stamp,
         }
@@ -412,7 +432,9 @@ def repair_recent_market_gaps(client, symbol, dates, stamp):
     if len(missing) < missing_count:
         write_local_json(
             ROOT + "market/" + symbol + ".json",
-            {**previous, "rows": [rows[day] for day in sorted(rows)]},
+            {**previous, "rows": [rows[day] for day in sorted(rows)],
+             "sourceUrl": rows[max(rows)].get("sourceUrl", previous.get("sourceUrl")),
+             "retrievedAt": stamp},
         )
     return missing_count - len(missing)
 
@@ -507,7 +529,7 @@ def closed_session_target(now):
 
 def repair_cumulative_history(client, symbol, now):
     """Fetch original 5-minute bars only for gaps in the recent baseline window."""
-    from app.research_etf_cumulative import day_curve
+    from app.research_etf_cumulative import _archived_curve, day_curve
 
     today = now.astimezone(CHINA).date().isoformat()
     market = {r["date"]: r for r in read("market/" + symbol).get("rows", [])}
@@ -518,6 +540,15 @@ def repair_cumulative_history(client, symbol, now):
     missing = [day for day in dates
                if day_curve(five.get(day, []), day, 5) is None
                and day_curve(one.get(day, []), day, 1) is None]
+    for day in missing.copy():
+        if not market[day].get("sourceSha256"):
+            continue
+        try:
+            local = read_local_json(f"history/research/etf-observation/{day}.json")
+        except ResearchProviderError:
+            continue
+        if _archived_curve(local, symbol, day, market[day]) is not None:
+            missing.remove(day)
     if not missing:
         return []
     response = get(client, DAILY_MARKET, params={
@@ -826,34 +857,12 @@ def refresh(universe, basket, *, pending_only=False):
                         "status": "ready",
                     },
                 )
-                if symbol in basket or symbol in INDEX_SYMBOLS.values():
-                    from app.research_etf_observation import (
-                        minute_request, minute_response, parse_minutes,
-                    )
-
-                    url, params = minute_request(symbol, 1023)
-                    response = get(client, url, params=params)
-                    minutes = minute_response(symbol, response.json())
-
-                    parse_minutes(minutes)
-                    previous_days = read("minutes/" + symbol).get("days", {})
-                    amounts = {
-                        day: {m["day"]: m for m in group} for day, group in previous_days.items()
-                    }
-                    for minute in minutes:
-                        amounts.setdefault(minute["day"][:10], {})[minute["day"]] = minute
-                    write_local_json(
-                        ROOT + "minutes/" + symbol + ".json",
-                        {
-                            "days": {
-                                day: [group[t] for t in sorted(group)]
-                                for day, group in amounts.items()
-                            },
-                            "sourceUrl": str(response.url),
-                            "retrievedAt": now.isoformat(),
-                        },
-                    )
             except Exception as exc:
+                if isinstance(exc, httpx.HTTPError) and symbol not in basket[1:]:
+                    repair_recent_market_gaps(client, symbol, sessions, now.isoformat())
+                    cached = read("market/" + symbol).get("rows") or []
+                    if cached and cached[-1]["date"] == sessions[-1] and cached[-1].get("amount") is not None:
+                        return
                 failures.append({"source": symbol, "error": str(exc)[:160]})
 
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1180,6 +1189,7 @@ def build_reference(previous, basket):
     data["cumData"] = build_cumulative(
         read, basket, data["dailyData"]["dates"],
         datetime.now(UTC).astimezone(CHINA).date().isoformat(),
+        markets=markets,
     )
     from app.research_etf_broad import project
 
@@ -1226,6 +1236,39 @@ def restore_tracking_shares(data, native_fund):
     return {**data, "series": rows}
 
 
+def _tracking_prices(client, symbol, dates, market, history):
+    """Extend only on a verified share/price basis, with an overlapping close."""
+    try:
+        response = get(client, DAILY_MARKET, params={
+            "secid": ("1." if symbol.startswith("sh") else "0.") + symbol[2:],
+            "klt": 101, "fqt": 1, "beg": dates[0].replace("-", ""),
+            "end": dates[-1].replace("-", ""), "fields1": "f1,f2,f3,f4,f5,f6",
+            "fields2": "f51,f52,f53,f54,f55,f56,f57",
+        })
+    except httpx.HTTPError:
+        response = get(client, TENCENT_ADJUSTED, params={
+            "param": f"{symbol},day,{dates[0]},{dates[-1]},{len(dates) + 1},qfq",
+        })
+        payload = response.json()
+        node = payload["data"][symbol]
+        rows = node.get("qfqday", node.get("day"))
+        if (payload.get("code") != 0 or not rows or [r[0] for r in rows] != dates
+                or dates[0] not in history or number(history[dates[0]]["etf_qfq_close"]) != number(rows[0][2])):
+            raise ValueError("unverified Tencent ETF adjustment basis") from None
+        for row in rows:
+            daily = market[row[0]]
+            opening, close, high, low = map(number, row[1:5])
+            if (not 0 < low <= min(opening, close) <= max(opening, close) <= high
+                    or close != number(daily["close"])
+                    or number(row[5]) * 100 != number(daily["volume"])):
+                raise ValueError("Tencent ETF prices or volume disagree with daily record") from None
+        return {row[0]: row for row in rows}, TENCENT_ADJUSTED
+    quoted = response.json()["data"]
+    if quoted["code"] != symbol[2:]:
+        raise ValueError("qfq ETF identity mismatch")
+    return {r[0]: r for r in (line.split(",") for line in quoted["klines"])}, DAILY_MARKET
+
+
 def publish_tracking(state, universe, *, pending_only=False):
     """Update existing tracking artifacts from native dated inputs, retaining history."""
     from app import research_etf_tracking as tracking
@@ -1256,33 +1299,24 @@ def publish_tracking(state, universe, *, pending_only=False):
                 if market_doc.get("status") != "ready":
                     raise ValueError("native daily market source unavailable")
                 market = {r["date"]: r for r in market_doc.get("rows", [])}
-                response = get(
-                    client,
-                    DAILY_MARKET,
-                    params={
-                        "secid": ("1." if symbol.startswith("sh") else "0.") + code,
-                        "klt": 101,
-                        "fqt": 1,
-                        "beg": state["sessions"][0].replace("-", ""),
-                        "end": state["sessions"][-1].replace("-", ""),
-                        "fields1": "f1,f2,f3,f4,f5,f6",
-                        "fields2": "f51,f52,f53,f54,f55,f56,f57",
-                    },
-                )
-                quoted = response.json()["data"]
-                if quoted["code"] != code:
-                    raise ValueError("qfq ETF identity mismatch")
-                price_rows = {
-                    values[0]: values for values in (line.split(",") for line in quoted["klines"])
-                }
+                history = {r["date"]: r for r in old.get("data", {}).get("series", [])}
+                dates = state["sessions"]
+                if history and max(history) < dates[0]:
+                    dates = sorted(day for day in market if max(history) <= day <= dates[-1])
+                    if not dates or dates[0] != max(history) or not set(state["sessions"]) <= set(dates):
+                        raise ValueError("missing ETF tracking overlap")
+                price_rows, price_source = _tracking_prices(client, symbol, dates, market, history)
                 prices = {d: number(r[2]) for d, r in price_rows.items()}
                 if state["sessions"][-1] not in prices or state["sessions"][-1] not in market:
                     raise ValueError("native latest closed session incomplete")
-                history = {r["date"]: r for r in old.get("data", {}).get("series", [])}
-                for i, day in enumerate(state["sessions"][1:], 1):
-                    prev = state["sessions"][i - 1]
+                for i, day in enumerate(dates[1:], 1):
+                    prev = dates[i - 1]
+                    if price_source == TENCENT_ADJUSTED and day in history:
+                        continue
                     current, prior = shares.get(day, {}).get(code), shares.get(prev, {}).get(code)
                     if market.get(day, {}).get("close") is None or day not in prices or current is None or prior is None:
+                        if price_source == TENCENT_ADJUSTED:
+                            raise ValueError("incomplete Tencent ETF tracking inputs")
                         continue
                     price = prices[day]
                     # Only a stable recent share-unit basis can extend an imported qfq series.
@@ -1307,6 +1341,7 @@ def publish_tracking(state, universe, *, pending_only=False):
                         "qfq_total_units_yi": str(number(current) / YI),
                         "qfq_delta_units_yi": str((number(current) - number(prior)) / YI),
                         "source": "native",
+                        "priceSourceUrl": price_source,
                         "share_basis": "exchange_native_units",
                     }
                 if not history or max(history) < state["sessions"][-1]:
@@ -1328,12 +1363,12 @@ def publish_tracking(state, universe, *, pending_only=False):
                     {
                         "data": data,
                         "status": "ready",
-                        "url": DAILY_MARKET,
+                        "url": price_source,
                         "sourceUrls": [
                             SSE,
                             SZSE,
                             MARKET,
-                            DAILY_MARKET,
+                            price_source,
                         ],
                         "fetchedAt": now,
                         "attemptedAt": now,
@@ -1373,7 +1408,7 @@ def publish_tracking(state, universe, *, pending_only=False):
                     "rows": [history[d] for d in sorted(history)],
                 },
                 "status": "ready",
-                "url": DAILY_MARKET,
+                "url": read("market/" + symbol).get("sourceUrl") or DAILY_MARKET,
                 "fetchedAt": now,
                 "attemptedAt": now,
             },

@@ -365,7 +365,7 @@ export const strategyPnlProfiles = {
     ],
   },
   dip: {
-    title: '抄底策略损益总览',
+    title: '贝塔策略损益总览',
     totalFund: '1,582,406.22 USD',
     period: '2026-06-19 - 2026-06-25',
     xLabels: labels,

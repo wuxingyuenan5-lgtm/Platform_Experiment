@@ -6,17 +6,34 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.database import connection, initialize_database
 from app.live_venue_snapshot_sync import (
+    _classify_sync_failure,
     _persist_fills,
     discover_live_accounts,
     sync_venue_snapshots,
 )
 from app.main import app
+
+
+def test_mt5_authorization_failure_is_distinct_from_runtime_outage():
+    request = httpx.Request("GET", "http://localhost/venue/account-snapshot")
+    for detail, expected in [
+        (
+            "MT5 initialize failed: (-6, 'Terminal: Authorization failed')",
+            "mt5_authorization_failed",
+        ),
+        ("MT5 initialize failed: (-10005, 'IPC timeout')", "runtime_503"),
+    ]:
+        response = httpx.Response(503, request=request, json={"detail": detail})
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            response.raise_for_status()
+        assert _classify_sync_failure(caught.value)[1] == expected
 
 
 class StubResponse:
@@ -321,6 +338,27 @@ def test_account_risk_currency_does_not_inherit_base_currency(monkeypatch, tmp_p
     assert result.account_risk.total_assets == 5000
     assert result.account_risk.equity == 1000
     assert result.account_risk.wallet_balance == 990
+
+
+def test_replaying_history_loads_ownership_once_and_rejects_conflicts(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from app import live_venue_snapshot_sync as sync
+
+    bootstrap(tmp_path)
+    account = "account_mt5_short_term_a"
+    event = dict(source="mt5", accountId=account, eventType="fee", externalEventId="fee:1",
+                 amount="-0.1", currency="USD", occurredAt="2026-09-07T16:00:00Z")
+    with connection() as db:
+        sync._persist_venue_event(db, account, "fee", event)
+        load = Mock(wraps=sync.load_order_identities)
+        monkeypatch.setattr(sync, "load_order_identities", load)
+        snapshot = {"fills": [], "economicEvents": [event] * 20}
+        sync._persist_snapshot_events(db, account, snapshot)
+        load.assert_called_once_with(db)
+        snapshot["economicEvents"].append(dict(event, amount="-9"))
+        with pytest.raises(ValueError, match="different financial data"):
+            sync._persist_snapshot_events(db, account, snapshot)
 
 
 def test_venue_fee_records_accumulate_and_conflicting_identity_rolls_back(monkeypatch, tmp_path):

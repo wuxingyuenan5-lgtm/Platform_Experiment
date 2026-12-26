@@ -115,6 +115,8 @@ export function buildSourceCurveOptions(
 }
 
 const UNITS: Record<string, string> = {
+  price: '价格',
+  usd: 'USD',
   thousand_units_saar: '千套（季调年率）',
   units_saar: '套（季调年率）',
   months: '个月',
@@ -143,6 +145,13 @@ const UNITS: Record<string, string> = {
   'USD tn': '万亿美元',
   'USD/share': '美元/份',
 };
+export function readableValue(raw: unknown): string {
+  if (raw == null || raw === '') return '—';
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return String(raw);
+  if (n !== 0 && Math.abs(n) < 1e-8) return n.toExponential(4);
+  return n.toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) < 0.01 ? 8 : 4 });
+}
 export const unitText = (unit: string) => UNITS[unit] ?? unit;
 export const frequencyText = (frequency: string) =>
   ({
@@ -211,9 +220,9 @@ export function buildSourceSeriesOptions(
             const original = observation?.value;
             const label = source.label.match(/.{1,24}/gu)?.join('\n') ?? source.label;
             const provenance = observation?.source ? `\n${observation.source}` : '';
-            return `${day}\n${label}\n${original == null ? '—' : original} ${unitText(
-              source.unit,
-            )}${provenance}`;
+            return `${day}\n${label}\n${
+              original == null || original === '' ? '—' : String(original)
+            } ${unitText(source.unit)}${provenance}`;
           })
           .filter(Boolean)
           .join('\n\n');
@@ -546,18 +555,41 @@ export function buildDistributionOptions(series: MacroDashboardSeries[]) {
   };
 }
 
+export function contractUnit(item: MacroDashboardSeries) {
+  // BTCUSDT/ETHUSDT spot and sumOpenInterestValue are quoted in the contract's quote asset.
+  return /^binance_(btc|eth)_(spot|open_interest)$/.test(item.seriesId) ? 'USDT' : item.unit;
+}
+export function sharedObservationDay(items: MacroDashboardSeries[]) {
+  const first = items[0];
+  return items.length > 1 &&
+    first.observationDate &&
+    items.every(
+      (s) =>
+        s.observationDate === first.observationDate &&
+        s.frequency === first.frequency &&
+        s.timezone === first.timezone &&
+        !s.isStale &&
+        s.latestValue != null,
+    )
+    ? first.observationDate
+    : '';
+}
 export function buildBinanceOptions(series: MacroDashboardSeries[], colors: string[]) {
+  const dates = series
+    .flatMap((s) => s.observations.map((r) => Date.parse(r.date)))
+    .filter(Number.isFinite);
+  const first = Math.min(...dates);
+  const last = Math.max(...dates);
   const windowSeries = series.map((item) => {
-    if (!item.seriesId.includes('open_interest') || item.observations.length < 2) return item;
-    const byDate = new Map(item.observations.map(({ date, value }) => [date, value]));
-    const first = Date.parse(item.observations[0].date);
-    const last = Date.parse(item.observations.at(-1)!.date);
-    if (!Number.isFinite(first) || !Number.isFinite(last) || last < first) return item;
-    const observations = Array.from({ length: (last - first) / 86_400_000 + 1 }, (_, offset) => {
-      const date = new Date(first + offset * 86_400_000).toISOString().slice(0, 10);
-      return { date, value: byDate.get(date) ?? null };
-    });
-    return { ...item, unit: 'USDT', observations };
+    const points = new Map(item.observations.map((r) => [r.date, r]));
+    const observations = Array.from(
+      { length: dates.length ? 1 + (last - first) / 86400000 : 0 },
+      (_, i) => {
+        const date = new Date(first + 86400000 * i).toISOString().slice(0, 10);
+        return points.get(date) ?? { date, value: null };
+      },
+    );
+    return { ...item, unit: contractUnit(item), observations };
   });
   const base = buildSourceSeriesOptions(
     windowSeries,
@@ -565,9 +597,6 @@ export function buildBinanceOptions(series: MacroDashboardSeries[], colors: stri
     undefined,
     series.filter((s) => s.seriesId.includes('funding')).map((s) => s.seriesId),
   );
-  const dates = series
-    .flatMap((s) => s.observations.map((r) => Date.parse(r.date)))
-    .filter(Number.isFinite);
   const gridFor = (id: string) =>
     id.includes('funding') ? 2 : id.includes('open_interest') ? 1 : 0;
   return {

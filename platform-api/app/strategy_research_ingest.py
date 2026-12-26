@@ -26,7 +26,7 @@ from app.strategy_research_repository import (
     recover_experiments,
     root_path,
 )
-from app.strategy_research_series import Deriver, stable_hash
+from app.strategy_research_series import Deriver, spread_close, stable_hash, time_ms
 
 WORKER_STOP = None
 
@@ -54,15 +54,14 @@ def fetch_batch(after, limit=1000):
 
 def acknowledge_archive():
     """Retryable acknowledgement, only after durable catalog commit and shard verification."""
-    from app.strategy_research_repository import parts
+    from app.strategy_research_repository import latest_part
 
     current = checkpoint()["cursor"]
     if not current:
         return
-    catalog = parts()
-    if not catalog or catalog[-1]["end_cursor"] != current:
+    part = latest_part()
+    if not part or part["end_cursor"] != current:
         raise ValueError("archive checkpoint has no committed shard")
-    part = catalog[-1]
     import hashlib
 
     import pyarrow.parquet as pq
@@ -102,8 +101,14 @@ async def consume(pool):
                 if index % 32 == 0:
                     await asyncio.sleep(0)
                 for derived in deriver.consume(event):
+                    if derived["kind"] == "spread_minute" and derived.get("intervalMs") == 300000:
+                        derived = spread_close(derived)
                     if derived["kind"] == "spread":
-                        LATEST[derived["pairId"]] = derived
+                        previous = LATEST.get(derived["pairId"])
+                        if not previous or time_ms(previous["receivedAt"]) <= time_ms(
+                            derived["receivedAt"]
+                        ):
+                            LATEST[derived["pairId"]] = derived
             if batch["events"]:
                 if pending:
                     pending["events"].extend(batch["events"])

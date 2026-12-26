@@ -17,12 +17,10 @@ export interface LimitStock {
   amount: number | null;
   floatCap: number | null;
   turnover: number | null;
-  limitPct: number | null;
   status: string | null;
   memberships?: Partial<Record<SectorKind, string[]>>;
   price?: number | null;
   groupStatus?: string | null;
-  sectorTooltip?: string | null;
 }
 
 export interface LimitGroup {
@@ -38,15 +36,9 @@ export interface LimitBoard {
   date: string | null;
   dates: string[];
   previousDate: string | null;
+  source: string;
+  promotionSample: number;
   metrics: Record<string, { current: number | null; previous: number | null }>;
-  metricCurves?: Record<
-    string,
-    {
-      metricKey: string;
-      today: { time: string; value: number }[];
-      yesterday: { time: string; value: number }[];
-    } | null
-  >;
   pools: Record<PoolKind, LimitStock[] | null>;
   groups: LimitGroup[];
   history: Array<{

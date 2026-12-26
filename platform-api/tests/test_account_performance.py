@@ -30,6 +30,26 @@ def db():
 START = datetime(2026, 9, 1, tzinfo=UTC)
 
 
+def test_capital_permission_denial_keeps_coverage_missing(db, monkeypatch):
+    import httpx
+
+    from app import account_performance as perf
+
+    db.execute("CREATE TABLE account_risk_snapshots(account_id TEXT, as_of TEXT)")
+    db.executemany("INSERT INTO account_risk_snapshots VALUES ('a', ?)", [
+        ((datetime.now(UTC) - timedelta(hours=h)).isoformat(),) for h in [3, 2]
+    ])
+    monkeypatch.setattr(perf, "connection", lambda: db)
+    code = "bybit_funding_history_permission_denied_10005"
+    response = httpx.Response(503, json={"detail": code}, request=httpx.Request("GET", "http://test"))
+    monkeypatch.setattr(perf, "runtime_get", lambda *a, **kw: response)
+    perf.sync_capital_history("a")
+    assert tuple(db.execute("SELECT status,error_code FROM account_capital_sync").fetchone()) == (
+        "failed", code
+    )
+    assert not db.execute("SELECT 1 FROM account_capital_coverage").fetchone()
+
+
 def points(values, currency="USD"):
     return [
         Point(

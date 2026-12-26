@@ -25,13 +25,32 @@
     const [year, number] = month.split('-').map(Number);
     return new Date(Date.UTC(year, number - 1 - distance, 1)).toISOString().slice(0, 7);
   }
+  const unavailable = computed(() => {
+    if (!history.value || !selected.value) return [];
+    const prior = precedingMonth(selected.value, table.value === 'monthly' ? 1 : 12);
+    return history.value.countries.flatMap((country) => {
+      const missing = [prior, selected.value].filter(
+        (month) =>
+          !country.points.some(
+            (p) => p.month === month && p.tonnes != null && Number.isFinite(Number(p.tonnes)),
+          ),
+      );
+      return missing.length ? [country.label + '（' + missing.join('、') + '）'] : [];
+    });
+  });
   const rows = computed(() => {
     if (!history.value || !selected.value) return [];
     const prior = precedingMonth(selected.value, table.value === 'monthly' ? 1 : 12);
     const result = history.value.countries.flatMap((country) => {
       const now = country.points.find((p) => p.month === selected.value);
       const before = country.points.find((p) => p.month === prior);
-      if (!now || !before) return [];
+      if (
+        now?.tonnes == null ||
+        before?.tonnes == null ||
+        !Number.isFinite(Number(now.tonnes)) ||
+        !Number.isFinite(Number(before.tonnes))
+      )
+        return [];
       const delta = Number(now.tonnes) - Number(before.tonnes);
       if ((table.value === 'buyers' && delta <= 0) || (table.value === 'sellers' && delta >= 0))
         return [];
@@ -181,6 +200,10 @@
         >
         <span v-else>{{ precedingMonth(selected, 12) }} 至 {{ selected }}</span>
       </div>
+      <details v-if="unavailable.length">
+        <summary>{{ unavailable.length }} 个国家或地区缺少可比报告期</summary>
+        <p>{{ unavailable.join('、') }}</p>
+      </details>
       <div class="table-scroll" tabindex="0" aria-label="国家黄金储备变化">
         <table
           ><thead

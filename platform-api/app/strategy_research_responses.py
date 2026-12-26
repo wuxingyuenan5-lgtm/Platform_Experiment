@@ -199,6 +199,7 @@ class CrossSpreadClosePoint(BaseModel):
     at: int
     bucket: int
     spread: str
+    ratePct: str | None = None
     fromTicks: bool = False
     mt5CarryAt: int | None = None
     breakBefore: bool = False

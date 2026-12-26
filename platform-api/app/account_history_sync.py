@@ -14,6 +14,7 @@ from app.live_venue_snapshot_sync import (
     _persist_fills,
     _persist_orders,
     _persist_pnl,
+    _persist_snapshot_events,
     _persist_venue_event,
     _persist_venue_snapshot,
     _sync_account_finance,
@@ -126,10 +127,7 @@ def sync_account_history(account_id: str) -> None:
                 realized_by_instrument=realized,
                 fees_by_instrument=fees,
             )
-            for fill in snapshot["fills"]:
-                _persist_venue_event(db, account_id, "trade_fill", fill)
-            for event in snapshot.get("economicEvents", []):
-                _persist_venue_event(db, account_id, str(event["eventType"]), event)
+            _persist_snapshot_events(db, account_id, snapshot)
             current = db.execute(
                 "SELECT payload_json FROM account_venue_snapshots WHERE account_id=?", (account_id,)
             ).fetchone()
@@ -209,13 +207,14 @@ def backfill_missing_native_fills(account_id: str) -> int:
         if page.get("accountId") != account_id:
             raise ValueError("History fill account identity mismatch")
         with connection() as db:
+            identities = load_order_identities(db)
             for fill in page.get("items", []):
                 existed = db.execute(
                     "SELECT 1 FROM venue_account_events WHERE account_id=? AND source=? "
                     "AND event_type='trade_fill' AND external_id=?",
                     (account_id, fill["source"], fill["externalFillId"]),
                 ).fetchone()
-                _persist_venue_event(db, account_id, "trade_fill", fill)
+                _persist_venue_event(db, account_id, "trade_fill", fill, identities=identities)
                 count += not bool(existed)
         cursor = page.get("nextCursor")
         if not cursor:

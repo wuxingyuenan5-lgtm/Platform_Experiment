@@ -119,26 +119,31 @@ def test_daily_ties_preserve_source_order_while_matrix_reverses_and_keeps_missin
 
 
 def test_bad_last_category_preserves_existing_published_archive(monkeypatch):
-    day = "20261208"
+    from datetime import datetime
+
+    from app.research_provider_errors import ResearchProviderError
+
     written = []
     monkeypatch.setattr(archive, "write_local_json", lambda *args: written.append(args))
+    monkeypatch.setattr(archive, "get_limit_board", lambda _: {"pools": {"up": []}, "groups": []})
 
-    def read(_, path, **params):
-        kind = params["kind"]
-        common = {"kind": kind, "top": [], "bottom": [], "count": 0}
-        if path == "/api/sectors":
-            return {**common, "date": day}
-        column = {"date": "20261209" if kind == "style" else day, "top": [], "bottom": []}
-        return {
-            "kind": kind,
-            "end": day,
-            "requested": 10,
-            "days": 1,
-            "dates": [column["date"]],
-            "columns": [column],
-        }
+    async def rankings(_client, params, _headers):
+        wrong = params["fs"].startswith("m:90+t:1") and params["po"] == "0"
+        stamp = datetime(2026, 12, 9 if wrong else 8, 15, tzinfo=archive.CHINA)
+        row = dict(
+            f124=int(stamp.timestamp()),
+            f12="BK001",
+            f14="测试",
+            f3=2,
+            f104=1,
+            f105=2,
+            f106=1,
+            f128="股票",
+            f136=2,
+        )
+        return {"data": {"total": 1, "diff": [row]}}
 
-    monkeypatch.setattr(archive, "_get", read)
-    with pytest.raises(ValueError, match="wrong rotation session"):
-        archive.archive_limit_sector_reference(None, "2026-12-08")
+    monkeypatch.setattr(archive, "_eastmoney_clist", rankings)
+    with pytest.raises(ResearchProviderError, match="sector_session_mismatch"):
+        archive.refresh_limit_sector_reference("2026-12-08")
     assert written == []

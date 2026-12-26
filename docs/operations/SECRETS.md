@@ -17,6 +17,12 @@ Repository / Database / API / Audit
 
 Secret 值不得越过 Runtime Gateway 内部边界。Platform 只管理引用、Provider、版本与轮换元数据。
 
+### Git 隐私检查
+
+Husky 在 lint-staged 完成后运行 `scripts/scan-secrets.py --staged`，读取 Git 暂存区的实际内容。推送前从 Git 提供的引用计算新增提交，逐次检查变更，包括后来删除的文件。新分支排除同一远端已知历史，未知目标检查全部引入历史。已有分支缺少远端基线时先同步远端引用再重试。不得在日志中打印凭据原文。
+
+本地发布和 CI 保留工作区扫描。运行库、备份、凭据及账户导出保留在仓库外或既有私有数据目录。前端公开配置和测试样本仍检查内容。检测到真实凭据时应停止共享并按本手册处理，不要仅删除工作区中的文件。
+
 ## 2. Reference Grammar
 
 ```text
@@ -72,6 +78,12 @@ VariableGlobal/bybit-live-001/VERSION
 - 默认实现依赖可选 `pywin32`。
 - 非 Windows、依赖缺失和字段缺失全部 fail-closed。
 - Test 使用注入 Reader，不访问真实 Credential Manager。
+
+贝塔新增 Bybit 监控账户时，在网页仅填写账户别名。由 Runtime 在同一 Windows 用户会话打开独立窗口，用户本人输入只读 API Key 和 Secret 并确认。未提交的窗口 3 分钟后关闭。需安装 Runtime 的 Bybit 依赖（含 Windows 上的 `pywin32`）与 Tk。
+
+校验通过后，凭据目标为 `VariableGlobal/bybit-beta-<标识>/API_KEY` 和同目录的 `SECRET`，平台仅保存 `secret://windows-credential-manager/bybit-beta-<标识>` 引用。绑定不会覆盖已有凭据。如果本机已保存但网页未收到结果，先刷新账户列表，仍未出现时可用原来两项凭据重新完成绑定。不得把凭据填入别名、日志或聊天。
+
+排查绑定失败时，先看本机窗口提示的步骤和数字错误码。别名不参与鉴权。已有账户核对失败时，先检查原账户。新密钥校验返回 [Bybit 10010](https://bybit-exchange.github.io/docs/v5/error) 时才有明确的 IP 不匹配证据。窗口只显示预设说明和可用的数字码，不回显 SDK 原始异常或请求内容。反馈问题时只需提供提示文字。
 
 ## 5. Inspection
 

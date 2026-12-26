@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+import argparse
 import math
 import re
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SELF_PATH = Path("scripts/scan-secrets.py")
 ALLOW_MARKER = "secret-scan: allow"
 ALLOWED_ENV_NAMES = {".env.example", ".env.live.example"}
 # These tracked frontend manifests were reviewed: they contain only VITE_* public
@@ -33,10 +34,39 @@ SKIP_SUFFIXES = {
     ".woff",
     ".woff2",
     ".ttf",
-    ".zip",
     ".pdf",
-    ".db",
 }
+PRIVATE_SUFFIXES = (
+    ".db",
+    ".sqlite",
+    ".sqlite3",
+    ".duckdb",
+    ".duckdb.wal",
+    ".bak",
+    ".backup",
+    ".dump",
+    ".sql.gz",
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".zip",
+    ".7z",
+    ".tar",
+    ".tar.gz",
+    ".parquet",
+    ".feather",
+)
+PRIVATE_ROOTS = (
+    "platform-api/data/",
+    "platform-api/scripts/data/",
+    "execution-runtime/data/",
+    "data/",
+    "outputs/",
+    "tmp/",
+    ".codex/releases/",
+    ".codex/dev-platform/",
+)
 PLACEHOLDER_TERMS = {
     "example",
     "placeholder",
@@ -64,22 +94,27 @@ KNOWN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{20,}\b")),
 )
 LITERAL_ASSIGNMENT = re.compile(
-    r"(?i)\b(?:api[_-]?secret|private[_-]?key|client[_-]?secret|password)\b"
-    r"\s*[:=]\s*[\"']([^\"']{20,})[\"']"
+    r"""(?i)(?:\b|_)(?:api[_-]?(?:key|secret)|private[_-]?key|client[_-]?secret|password|access[_-]?token)\b"""
+    r"""["']?\s*[:=]\s*(?:["']([^"']{20,})["']|([A-Za-z0-9_+/=.-]{20,})\s*(?:#.*)?$)"""
 )
-DOCUMENT_PASSWORD_ASSIGNMENT = re.compile(
-    r"密码\s*[：:]\s*[`*_\"']*([A-Za-z0-9!@#$%^&./+_-]{6,})"
-)
+DOCUMENT_PASSWORD_ASSIGNMENT = re.compile(r"密码\s*[：:]\s*[`*_\"']*([A-Za-z0-9!@#$%^&./+_-]{6,})")
 SQL_IDENTIFIED_BY = re.compile(r"(?i)\bIDENTIFIED\s+BY\s+['\"]([^'\"]{6,})['\"]")
-WEAK_HASH_LITERAL = re.compile(
-    r"(?i)\b(?:MD5|SHA1)\s*\(\s*['\"]([^'\"]+)['\"]\s*\)"
-)
+WEAK_HASH_LITERAL = re.compile(r"(?i)\b(?:MD5|SHA1)\s*\(\s*['\"]([^'\"]+)['\"]\s*\)")
 
 
 def tracked_files() -> list[Path]:
     try:
         output = subprocess.check_output(
-            ["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            [
+                "git",
+                "-C",
+                str(ROOT),
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
             stderr=subprocess.DEVNULL,
         )
         return [ROOT / item.decode("utf-8") for item in output.split(b"\0") if item]
@@ -87,12 +122,28 @@ def tracked_files() -> list[Path]:
         raise SystemExit("Cannot enumerate repository files. Secret scan stopped.") from exc
 
 
-def forbidden_env_file(path: Path) -> bool:
-    relative = path.relative_to(ROOT)
-    if relative in ALLOWED_PUBLIC_ENV_PATHS:
-        return False
-    name = path.name.lower()
-    return (name == ".env" or name.startswith(".env.")) and name not in ALLOWED_ENV_NAMES
+def private_reason(relative: Path) -> str | None:
+    name = relative.name.lower()
+    if (name == ".env" or name.startswith(".env.")) and (
+        name not in ALLOWED_ENV_NAMES and relative not in ALLOWED_PUBLIC_ENV_PATHS
+    ):
+        return "private environment file"
+    if relative.as_posix().lower().startswith(PRIVATE_ROOTS) or any(
+        part.lower() in {"backup", "backups", ".local", "credentials"} for part in relative.parts
+    ):
+        return "private runtime or backup directory"
+    if name.endswith(PRIVATE_SUFFIXES) or re.search(
+        r"\.(?:db|sqlite3?|duckdb)-(?:wal|shm|journal)$", name
+    ):
+        return "database, backup or credential file"
+    if name == "account.json" and relative.as_posix().startswith("platform-web/src/locales/"):
+        return None
+    if name in {"bybitapi.txt", "credentials.json", "secrets.json"} or re.fullmatch(
+        r"(?:accounts?|account[_-](?:snapshot|statement|balance|export|credentials)|trade[_-]history|positions|wallet[_-]balance)(?:[-_]\d+)?\.(?:csv|xlsx?|jsonl?)",
+        name,
+    ):
+        return "private account or credential file"
+    return None
 
 
 def shannon_entropy(value: str) -> float:
@@ -113,7 +164,7 @@ def is_runtime_password_reference(line: str, value: str) -> bool:
 
 
 def looks_like_high_entropy_secret(value: str) -> bool:
-    if is_placeholder(value):
+    if is_placeholder(value) or value.startswith(("process.env.", "import.meta.env.")):
         return False
     character_classes = sum(
         (
@@ -148,32 +199,14 @@ def validate_detection_patterns() -> None:
     assert documentation_findings("本次临时密码：$DemoPassword") == []
     assert documentation_findings("密码：PowerShell A 中显示的本次临时密码") == []
     assert documentation_findings("密码：`12345678`") == ["plaintext_document_password"]
-    assert documentation_findings("IDENTIFIED BY 'FixedPassword123!'") == [
-        "fixed_sql_password"
-    ]
-    assert documentation_findings("SELECT MD5('123456')") == [
-        "weak_password_hash_literal"
-    ]
+    assert documentation_findings("IDENTIFIED BY 'FixedPassword123!'") == ["fixed_sql_password"]
+    assert documentation_findings("SELECT MD5('123456')") == ["weak_password_hash_literal"]
 
 
-def scan_file(path: Path) -> list[str]:
-    relative = path.relative_to(ROOT)
-    # The scanner contains its own detection regexes and test fixtures as source
-    # text. Skipping only this implementation file avoids deterministic self-
-    # matches while every other tracked file remains inside the scan boundary.
-    if relative == SELF_PATH:
-        return []
-    if forbidden_env_file(path):
-        return [f"{relative}: tracked environment file is forbidden"]
-    if path.suffix.lower() in SKIP_SUFFIXES:
-        return []
-    try:
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        return []
-    except OSError:
-        return [f"{relative}: unable to read file"]
-
+def scan_content(relative: Path, data: bytes) -> list[str]:
+    if data.startswith(b"SQLite format 3\0"):
+        return [f"{relative}: SQLite database"]
+    text = data.decode("utf-8", errors="replace")
     findings: list[str] = []
     for line_number, line in enumerate(text.splitlines(), start=1):
         if ALLOW_MARKER in line:
@@ -181,29 +214,112 @@ def scan_file(path: Path) -> list[str]:
         for name, pattern in KNOWN_PATTERNS:
             if pattern.search(line):
                 findings.append(f"{relative}:{line_number}: {name}")
-        assignment = LITERAL_ASSIGNMENT.search(line)
-        if assignment and looks_like_high_entropy_secret(assignment.group(1)):
+        if any(
+            looks_like_high_entropy_secret(m[1] or m[2]) for m in LITERAL_ASSIGNMENT.finditer(line)
+        ):
             findings.append(f"{relative}:{line_number}: high_entropy_secret_assignment")
-        if path.suffix.lower() == ".md":
+        if relative.suffix.lower() == ".md":
             for finding in documentation_findings(line):
                 findings.append(f"{relative}:{line_number}: {finding}")
     return findings
 
 
-def main() -> int:
-    validate_detection_patterns()
-    findings: list[str] = []
-    for path in tracked_files():
-        if path.is_symlink():
+def git(*args: str) -> bytes:
+    return subprocess.check_output(["git", "-C", str(ROOT), *args], stderr=subprocess.DEVNULL)
+
+
+def changes(*args: str) -> Iterator[tuple[Path, str, str]]:
+    raw = git(*args, "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=ACMTUXB", "--")
+    fields = raw.split(b"\0")[:-1]
+    for meta, name in zip(fields[::2], fields[1::2], strict=True):
+        _, mode, _, oid, _ = meta.decode("ascii").split()
+        yield Path(name.decode("utf-8")), mode, oid
+
+
+def outgoing(remote: str, updates: list[str]) -> Iterator[tuple[Path, str, str]]:
+    for update in updates:
+        _, tip, _, base = update.split()
+        if not all(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) for oid in (tip, base)):
+            raise ValueError("invalid push input")
+        if not tip.strip("0"):  # Branch deletion.
             continue
-        if path.is_file():
-            findings.extend(scan_file(path))
+        exclude = []
+        if base.strip("0"):
+            exclude = [base]  # The remote tip supplied by Git wins over local tracking refs.
+        elif re.fullmatch(r"[\w.-]+", remote):
+            exclude = (
+                git("for-each-ref", "--format=%(objectname)", f"refs/remotes/{remote}/")
+                .decode()
+                .split()
+            )
+        commits = git(
+            "rev-list",
+            "--parents",
+            "--reverse",
+            "--topo-order",
+            tip + "^{commit}",
+            "--not",
+            *exclude,
+            "--",
+        )
+        for row in commits.decode().splitlines():
+            # Compare merges to their first parent, including edits made during conflict resolution.
+            commit, *parents = row.split()
+            yield from changes(
+                "diff-tree", "--no-commit-id", "-r", *(parents[:1] or ["--root"]), commit
+            )
+
+
+def scan(entries: Iterator[tuple[Path, str, str]]) -> list[str]:
+    findings: list[str] = []
+    seen = set()
+    for relative, mode, oid in entries:
+        if (relative, oid) in seen:
+            continue
+        seen.add((relative, oid))
+        if reason := private_reason(relative):
+            findings.append(f"{relative}: {reason}")
+        elif mode not in {"100644", "100755"}:
+            findings.append(f"{relative}: cannot verify link, submodule or unresolved entry")
+        elif relative.suffix.lower() not in SKIP_SUFFIXES:
+            try:
+                data = git("cat-file", "blob", oid) if oid else (ROOT / relative).read_bytes()
+            except (OSError, subprocess.CalledProcessError):
+                findings.append(f"{relative}: unable to read content")
+                continue
+            findings.extend(scan_content(relative, data))
+    return findings
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--staged", action="store_true")
+    mode.add_argument("--push", metavar="REMOTE")
+    args = parser.parse_args()
+    validate_detection_patterns()
+    try:
+        if args.staged:
+            findings = scan(changes("diff", "--cached"))
+        elif args.push:
+            findings = scan(outgoing(args.push, sys.stdin.readlines()))
+        else:
+            findings = scan(
+                (path.relative_to(ROOT), "100644", "")
+                for path in tracked_files()
+                if not path.is_symlink() and path.is_file()
+            )
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        print(
+            "Cannot verify Git objects or baseline. Check the input and fetch the remote tip before retrying."
+        )
+        return 1
     if findings:
         print("Secret scan failed. Remove or rotate the credential; do not merely rename it.")
         for finding in findings:
             print(f"- {finding}")
         return 1
-    print("Secret scan passed for tracked and non-ignored working files.")
+    print("Secret scan passed.")
     return 0
 
 

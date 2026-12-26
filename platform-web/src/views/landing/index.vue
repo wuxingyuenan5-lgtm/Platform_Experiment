@@ -83,7 +83,7 @@
 
   const navItems: LandingItem[] = [
     { label: '对冲基金看板', path: '/hedge-board/macro' },
-    { label: '策略', path: '/strategy/index' },
+    { label: '策略', path: '/strategy/platform' },
     { label: '风险管理', path: '/risk/detail' },
     { label: '金融AI分析', path: '/financial-ai/index' },
   ];
@@ -97,7 +97,7 @@
     },
     {
       label: '策略研究',
-      path: '/strategy/index',
+      path: '/strategy/platform?section=analysis',
 
       icon: LineChartOutlined,
     },
@@ -116,10 +116,10 @@
   ];
 
   async function go(path: string) {
-    // The public page renders before checking the session. Resolve it here
-    // so choosing an entry keeps the existing logout-and-sign-in flow.
-    await userStore.hydrateSession();
-    await userStore.logout(false);
+    if (await userStore.hydrateSession()) {
+      await router.push(path);
+      return;
+    }
     router.push({
       path: '/login',
       query: { redirect: path },

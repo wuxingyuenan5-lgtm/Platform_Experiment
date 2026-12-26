@@ -51,6 +51,8 @@ function setup() {
   new Function('require', 'module', 'exports', code)(
     (name) => {
       if (name === 'vue') return { ...vue, onMounted() {}, onBeforeUnmount() {} };
+      if (name === '../composables/researchWorkspace')
+        return { useResearchViewState: (_name, initial) => vue.ref(initial) };
       if (name === 'ant-design-vue') return {};
       if (name === 'vue-router')
         return {

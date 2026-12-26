@@ -105,7 +105,9 @@ def test_daily_basis_requires_a_matching_closed_day(client):
         "/api/v1/research/strategies/funding/analysis",
         params={"view": "basis", "symbol": "BTC", "window": "all", "resolution": "1d"},
     )
-    assert response.json()["data"]["basis"] == [{"at": day - DAY_MS, "closeBasis": "3"}]
+    assert response.json()["data"]["basis"] == [
+        {"at": day - DAY_MS, "closeBasis": "3", "ratePct": "2.91262136"}
+    ]
     assert response.json()["data"]["referenceSpotClose"] == "103"
 
 
@@ -189,7 +191,7 @@ def test_funding_analysis_windows_pair_only_matching_prices_and_keep_borrow_miss
     basis = client.get(url, params={**params, "view": "basis"}).json()["data"]
     assert basis["bucketMs"] == 900_000
     assert basis["basis"] == [
-        {"at": stamp, "closeBasis": "1.25"}
+        {"at": stamp, "closeBasis": "1.25", "ratePct": "0.04164931"}
     ]
     assert basis["referenceSpotClose"] == "3001.25"
     for resolution, millis in [
@@ -593,3 +595,71 @@ def test_history_merges_indicated_and_settled_funding_at_requested_resolution(cl
         "指标资金费率（%）",
         "已结算资金费率（%）",
     }
+
+
+def test_market_scan_projects_once_without_pair_expansion(client):
+    from app.strategy_research_projection import read_projection
+    from app.strategy_research_series import Deriver
+
+    stamp = int(datetime.now(UTC).timestamp() * 1000)
+    items = [dict(symbol=sym, fundingRate="0", nextFundingTime=str(stamp + 60000))
+             for sym in ("BTCUSDT", "ETHUSDT")]
+    event = dict(kind="market_scan", stream="bybit:scan", eventId="x:1", quoteScope="public",
+                 runtimeReceivedAt=datetime.fromtimestamp(stamp/1000, UTC).isoformat(),
+                 payload=dict(samplingIntervalMs=60000, linearTickers={
+                     "time": stamp, "retCode": 0, "result": {"list": items}}))
+    assert Deriver().consume(event) == []
+    publish(dict(schemaVersion="market-events.v1", after=None, nextCursor="x:1",
+                 events=[event], capture={}))
+    assert read_projection("funding_minute","BTCUSDT")[0]["sourceResolution"] == "60s_scan"
+    assert read_projection("funding_latest","ETHUSDT")[0]["payload"]["fundingRate"] == "0"
+
+
+@pytest.mark.parametrize("minutes", [1, 5])
+def test_review_repairs_price_and_recomputes_same_minute_basis(client, minutes):
+    from app.strategy_research_projection import read_projection
+
+    width = str(minutes * 60000)
+
+    def price(seq, category, close, review=False):
+        payload = dict(symbol="BTCUSDT", category=category, priceType="trade", intervalMs=width,
+                       requestedFromMs="0", requestedThroughMs=width, response=dict(
+                           retCode=0, time=86500000, result=dict(symbol="BTCUSDT", category=category,
+                               list=[[width,"100","110","99",close]])))
+        if review:
+            payload["reviewDay"] = 0
+        return dict(kind="price_history", stream=f"bybit:{category}:BTCUSDT:trade:{minutes}m",
+                    runtimeReceivedAt=datetime.now(UTC).isoformat(), eventId=f"p:{seq}",
+                    payload=payload, quoteScope="public")
+    for i, event in enumerate([price(1,"spot","108"),price(2,"linear","103"),
+                               price(3,"spot","104",True)]):
+        publish(dict(schemaVersion="market-events.v1", after=f"p:{i}" if i else None,
+                     nextCursor=event["eventId"], events=[event], capture={}))
+    basis = read_projection("funding_basis","BTC")
+    assert len(basis)==1 and basis[0]["ohlc"]["midSpread"]["close"] == "1"
+    assert basis[0]["validDurationMs"] == int(width)
+
+
+def test_paired_five_minute_close_without_leg_quotes(client):
+    from app.strategy_research_projection import read_projection
+
+    observed = 1799999999000
+    pair = "cross-gold"
+    event = dict(
+        kind="spread_minute", stream=pair, quoteScope="fixed_account_worker",
+        ingestionMode="live", eventId="a:1",
+        runtimeReceivedAt=datetime.now(UTC).isoformat(),
+        payload=dict(entity=pair, intervalMs=300000, bucketStartMs=observed // 300000 * 300000,
+                     lastObservedMs=observed, lastQuality=[], quality=[],
+                     values={"midSpread": dict(open="7", high="9", low="5", close="8")}),
+    )
+    publish(dict(schemaVersion="market-events.v1", after=None, nextCursor="a:1",
+                 events=[event], capture={}))
+    assert read_projection("quote_minute", "mt5:XAUUSD") == []
+    assert read_projection("spread_minute", pair)[0]["values"]["midSpread"]["high"] == "9"
+    latest = read_projection("spread_latest", pair)[0]
+    assert latest["midSpread"] == "8" and "left" not in latest and "right" not in latest
+    for kind in ("spread_all", "spread_valid"):
+        point = read_projection(kind, pair)[0]
+        assert point["samplingIntervalMs"] == 300000
+        assert point["timeMs"] == str(observed) and point["validDurationMs"] == 0

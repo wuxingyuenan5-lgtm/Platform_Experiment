@@ -81,3 +81,16 @@ def test_truncated_full_windows_do_not_create_a_thin_early_rank_history():
     result = price_breadth(histories, days, days[-1], 3)
     assert result["ma30"][0]["date"] >= days[60]
     assert len(result["ma30"]) > 100, "IPO history must not truncate the market's window"
+
+
+def test_shared_price_archive_reuses_body_for_dated_paths(tmp_path):
+    from app.research_raw_cache import archive_writer, cached_price, store_raw
+
+    folder = tmp_path / "raw/equity"
+    with archive_writer(folder / "crowding-prices.sqlite3") as db:
+        for day in ["2026-11-05","2026-11-06"]:
+            store_raw(db, f"crowding_price_cache/{day}/sh600000.json", b"price")
+        assert db.execute("select count(*) from objects").fetchone()[0] == 1
+        assert db.execute("select count(*) from files").fetchone()[0] == 2
+    assert cached_price(folder / "crowding_price_cache/2026-11-06/sh600000.json") == b"price"
+    assert cached_price(folder / "crowding_price_cache/2026-11-07/sh600000.json") is None

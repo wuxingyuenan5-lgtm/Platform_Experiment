@@ -5,9 +5,9 @@
         <h3>{{ group.label }}</h3>
         <time v-if="date && group.field === 'change'" :datetime="date">{{ date }} 收盘</time>
       </header>
-      <div class="leader-columns">
-        <div v-for="side in sides" :key="side.key">
-          <h4>{{ side.label }}</h4>
+      <div class="leader-columns" :class="{ single: group.single }">
+        <div v-for="side in group.single ? sides.slice(0, 1) : sides" :key="side.key">
+          <h4 v-if="!group.single">{{ side.label }}</h4>
           <div
             :class="{ 'leader-list--scrollable': fullRanking }"
             :role="fullRanking ? 'region' : undefined"
@@ -62,19 +62,20 @@
     { key: 'down', label: '最弱' },
   ] as const;
   const periods = [
-    { field: 'change', label: '今日最强 / 最弱' },
+    { field: 'change', label: '今日强弱排行' },
     { field: 'change_5d', label: '5日强弱排行' },
     { field: 'change_20d', label: '20日强弱排行' },
   ] as const;
   const groups = computed(() =>
-    periods.map((period) => ({
-      ...period,
-      ...strengthRanking(
-        props.rows,
-        period.field,
-        props.fullRanking ? props.rows.length : undefined,
-      ),
-    })),
+    periods.map((period) => {
+      const size = props.rows.filter((row) => row[period.field] !== null).length;
+      const single = size <= 10;
+      return {
+        ...period,
+        single,
+        ...strengthRanking(props.rows, period.field, single || props.fullRanking ? size : 5),
+      };
+    }),
   );
   const formatPct = (value: number | null) =>
     value === null
@@ -87,6 +88,10 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
     margin-top: 10px;
+  }
+
+  .leader-columns.single {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .leader-columns h4 {

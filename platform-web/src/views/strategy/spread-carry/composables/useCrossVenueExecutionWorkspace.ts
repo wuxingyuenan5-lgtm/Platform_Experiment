@@ -44,7 +44,6 @@ function requestErrorMessage(error: unknown, fallback: string) {
 
 export function useCrossVenueExecutionWorkspace() {
   const pageActive = useKeepAliveActive();
-  const selectedPair = ref('XAUTUSDT-XAUUSD');
   const executionStage = ref<'open' | 'close' | 'funding'>('open');
   const executionMode = ref<CrossSpreadExecutionMode>('market');
   const closeExecutionMode = ref<CrossSpreadExecutionMode>('market');
@@ -509,7 +508,6 @@ export function useCrossVenueExecutionWorkspace() {
     prepareOpenDraft,
     qtyError,
     qtyInput,
-    selectedPair,
     shortSpread,
     snapshot,
     snapshotError,
@@ -520,6 +518,7 @@ export function useCrossVenueExecutionWorkspace() {
     takeProfitExecution,
     takeProfitLimitStrategy,
     takeProfitSpreadInput,
+    tradingRules,
     tradingRuleRows,
     triggerSpreadInput,
     usdtUsdText,

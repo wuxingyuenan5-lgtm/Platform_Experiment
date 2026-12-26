@@ -143,6 +143,7 @@ def test_synchronised_closes_own_chart_and_distribution():
             "at": close_at,
             "bucket": close_at - 300_000,
             "spread": "8.85",
+            "ratePct": "0.21216916",
             "fromTicks": False,
         }
     ]

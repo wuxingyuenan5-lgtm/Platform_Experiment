@@ -137,7 +137,35 @@ def test_cross_spread_mt5_preflight_failure_creates_no_execution_batch(
     assert created == 0
 
 
+def test_write_evidence_stops_at_kill_switch_and_never_guesses_runtime(monkeypatch):
+    from app import cross_spread, execution_risk_repository
+
+    monkeypatch.setattr(cross_spread, "_cross_spread_live_execution_gate_allows_write", lambda _: True)
+    blocked = True
+
+    def kill_switch(strategy, accounts):
+        assert strategy == cross_spread.STRATEGY_INSTANCE_ID and accounts == ["a", "b"]
+        return blocked
+
+    def caps(url, timeout):
+        import httpx
+
+        assert url.endswith("/gateway/capabilities")
+        if blocked:
+            raise AssertionError("No capability lookup when blocked")
+        raise httpx.ReadTimeout("offline")
+
+    monkeypatch.setattr(execution_risk_repository, "first_enabled_kill_switch", kill_switch)
+    monkeypatch.setattr(cross_spread.runtime_transport, "get", caps)
+    assert cross_spread._cross_spread_write_checks(["a", "b"])["killSwitchClear"] is False
+    blocked = False
+    assert cross_spread._cross_spread_write_checks(["a", "b"]) == {
+        "liveTradingEnabled": True, "killSwitchClear": True,
+    }
+
+
 def test_cross_spread_trading_rules_come_from_native_specifications(monkeypatch) -> None:
+    monkeypatch.setattr("app.cross_spread._cross_spread_live_execution_gate_allows_write", lambda settings: False)
     monkeypatch.setattr(
         "app.cross_spread._bound_cross_spread_account_id",
         lambda role: "bybit-live-main" if role == "bybit_leg" else "mt5-live-main",
@@ -157,6 +185,7 @@ def test_cross_spread_trading_rules_come_from_native_specifications(monkeypatch)
     rules = get_cross_spread_trading_rules()
 
     assert rules.execution_state == "executable"
+    assert rules.bybit.access_checks["platformWrite"] == {"liveTradingEnabled": False}
     assert rules.bybit.source == "bybit_live"
     assert rules.bybit.min_quantity == Decimal("0.001")
     assert rules.mt5.source == "mt5_live"
@@ -236,7 +265,8 @@ def test_cross_spread_snapshot_proxies_runtime_market_data(monkeypatch, tmp_path
     with connection() as db:
         row = db.execute(
             """
-            SELECT strategy_key, left_symbol, right_symbol, long_spread, funding_rate, usdt_usd
+            SELECT strategy_key, left_symbol, right_symbol, long_spread, funding_rate, usdt_usd,
+                   left_bid,left_ask,right_bid,right_ask,payload_json
             FROM market_spread_snapshots
             """
         ).fetchone()
@@ -249,6 +279,11 @@ def test_cross_spread_snapshot_proxies_runtime_market_data(monkeypatch, tmp_path
     assert row["long_spread"] == "-0.70"
     assert row["funding_rate"] == "0.0001"
     assert row["usdt_usd"] == "0.9998"
+    assert all(row[k] is None for k in ("left_bid", "left_ask", "right_bid", "right_ask"))
+    assert '"bid":' not in row["payload_json"] and '"ask":' not in row["payload_json"]
+    from app.market_data import get_latest_cross_spread_market_snapshot
+    stale = get_latest_cross_spread_market_snapshot(strategy_key="cross_venue_spread")
+    assert stale is not None and stale.mt5.quote is None and stale.bybit.quote is None
     assert snapshot_count == 1
 
     with TestClient(app) as client:

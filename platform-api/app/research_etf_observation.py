@@ -10,7 +10,7 @@ import re
 import ssl
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
@@ -234,6 +234,45 @@ def minute_coverage(rows):
             "expected": len(required), "covered": len(required) - len(missing), "missingTimes": missing}
 
 
+def five_minute_bars(rows):
+    """Sum complete sessions in five-minute windows, never bridge the lunch break."""
+    from app.research_etf_cumulative import MINUTES, SLOTS
+
+    by_time = {r["day"][11:16]: r for r in rows}
+    bars = []
+    for i, end in enumerate(SLOTS):
+        slots = MINUTES[5 * i:5 * i + 5]
+        if any(slot not in by_time and slot not in {"14:58", "14:59"} for slot in slots):
+            continue
+        total = sum((_number(by_time[t]["amount"]) for t in slots if t in by_time), Decimal(0))
+        bars.append({**by_time[end], "amount": str(total)})
+    return bars
+
+
+def compact_session(minutes, checks):
+    from app.research_etf_cumulative import SLOTS
+
+    compact = {}
+    for symbol, rows in minutes.items():
+        check = checks[symbol]
+        if check.get("intervalMinutes") == 5:
+            compact[symbol] = rows
+            continue
+        bars = five_minute_bars(rows)
+        if not bars:
+            raise ValueError("no complete five-minute ETF bar")
+        through = max(slot for slot in SLOTS if slot <= check["through"])
+        expected = [slot for slot in SLOTS if slot <= through]
+        present = {bar["day"][11:16] for bar in bars}
+        checks[symbol] = {
+            **check, "intervalMinutes": 5, "through": through, "expected": len(expected),
+            "covered": len(present), "missingTimes": sorted(set(expected) - present),
+            "sourceMissingTimes": check["missingTimes"],
+        }
+        compact[symbol] = bars
+    return compact
+
+
 def _close_matches_quote(symbol, rows, quote):
     quote_close = _number(quote["f2"])
     minute_close = _number(rows[-1]["close"])
@@ -256,7 +295,13 @@ def _keep_complete_session(symbol, old, minutes, checks, quote):
     if previous.get("through") != "15:00" or not previous.get("sourceUrl"):
         return
     rows = parse_minutes(old["data"]["klines"][symbol])
-    checked = minute_coverage(rows)
+    if previous.get("intervalMinutes") == 5:
+        from app.research_etf_cumulative import SLOTS
+        if [r["day"][11:16] for r in rows] != list(SLOTS):
+            return
+        checked = {**previous, "date": rows[-1]["day"][:10]}
+    else:
+        checked = minute_coverage(rows)
     if (
         checked["date"] != incoming["date"]
         or checked["through"] != "15:00"
@@ -278,6 +323,8 @@ def _keep_complete_session(symbol, old, minutes, checks, quote):
 
 def _verify_minute_total(symbol, rows, coverage, quote):
     if coverage["recovered"] and coverage["through"] == "15:00":
+        if not _close_matches_quote(symbol, rows, quote):
+            raise ValueError("recovered minute close disagrees with quote: " + symbol)
         total = sum((_number(r["amount"]) for r in rows), Decimal(0))
         quoted = _number(quote["f6"])
         if abs(total - quoted) > max(Decimal(10000), quoted * Decimal("0.001")):
@@ -286,19 +333,79 @@ def _verify_minute_total(symbol, rows, coverage, quote):
         coverage["quoteAmountYuan"] = str(quoted)
 
 
+def _tencent_bars(client, symbol, observed, *, primary=None):
+    """One fund, one session. Difference the original cumulative cash at closed endpoints."""
+    from app.research_etf_cumulative import SLOTS
+    from app.research_etf_native import TENCENT_RECENT_MINUTES
+
+    response = client.get(TENCENT_RECENT_MINUTES, params={"code": symbol})
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("code", 0) != 0:
+        raise ValueError("Tencent ETF session unavailable")
+    sessions = payload["data"][symbol]["data"]
+    session = max(sessions, key=lambda item: item["date"])
+    if sum(item["date"] == session["date"] for item in sessions) != 1:
+        raise ValueError("duplicate Tencent ETF session")
+    day = datetime.strptime(session["date"], "%Y%m%d").date().isoformat()
+    cutoff = datetime.fromisoformat(observed).astimezone(_CHINA) - timedelta(seconds=5)
+    if day > cutoff.date().isoformat() or (primary and day != primary["date"]):
+        raise ValueError("Tencent session date mismatch")
+    # 09:35 already contains the auction. Omit lunch and all post-close trades.
+    cutoff_stamp = cutoff.strftime("%Y-%m-%d %H:%M")
+    expected = [t for t in SLOTS if day + " " + t <= cutoff_stamp]
+    amounts = []
+    for line in session["data"]:
+        stamp, close, _, cash = line.split()
+        slot = stamp[:2] + ":" + stamp[2:]
+        if slot in expected:
+            amounts.append((slot, close, _number(cash)))
+    if not expected or [r[0] for r in amounts] != expected:
+        raise ValueError("incomplete Tencent five-minute session")
+    previous = Decimal(0)
+    bars = []
+    for slot, close, cumulative in amounts:
+        if cumulative < previous or _number(close) <= 0:
+            raise ValueError("invalid Tencent price or cumulative amount")
+        bars.append({"day": f"{day} {slot}:00", "close": close, "amount": str(cumulative - previous)})
+        previous = cumulative
+    if expected[-1] == "15:00":
+        _archive(symbol, response, observed)
+    return symbol, bars, {
+        "date": day, "through": expected[-1], "intervalMinutes": 5,
+        "expected": len(expected), "covered": len(bars), "missingTimes": [],
+        "sourceUrl": str(response.url), "recovered": True,
+        "primaryMissingTimes": primary["missingTimes"] if primary else [],
+    }
+
+
 def collect_minutes(client, symbol, observed):
     """Select one complete original feed per fund, never stitch or infer zero bars."""
     url, params = minute_request(symbol, 260)
-    response = client.get(url, params=params)
-    response.raise_for_status()
+    try:
+        response = client.get(url, params=params)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        if symbol == INTRADAY_INDEX:
+            raise
+        return _tencent_bars(client, symbol, observed)
     parsed = parse_minutes(minute_response(symbol, response.json()))
-    _archive(symbol, response, observed)
     coverage = {**minute_coverage(parsed), "sourceUrl": str(response.url), "recovered": False}
-    if coverage["missingTimes"] and url != TRENDS_SOURCE:
+    # Raw minute evidence is needed for disputed windows and session-close checks only.
+    if coverage["missingTimes"] or coverage["through"] == "15:00":
+        _archive(symbol, response, observed)
+    if coverage["missingTimes"]:
         try:
+            if url == TRENDS_SOURCE:
+                return _tencent_bars(client, symbol, observed, primary=coverage)
             supplement_url, supplement_params = trends_request(symbol, 260)
-            supplement = client.get(supplement_url, params=supplement_params)
-            supplement.raise_for_status()
+            try:
+                supplement = client.get(supplement_url, params=supplement_params)
+                supplement.raise_for_status()
+            except httpx.HTTPError:
+                if symbol == INTRADAY_INDEX:
+                    raise
+                return _tencent_bars(client, symbol, observed, primary=coverage)
             _archive(symbol, supplement, observed)
             candidate = parse_minutes(trends_response(symbol, supplement.json()))
             checked = minute_coverage(candidate)
@@ -347,8 +454,19 @@ def parse_quotes(text: str) -> dict:
 def _archive(name, response, now):
     digest = hashlib.sha256(response.content).hexdigest()
     encoding = "gbk" if response.url.host == "qt.gtimg.cn" else "utf-8"
+    path = f"raw/research/etf-observation/{name}/{digest}.json"
+    if name != "quotes":
+        if local_json_revision(path) is not None:
+            return digest
+        if name in LIVE_SYMBOLS:
+            from app.research_local_data import hedge_board_data_root
+            from app.research_raw_cache import read_raw
+
+            if read_raw(hedge_board_data_root() / "raw/research/etf-minutes.sqlite3",
+                        path.removeprefix("raw/research/")) is not None:
+                return digest
     write_local_json(
-        f"raw/research/etf-observation/{name}/{digest}.json",
+        path,
         {
             "sourceUrl": str(response.url),
             "observedAt": now,
@@ -426,6 +544,7 @@ def publish_reference(old, observed):
 
 
 def refresh(*, force=False):
+    global _READ_CACHE
     if not _LOCK.acquire(blocking=False):
         return "busy"
     try:
@@ -437,7 +556,7 @@ def refresh(*, force=False):
             timeout=20, follow_redirects=True, verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ) as client:
             old = _read("reference")
-            if force or not _recent(old, now, 300 if old.get("status") == "ready" else 60):
+            if force or not _recent(old, now, 300):
                 try:
                     publish_reference(old, observed)
                 except Exception as exc:
@@ -447,7 +566,7 @@ def refresh(*, force=False):
                     )
             old = _read("live")
             if not force and set(old.get("data", {}).get("klines", {})) == set(LIVE_SYMBOLS) and _recent(
-                old, now, 60 if trading else (21600 if old.get("status") == "ready" else 300)
+                old, now, 300 if trading else (21600 if old.get("status") == "ready" else 3600)
             ) and set(old.get("minuteCoverage", {})) == set(LIVE_SYMBOLS):
                 return "cached"
             try:
@@ -500,6 +619,17 @@ def refresh(*, force=False):
                             symbol, minutes[symbol], row
                         ):
                             raise ValueError("quote and retained minute sessions disagree")
+                minutes = compact_session(minutes, minute_checks)
+                latest = min(series[-1]["day"] for series in minutes.values())
+                if any(previous.get(sym) and rows[-1]["day"] < previous[sym][-1]["day"]
+                       for sym, rows in minutes.items()):
+                    raise ValueError("ETF five-minute close regressed")
+                existing = old.get("quoteSha256") == hashlib.sha256(response.content).hexdigest()
+                if (existing and old.get("data", {}).get("klines") == minutes
+                        and old.get("status") == "ready"
+                        and old.get("minuteCoverage") == minute_checks):
+                    write_local_json(ROOT + "live.json", {**old, "attemptedAt": observed})
+                    return "cached"
                 quote_digest = _archive("quotes", response, observed)
                 complete = all(not c["missingTimes"] for c in minute_checks.values())
                 payload = {
@@ -510,7 +640,7 @@ def refresh(*, force=False):
                     "minuteCoverage": minute_checks,
                     "quoteSourceUrl": QUOTE_SOURCE,
                     "quoteSha256": quote_digest,
-                    "sourceLabel": "新浪／东方财富分钟行情 / 腾讯行情快照",
+                    "sourceLabel": "新浪／东方财富／腾讯五分钟汇总 / 腾讯行情快照",
                     "observationTime": latest,
                     "observationDate": next(iter(days)),
                     "retrievedAt": observed,
@@ -520,6 +650,15 @@ def refresh(*, force=False):
                 write_local_json(
                     f"history/research/etf-observation/{payload['observationDate']}.json", payload
                 )
+                if complete and latest.endswith(" 15:00:00"):
+                    from app.research_etf_sse import collect_disputed
+
+                    try:
+                        if collect_disputed(client, payload, response.content.decode("gbk")):
+                            with _READ_LOCK:
+                                _READ_CACHE = None
+                    except (ResearchProviderError, OSError, ValueError) as exc:
+                        logging.getLogger(__name__).warning("SSE turnover review: %s", exc)
                 return payload["status"]
             except Exception as exc:
                 _failed("live", old, observed, exc)
@@ -711,7 +850,9 @@ def read_observation():
         if _READ_CACHE and _READ_CACHE[0] == revision:
             reference, live, summary, intraday = _READ_CACHE[1]
         else:
-            reference, live = _read("reference"), _read("live")
+            from app.research_etf_sse import project_session
+
+            reference, live = _read("reference"), project_session(_read("live"))
             intraday = intraday_summary(reference.get("data", {}))
             summary = overview_summary(reference.get("data", {}), intraday)
             reference = {**reference, "data": project_intraday_cases(reference.get("data", {}), _read("case-index"))}
@@ -724,7 +865,7 @@ def read_observation():
         )
         if (
             now.time() >= time(9, 35)
-            and (now - stamp).total_seconds() > 300
+            and (now - stamp).total_seconds() > 600
             and _trading_window(now)
         ):
             live = {**live, "status": "stale", "errorDetail": "minute_source_delayed"}

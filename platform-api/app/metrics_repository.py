@@ -32,6 +32,7 @@ def read_operational_metrics() -> dict[str, list[tuple] | None]:
                 "FROM account_sync_status s "
                 "JOIN accounts a ON a.id=s.account_id JOIN venues v ON v.id=a.venue_id "
                 "LEFT JOIN account_venue_snapshots p ON p.account_id=s.account_id "
+                "WHERE a.status!='paused' "
                 "GROUP BY v.venue_code,s.status"
             ).fetchall(),
             "risks": db.execute(

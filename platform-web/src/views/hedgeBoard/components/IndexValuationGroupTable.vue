@@ -13,13 +13,39 @@
       >
       <time v-if="seriesDate" :datetime="seriesDate">{{ seriesDate }}</time>
     </header>
+    <div v-if="industryComparison" class="industry-layout">
+      <label
+        >显示列
+        <select v-model="columnMode" aria-label="行业比较显示列">
+          <option value="summary">核心指标</option>
+          <option value="valuation">估值与分位</option>
+          <option value="activity">行业表现与成交</option>
+          <option value="all">全部指标</option>
+        </select>
+      </label>
+      <button
+        type="button"
+        :disabled="!rows.length"
+        title="按当前排序导出本组所有行和指标"
+        @click="exportGroup"
+        >导出全部指标</button
+      >
+      <button v-if="sort" type="button" @click="sort = undefined">清除排序</button>
+    </div>
     <p :id="tierNoteId" class="tier-note">
       估值判断按主指标近10年分位分档。≤{{ lowRank }}% 低估，{{ lowRank }}% &lt; 分位 &lt;
       {{ midRank }}% 合理偏低，{{ midRank }}% ≤ 分位 &lt; {{ highRank }}% 合理偏高，≥{{ highRank }}%
       高估。主指标为股息率时，使用 100% 减原分位。<slot name="note"></slot>
     </p>
-    <div class="group-scroll" tabindex="0" :aria-label="`${group.name}数据表`">
-      <table>
+    <div
+      ref="tableShell"
+      @scroll="savePosition"
+      @keydown="moveColumn"
+      class="group-scroll"
+      tabindex="0"
+      :aria-label="`${group.name}数据表`"
+    >
+      <table :class="industryComparison ? 'industry-' + columnMode : ''">
         <thead>
           <tr>
             <th scope="col" class="name-column">
@@ -50,7 +76,12 @@
                 >估值判断</button
               >
             </th>
-            <th v-for="metric in metrics" :key="metric.id" scope="col" class="valuation-metric">
+            <th
+              v-for="metric in visibleMetrics"
+              :key="metric.id"
+              scope="col"
+              class="valuation-metric"
+            >
               <button
                 v-bind="sortAttributes(metric.id, `${metric.label}当前值`)"
                 @click="sortBy(metric.id)"
@@ -69,7 +100,7 @@
               </div>
             </th>
             <th
-              v-for="column in industryComparison?.columns"
+              v-for="column in visibleComparison"
               :key="column.key"
               scope="col"
               class="industry-column"
@@ -103,6 +134,14 @@
               <small class="index-code">
                 <slot name="row-code" :code="row.code">{{ row.code }}</slot>
               </small>
+              <button
+                v-if="industryComparison"
+                type="button"
+                class="row-details"
+                :aria-label="row.name + '全部指标'"
+                @click="showDetails(row.code)"
+                >全部指标</button
+              >
             </th>
             <td
               ><span class="metric-badge" :data-metric="row.primaryId">{{
@@ -140,7 +179,9 @@
               >估值序列未接入</td
             >
             <td
-              v-for="cell in row.chartId || industryComparison ? row.cells : []"
+              v-for="cell in (row.chartId || industryComparison) && visibleMetrics.length
+                ? row.cells
+                : []"
               :key="cell.id"
               class="valuation-metric"
             >
@@ -182,13 +223,17 @@
                 >
               </div>
             </td>
-            <td v-for="cell in row.comparisonCells" :key="cell.key" class="industry-column">
+            <td
+              v-for="cell in row.comparisonCells.filter((item) => comparisonKeys.has(item.key))"
+              :key="cell.key"
+              class="industry-column"
+            >
               {{ showValue(cell.value, cell.unit) }}
             </td>
           </tr>
           <tr v-if="!rows.length && $slots.empty">
             <td
-              :colspan="4 + metrics.length + (industryComparison?.columns.length ?? 0)"
+              :colspan="4 + visibleMetrics.length + visibleComparison.length"
               class="unavailable group-empty"
             >
               <slot name="empty"></slot>
@@ -197,11 +242,34 @@
         </tbody>
       </table>
     </div>
+    <dialog
+      v-if="industryComparison"
+      ref="details"
+      class="indicator-dialog"
+      aria-label="行业全部指标"
+    >
+      <form method="dialog"
+        ><button autofocus>关闭</button
+        ><strong>{{ detailRow?.name }} {{ detailRow?.code }}</strong></form
+      >
+      <template v-if="detailRow">
+        <p>行业表现 {{ comparisonDate || '—' }} · 拥挤度 {{ crowdingDate || '—' }}</p>
+        <dl
+          ><template v-for="cell in allIndicators(detailRow)" :key="cell.label"
+            ><dt>{{ cell.label }}</dt
+            ><dd>{{ cell.value ?? '—' }}</dd></template
+          ></dl
+        > </template
+      ><p v-else>该行已更新，请重新选择。</p>
+    </dialog>
   </section>
 </template>
 
 <script setup lang="ts">
-  import { computed, ref } from 'vue';
+  import { computed } from 'vue';
+  import { useResearchTable } from '../composables/researchTable';
+  import { useResearchViewState } from '../composables/researchWorkspace';
+  import { exportResearch } from '../exportResearch';
   import type { EquityValue, IndexValuationChart } from '@/api/equityObservatory';
   import type { ObservationGroup } from './indexValuationSnapshot';
   import { finiteValue, hasShortValuationHistory, valuationStats } from './indexValuationStats';
@@ -214,6 +282,8 @@
     asOf: string;
     selectedId?: string;
     metricColumns?: readonly MetricColumn[];
+    comparisonDate?: string;
+    crowdingDate?: string | null;
     industryComparison?: {
       columns: ReadonlyArray<{ key: string; label: string; unit: string }>;
       values: Map<string, Record<string, EquityValue | undefined>>;
@@ -230,6 +300,26 @@
     { id: 'peLyr', label: 'PE LYR', unit: '倍' },
   ] as const;
   const metrics = computed(() => props.metricColumns ?? defaultMetrics);
+  const scope = 'valuation:' + props.group.name;
+  const columnMode = useResearchViewState<'summary' | 'valuation' | 'activity' | 'all'>(
+    scope + ':columns',
+    window.matchMedia('(max-width: 900px)').matches ? 'summary' : 'all',
+  );
+  const visibleMetrics = computed(() =>
+    !props.industryComparison || columnMode.value === 'all' || columnMode.value === 'valuation'
+      ? metrics.value
+      : [],
+  );
+  const visibleComparison = computed(() => {
+    const columns = props.industryComparison?.columns ?? [];
+    if (columnMode.value === 'valuation') return [];
+    if (columnMode.value === 'summary')
+      return columns.filter((c) =>
+        ['medianReturn', 'advancingPct', 'amountSharePct'].includes(c.key),
+      );
+    return columns;
+  });
+  const comparisonKeys = computed(() => new Set(visibleComparison.value.map((c) => c.key)));
   const windows = [3, 5, 10, 15] as const;
   const missingValue = computed(() => (props.industryComparison ? '-' : '—'));
   const tenYearIndex = windows.indexOf(10);
@@ -349,7 +439,70 @@
     ),
   );
 
-  const sort = ref<{ key: string; descending: boolean }>();
+  const { tableShell, savePosition, moveColumn, details, selected, showDetails } = useResearchTable(
+    scope,
+    () => !!rows.value.length,
+  );
+  const detailRow = computed(() => rows.value.find((row) => row.code === selected.value));
+  function allIndicators(row: (typeof rows.value)[number], raw = false) {
+    const metric = (label: string, value: number | null, unit: string) => ({
+      label: raw && unit ? label + ' (' + unit + ')' : label,
+      value: raw ? value : showValue(value, unit),
+    });
+    return [
+      { label: '主指标', value: metricLabels[row.primaryId] },
+      metric('主指标判断分位（10年，股息率反向）', row.primaryRank, '%'),
+      { label: '估值判断', value: row.tier == null ? null : tierLabels[row.tier] },
+      ...row.cells.flatMap((c) => [
+        metric(c.label, c.value, c.unit),
+        { label: c.label + ' 观测日', value: c.date },
+        { label: c.label + ' 来源', value: c.source },
+        ...c.ranks.map((r) => ({
+          ...metric(c.label + ' ' + r.window + '年分位', r.value, '%'),
+          ...(raw
+            ? {}
+            : {
+                label:
+                  c.label +
+                  ' ' +
+                  r.window +
+                  '年分位' +
+                  (r.short ? '（历史不足）' : r.insufficient ? '（样本不足）' : ''),
+              }),
+        })),
+        ...(raw
+          ? c.ranks.map((r) => ({ label: c.label + ' ' + r.window + '年样本', value: r.detail }))
+          : []),
+      ]),
+      ...row.comparisonCells.map((c, i) =>
+        metric(props.industryComparison?.columns[i].label || c.key, c.value, c.unit),
+      ),
+    ];
+  }
+  function exportGroup() {
+    const ordered = sortedRows.value;
+    if (!ordered.length) return;
+    exportResearch(props.group.name, [
+      [
+        '名称',
+        '代码',
+        '行业表现日期',
+        '拥挤度日期',
+        ...allIndicators(ordered[0], true).map((c) => c.label),
+      ],
+      ...ordered.map((row) => [
+        row.name,
+        row.code,
+        props.comparisonDate,
+        props.crowdingDate,
+        ...allIndicators(row, true).map((c) => c.value),
+      ]),
+    ]);
+  }
+  const sort = useResearchViewState<{ key: string; descending: boolean } | undefined>(
+    scope + ':sort',
+    undefined,
+  );
   function sortBy(key: string) {
     if (sort.value?.key !== key) {
       sort.value = { key, descending: false };
@@ -385,6 +538,7 @@
   });
 </script>
 
+<style scoped src="./researchDetails.css"></style>
 <style scoped>
   .valuation-group {
     min-width: 0;
@@ -454,6 +608,41 @@
 
   .valuation-group--industry table {
     min-width: max(3260px, 120%);
+  }
+
+  .industry-layout {
+    display: flex;
+    align-items: center;
+    margin: 6px 0;
+    color: var(--strategy-text-2);
+    font-size: 13px;
+    gap: 12px;
+  }
+
+  .industry-layout select {
+    margin-left: 6px;
+    padding: 4px 8px;
+    border: 1px solid var(--strategy-border);
+    border-radius: 4px;
+    background: var(--strategy-surface);
+    color: inherit;
+  }
+
+  .valuation-group--industry .group-scroll {
+    max-height: clamp(270px, 58vh, 680px);
+    scroll-padding: 80px 0 0 162px;
+  }
+
+  .valuation-group--industry table.industry-summary {
+    min-width: 980px;
+  }
+
+  .valuation-group--industry table.industry-valuation {
+    min-width: 1920px;
+  }
+
+  .valuation-group--industry table.industry-activity {
+    min-width: 2130px;
   }
 
   .industry-column {

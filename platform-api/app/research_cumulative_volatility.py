@@ -93,9 +93,11 @@ def _shared_bybit_bars(
             timeout=20,
         )
         response.raise_for_status()
-        for item in response.json().get("rows", []):
+        page = response.json()
+        for item in page.get("rows", []):
+            duration = timedelta(milliseconds=int(page["intervalMs"]))
             try:
-                timestamp = datetime.fromtimestamp(int(item[0]) / 1000, UTC) + timedelta(minutes=1)
+                timestamp = datetime.fromtimestamp(int(item[0]) / 1000, UTC) + duration
                 close = Decimal(str(item[4]))
             except (IndexError, TypeError, ValueError, InvalidOperation, OSError):
                 continue

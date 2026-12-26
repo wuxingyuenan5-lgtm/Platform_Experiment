@@ -68,8 +68,16 @@ function snapshot(accountId: string) {
   };
 }
 
-async function fixture(page: Page) {
-  const state = { failBindings: false, failAccount: '', noBindings: false, reads: [] as string[] };
+async function fixture(page: Page, canBind = false) {
+  const state = {
+    failBindings: false,
+    failAccount: '',
+    noBindings: false,
+    reads: [] as string[],
+    secondBeta: true,
+    cancelled: false,
+    submissions: 0,
+  };
   await page.route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -77,6 +85,24 @@ async function fixture(page: Page) {
     if (!url.pathname.startsWith('/api/')) return route.continue();
     const json = (data: unknown, status = 200) =>
       route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
+    if (
+      canBind &&
+      request.method() === 'POST' &&
+      url.pathname.endsWith('/strategy_bottom_fishing_instance_default/accounts')
+    ) {
+      state.submissions++;
+      expect(request.postDataJSON()).toEqual({ name: '趋势二号' });
+      expect(request.headers()['x-csrf-token']).toBe('fixture-only');
+      if (state.cancelled) return json({ detail: '本次绑定已取消或超时' }, 409);
+      state.secondBeta = true;
+      return json({
+        accountId: accountIds[1],
+        accountCode: 'Bybit · 趋势二号',
+        capability: 'read_only',
+        role: 'monitor',
+        status: 'active',
+      });
+    }
     // Any unexpected mutation is a test failure, never forwarded to a service.
     expect(request.method()).toBe('GET');
     state.reads.push(url.pathname + url.search);
@@ -91,7 +117,12 @@ async function fixture(page: Page) {
           registeredAt: now,
           rowVersion: 1,
         },
-        permissions: ['strategy.read', 'profile.read_self', 'research.read'],
+        permissions: [
+          'strategy.read',
+          'profile.read_self',
+          'research.read',
+          ...(canBind ? ['settings.write'] : []),
+        ],
         session: { sessionId: 'fixture-session', expiresAt: '2030-01-01T00:00:00Z' },
         csrfToken: 'fixture-only',
       });
@@ -108,6 +139,13 @@ async function fixture(page: Page) {
           sortOrder: 20,
           operatingStatus: 'active',
           displayName: '短线交易员BL',
+        },
+        { deskKey: 'dip', sortOrder: 40, operatingStatus: 'active', strategyName: '贝塔' },
+        {
+          deskKey: 'shortLineTraderL',
+          sortOrder: 50,
+          operatingStatus: 'active',
+          strategyName: '短线交易员WW',
         },
       ]);
     if (url.pathname.endsWith('/system/monitor-health'))
@@ -130,6 +168,46 @@ async function fixture(page: Page) {
             })),
       );
     }
+    if (url.pathname.endsWith('/strategy_bottom_fishing_instance_default/accounts')) {
+      return json([
+        {
+          accountId: accountIds[1],
+          accountCode: canBind ? 'Bybit · 趋势二号' : 'BETA-02',
+          capability: 'read_only',
+          role: 'monitor',
+          status: state.secondBeta ? 'active' : 'inactive',
+        },
+        {
+          accountId: accountIds[0],
+          accountCode: 'BYBIT-BOTTOM-FISHING',
+          capability: 'read_only',
+          role: 'primary',
+          status: 'active',
+        },
+        {
+          accountId: 'test',
+          accountCode: 'TEST',
+          capability: 'read_only',
+          role: 'local_test',
+          status: 'active',
+        },
+        {
+          accountId: 'other',
+          accountCode: 'OTHER',
+          capability: 'trade_and_read',
+          role: 'monitor',
+          status: 'active',
+        },
+      ]);
+    }
+    if (url.pathname.endsWith('/strategy_short_term_l_instance_default/account-snapshot')) {
+      return json({
+        ...snapshot('ww'),
+        syncStatus: 'paused',
+        isStale: true,
+        financialSyncStatus: 'failed',
+      });
+    }
     if (url.pathname.endsWith('/account-snapshot')) {
       const id = url.searchParams.get('accountId');
       if (!id)
@@ -147,6 +225,9 @@ async function fixture(page: Page) {
           equityHistory: [],
         });
       if (id === state.failAccount) return json({ detail: 'fixture account unavailable' }, 503);
+      if (url.pathname.includes('/strategy_bottom_fishing_instance_default/')) {
+        return json({ ...snapshot(id), capability: 'read_only', snapshotScope: 'account' });
+      }
       return json(snapshot(id));
     }
     if (url.pathname.endsWith('/pnl'))
@@ -204,6 +285,94 @@ test.afterEach(async ({ page }) => {
   await (page as Page & { acceptanceEvidence?: () => Promise<void> }).acceptanceEvidence?.();
 });
 
+test('Beta enrolls from a single account and switches only after confirmed binding', async ({
+  page,
+}) => {
+  const state = await fixture(page, true);
+  state.secondBeta = false;
+  await page.goto('/#/strategy/management?desk=dip&section=capital');
+  const accounts = page.getByLabel('贝塔监控账户');
+  await expect(accounts).toBeDisabled();
+  await page.getByRole('button', { name: '绑定账户', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '绑定 Bybit 只读账户' });
+  await expect(dialog.locator('input')).toHaveCount(1);
+  const submit = dialog.getByRole('button', { name: '打开本机绑定窗口' });
+  await expect(submit).toBeDisabled();
+  await dialog.getByLabel('账户别名').fill('趋势二号');
+  await page.screenshot({ path: test.info().outputPath('beta-bind.png'), animations: 'disabled' });
+  state.cancelled = true;
+  await submit.click();
+  await expect(dialog.getByRole('alert')).toContainText('本次绑定已取消');
+  await expect(accounts).toHaveValue(accountIds[0]);
+  state.cancelled = false;
+  await submit.click();
+  await expect(dialog).not.toBeVisible();
+  await expect(accounts).toHaveValue(accountIds[1]);
+  await expect(page.getByTestId('strategy-kpi-grid')).toContainText('678.90');
+  expect(state.submissions).toBe(2);
+});
+
+test('Beta isolates the selected monitor across tabs, reload and binding loss', async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  await page.goto('/#/strategy/management?desk=dip&section=capital');
+  const selector = page.getByLabel('贝塔监控账户');
+  const assets = page.getByTestId('strategy-kpi-grid');
+  await expect(selector).toHaveValue(accountIds[0]);
+  await expect(selector.locator('option')).toHaveCount(2);
+  await page.getByRole('button', { name: '绑定账户', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('仅 CEO 和技术负责人');
+  await expect(page.getByRole('dialog').locator('input')).toHaveCount(0);
+  await page.getByRole('button', { name: '知道了' }).click();
+  await expect(assets).toContainText('1,234.56');
+  await selector.selectOption(accountIds[1]);
+  await expect(assets).toContainText('678.90');
+  await expect(assets).not.toContainText('1,234.56');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('button', { name: '主菜单' })).toBeVisible();
+  await expect(selector).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(391);
+  await page.screenshot({
+    path: test.info().outputPath('beta-mobile.png'),
+    animations: 'disabled',
+  });
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.getByRole('button', { name: '订单信息', exact: true }).click();
+  await expect(page.getByText('XAUUSD.S', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('XAUTUSDT', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '策略损益', exact: true }).click();
+  await expect(selector).toHaveValue(accountIds[1]);
+  await expect(page.getByRole('heading', { name: '损益总览', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(selector).toHaveValue(accountIds[1]);
+  await page.getByRole('button', { name: '账户资金', exact: true }).click();
+  await expect(assets).toContainText('678.90');
+  await selector.selectOption(accountIds[0]);
+  await expect(assets).toContainText('1,234.56');
+  await selector.selectOption(accountIds[1]);
+  await expect(assets).toContainText('678.90');
+  expect(
+    state.reads
+      .filter((r) => r.includes('bottom_fishing') && r.includes('/account-snapshot'))
+      .every((r) => r.includes('accountId=')),
+  ).toBeTruthy();
+  state.secondBeta = false;
+  await page.reload();
+  await expect(page.getByText('原账户已不可用，请重新选择贝塔账户')).toBeVisible();
+  await expect(assets).toHaveCount(0);
+  await selector.selectOption(accountIds[0]);
+  await expect(selector).toBeDisabled();
+  await expect(assets).toContainText('1,234.56');
+  await expect(page.locator('[data-write-action="true"]')).toHaveCount(0);
+  await page.getByRole('button', { name: '短线交易员WW', exact: true }).click();
+  await expect(page.locator('.paused-account')).toContainText('已暂停自动同步');
+  await expect(page.getByText(/后台定时重试同步/)).toHaveCount(0);
+  await expect(selector).toHaveCount(0);
+});
+
 test('isolated seeded API and SQLite drive an authenticated management page', async ({
   page,
   request,
@@ -236,7 +405,7 @@ test('isolated seeded API and SQLite drive an authenticated management page', as
   await page.getByRole('button', { name: '账户资金', exact: true }).click();
   await expect(page.locator('.capital-net-value-board')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page.getByRole('button', { name: '主菜单' })).toBeVisible();
   await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
   await expect(page.locator('.ant-drawer-content-wrapper')).toBeHidden();
   await expect
@@ -297,8 +466,7 @@ test('account failure is distinct from unbound, refresh restores both legs, and 
   ).toBeVisible();
   await expect(curve.locator('.curve-summary')).toContainText('678.90');
   await page.setViewportSize({ width: 390, height: 844 });
-  // The responsive shell opens its navigation drawer when crossing the breakpoint.
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page.getByRole('button', { name: '主菜单' })).toBeVisible();
   await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
   await expect(page.locator('.ant-drawer-content-wrapper')).toBeHidden();
   await page.getByRole('button', { name: '刷新状态', exact: true }).scrollIntoViewIfNeeded();

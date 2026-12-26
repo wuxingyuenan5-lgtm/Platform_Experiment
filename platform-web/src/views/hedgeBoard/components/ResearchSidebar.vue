@@ -7,27 +7,15 @@
       @click="emit('toggle')"
       >{{ collapsed ? '展开' : `${label} ‹` }}</button
     >
+    <select class="view-picker" aria-label="选择研究视图" :value="active" @change="selectView">
+      <option v-for="item in items" :value="item.key" :key="item.key"
+        >{{ item.label }}{{ item.pending ? ' · 待开发' : '' }}</option
+      >
+    </select>
     <RouterLink
       v-for="item in items"
       :key="item.key"
-      :to="
-        item.path || {
-          path: route.path,
-          query: {
-            ...route.query,
-            ...(route.path === '/hedge-board/a-share' && active !== item.key
-              ? {
-                  theme: undefined,
-                  themeIndustry: undefined,
-                  segment: undefined,
-                  themeDate: undefined,
-                  stock: undefined,
-                }
-              : {}),
-            view: item.key,
-          },
-        }
-      "
+      :to="destination(item)"
       :class="{ active: active === item.key }"
       :title="item.pending ? item.label + ' · 待开发' : item.label"
       :aria-label="item.label"
@@ -44,7 +32,7 @@
 </template>
 <script setup lang="ts">
   import { ref, watch } from 'vue';
-  import { useRoute, RouterLink } from 'vue-router';
+  import { useRoute, useRouter, RouterLink } from 'vue-router';
   import { useResizeObserver } from '@vueuse/core';
 
   const props = withDefaults(
@@ -64,6 +52,23 @@
   );
   const emit = defineEmits<{ toggle: [] }>();
   const route = useRoute();
+  const router = useRouter();
+  function destination(item: (typeof props.items)[number]) {
+    if (item.path) return item.path;
+    const query = { ...route.query, view: item.key };
+    if (props.active !== item.key) {
+      const remove = ['section', 'subsection', 'screen'];
+      if (route.path === '/hedge-board/a-share')
+        remove.push('theme', 'themeIndustry', 'segment', 'themeDate', 'boardDate', 'stock');
+      for (const key of remove) delete (query as Record<string, unknown>)[key];
+    }
+    return { path: route.path, query };
+  }
+  function selectView(event: Event) {
+    const key = (event.target as HTMLSelectElement).value;
+    const entry = props.items.find((item) => item.key === key);
+    if (entry) void router.push(destination(entry));
+  }
   const nav = ref<HTMLElement>();
   function revealActive() {
     const bar = nav.value;
@@ -168,7 +173,7 @@
 
     a {
       flex: 0 0 auto;
-      padding: 9px 12px;
+      padding: 6px 10px;
       gap: 10px;
       white-space: nowrap;
       overflow-wrap: normal;
@@ -176,6 +181,27 @@
 
     a > span:last-child {
       display: none;
+    }
+  }
+
+  .view-picker {
+    display: none;
+  }
+
+  @media (max-width: 720px) {
+    .research-sidebar a,
+    .research-sidebar .sidebar-toggle {
+      display: none;
+    }
+
+    .research-sidebar .view-picker {
+      display: block;
+      width: 100%;
+      padding: 5px 8px;
+      border: 1px solid var(--strategy-border);
+      border-radius: 4px;
+      background: var(--strategy-surface);
+      color: var(--strategy-text-1);
     }
   }
 </style>

@@ -46,6 +46,7 @@
     >
       <div class="structure-sources">
         <ResearchSourceState v-if="dashboard.breadth" :meta="dashboard.breadth.meta" />
+        <small>涨跌停历史 · 2026-10-12 起东方财富，此前为 Choice 归档</small>
         <ResearchSourceState v-if="dashboard.emotion" :meta="dashboard.emotion.meta" />
       </div>
       <div class="structure-summary">

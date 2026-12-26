@@ -707,3 +707,15 @@ switch ($Action) {
 } finally {
   if ($null -ne $lifecycleLock) { $lifecycleLock.ReleaseMutex(); $lifecycleLock.Dispose() }
 }
+
+# Read-only acceptance runs outside the lifecycle lock. A Web-only switch must
+# still work when the backends are offline or the selected release is a rollback.
+if ($Action -eq 'restart-web' -and $restartDefinition.WebMode -eq 'published') {
+  $verifierPython = Join-Path $RepoRoot 'platform-api\.venv\Scripts\python.exe'
+  if (Test-Path -LiteralPath $verifierPython) {
+    & $verifierPython -B -X utf8 (Join-Path $PSScriptRoot 'local_release.py')
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'Web restarted, but full local release verification did not pass.' }
+  } else {
+    Write-Warning 'Web restarted. Platform Python unavailable, release verification incomplete.'
+  }
+}

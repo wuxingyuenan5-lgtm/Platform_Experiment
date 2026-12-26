@@ -102,17 +102,11 @@
                 ><button
                   type="button"
                   class="sector-link"
-                  :title="row.sectorTooltip || row.sector"
+                  :title="row.sector"
                   :class="{ 'is-sector-highlighted': selectedSector === row.sector }"
                   @click="emit('sector', row.sector)"
                   >{{ row.sector }}</button
                 ></template
-              >
-              <span
-                v-else-if="column.key === 'sectorTooltip'"
-                class="reason"
-                :title="row.sectorTooltip || undefined"
-                >{{ row.sectorTooltip?.split('涨停原因：')[1]?.split('\n')[0] || '—' }}</span
               >
               <span v-else-if="column.key === 'streak' && (row.streak ?? 0) > 1" class="streak">
                 {{ display(row, column.key) }}
@@ -205,14 +199,12 @@
         { key: 'floatCap', label: '流通市值', numeric: true },
         { key: 'turnover', label: '换手', numeric: true },
         identity[1],
-        { key: 'sectorTooltip', label: '涨停原因' },
       ];
     if (activePool.value === 'broken')
       return [
         identity[0],
         { key: 'pct', label: '涨幅', numeric: true },
-        { key: 'firstTime', label: '封板时间' },
-        { key: 'lastTime', label: '炸板时间' },
+        { key: 'firstTime', label: '首次封板' },
         { key: 'breakCount', label: '炸板次数', numeric: true },
         { key: 'amount', label: '成交额', numeric: true },
         { key: 'floatCap', label: '流通市值', numeric: true },
@@ -293,7 +285,7 @@
       return row.firstTime || '—';
     if (value == null || value === '') return '—';
     if (activePool.value === 'broken' && key === 'firstTime') return String(value).slice(0, 5);
-    if (['pct', 'limitPct', 'sealRatio', 'turnover'].includes(key))
+    if (['pct', 'sealRatio', 'turnover'].includes(key))
       return `${Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}%`;
     if (['sealAmount', 'amount', 'floatCap'].includes(key)) return formatAmount(Number(value));
     if (key === 'boards') return row.days == null ? '—' : `${row.days}天${value}板`;
@@ -310,7 +302,7 @@
     return `${value.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}元`;
   }
   function toneClass(row: LimitStock, key: string) {
-    if (!['pct', 'limitPct'].includes(key) || row[key as keyof LimitStock] == null) return '';
+    if (key !== 'pct' || row[key as keyof LimitStock] == null) return '';
     return Number(row[key as keyof LimitStock]) >= 0 ? 'up-tone' : 'down-tone';
   }
   watch(

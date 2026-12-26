@@ -17,10 +17,8 @@
           ><span class="status" :class="statusTone">{{ statusLabel }}</span>
           <span v-if="stock.sector"
             >归属 <strong>{{ stock.sector }}</strong></span
-          ><span v-if="stock.streak != null"
+          ><span v-if="stock.streak"
             >连板 <strong>{{ stock.streak }}板</strong></span
-          ><span
-            >涨跌停幅 <strong>{{ formatPct(stock.limitPct) }}</strong></span
           >
         </div>
         <div class="metrics"
@@ -53,7 +51,9 @@
             ></div
           >
           <div v-if="loadingDay" class="state" role="status">正在读取 {{ stock.code }} 日线…</div
-          ><div v-else-if="dayError" class="state error" role="alert">{{ dayError }}</div>
+          ><div v-else-if="dayError" class="state error" role="alert"
+            >{{ dayError }} <button type="button" @click="loadDay">重试日线</button></div
+          >
           <template v-else-if="chartRows.length"
             ><div class="chart"
               ><svg
@@ -288,7 +288,7 @@
     rows: MinuteBar[];
     previousClose: number | null;
   }
-  const props = defineProps<{ stock: LimitStock | null; date: string }>();
+  const props = defineProps<{ stock: LimitStock | null; date: string; latest: boolean }>();
   const emit = defineEmits<{ close: [] }>();
   const ranges = [20, 60, 120] as const;
   const range = ref<(typeof ranges)[number]>(120);
@@ -497,9 +497,9 @@
       if (id === dayRequestId) {
         history.value = Array.isArray(data.rows) ? data.rows.slice(-120).map(normalizeBar) : [];
       }
-    } catch (cause) {
+    } catch {
       if (id === dayRequestId && !controller.signal.aborted)
-        dayError.value = cause instanceof Error ? cause.message : '日K读取失败';
+        dayError.value = '东方财富前复权日线暂不可用 · ' + s.code + ' · ' + props.date;
     } finally {
       if (id === dayRequestId) loadingDay.value = false;
     }
@@ -642,6 +642,11 @@
   watch(
     () => [props.stock?.code, props.date],
     () => {
+      dayRequest?.abort();
+      dayRequestId++;
+      history.value = [];
+      dayError.value = '';
+      loadingDay.value = false;
       minuteRequest?.abort();
       minuteRequestId++;
       minutes.value = [];
@@ -650,14 +655,19 @@
       minuteError.value = '';
       loadingMinute.value = false;
       range.value = 120;
-      view.value = 'day';
-      void loadDay();
+      view.value = props.latest ? 'minute' : 'day';
     },
     { immediate: true },
   );
-  watch(view, (next) => {
-    if (next === 'minute' && !minutes.value.length) void loadMinute();
-  });
+  watch(
+    [() => props.stock?.code, () => props.date, view],
+    ([code, , next]) => {
+      if (!code) return;
+      if (next === 'minute' && !minutes.value.length && !loadingMinute.value) void loadMinute();
+      if (next === 'day' && !history.value.length && !loadingDay.value) void loadDay();
+    },
+    { immediate: true },
+  );
   onBeforeUnmount(() => {
     dayRequest?.abort();
     minuteRequest?.abort();

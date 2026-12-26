@@ -178,10 +178,18 @@ export function useCrossSpreadFinance() {
           ids.map((id) =>
             fetchStrategyQuery(
               ['cross-spread', 'account-snapshot', STRATEGY_INSTANCE_ID, id, 'summary'],
-              (signal) =>
-                getStrategyAccountSnapshot(STRATEGY_INSTANCE_ID, id, signal, {
-                  includeDetails: false,
-                }),
+              async (signal) => {
+                const snapshot = await getStrategyAccountSnapshot(
+                  STRATEGY_INSTANCE_ID,
+                  id,
+                  signal,
+                  {
+                    includeDetails: false,
+                  },
+                );
+                if (snapshot.accountId !== id) throw new Error('跨所账户与返回数据不一致');
+                return snapshot;
+              },
             ),
           ),
         ),
@@ -337,8 +345,7 @@ export function useCrossSpreadFinance() {
     const dataStatusCards = accounts.value.map((item) => {
       const name = item.accountCode || item.accountId || '--';
       const isProblem =
-        item.isStale ||
-        (item.accountId && item.syncStatus && !['ready', 'syncing'].includes(item.syncStatus));
+        item.isStale || !item.asOf || !['ready', 'syncing'].includes(item.syncStatus ?? '');
       return {
         label: name,
         value: accountState(item),
@@ -351,8 +358,10 @@ export function useCrossSpreadFinance() {
       !CROSS_ACCOUNT_IDS.every((accountId) =>
         accounts.value.some((account) => account.accountId === accountId),
       );
+    const cannotVerifyExposure =
+      refreshFailure.value || missingCrossLeg || problemStatuses.length > 0;
     const statusValue = dataStatusCards.length
-      ? refreshFailure.value || missingCrossLeg || problemStatuses.length
+      ? cannotVerifyExposure
         ? problemStatuses.map((item) => `${item.label}：${item.value}`).join('；') ||
           (refreshFailure.value ? '账户数据加载失败，连接状态待核验' : '账户绑定不完整')
         : '全部正常'
@@ -362,10 +371,12 @@ export function useCrossSpreadFinance() {
       ? '暂未绑定账号'
       : '账户数据加载中';
     const first = profiles[0] || accountCapitalProfile('跨所价差', null);
-    const crossNetExposureCard = netExposureRiskCard(
-      accounts.value.flatMap((item) => item.positions ?? []),
-      'crossSpread',
-    );
+    const crossNetExposureCard = cannotVerifyExposure
+      ? { label: '净敞口', value: '待核验', note: statusValue, tone: 'negative' as const }
+      : netExposureRiskCard(
+          accounts.value.flatMap((item) => item.positions ?? []),
+          'crossSpread',
+        );
     return {
       ...first,
       overview: profiles
@@ -405,10 +416,7 @@ export function useCrossSpreadFinance() {
                 )
                 .join('；')
             : '--',
-          tone:
-            refreshFailure.value || missingCrossLeg || problemStatuses.length
-              ? 'negative'
-              : 'neutral',
+          tone: cannotVerifyExposure ? 'negative' : 'neutral',
         },
         ...(crossNetExposureCard ? [crossNetExposureCard] : []),
         ...profiles

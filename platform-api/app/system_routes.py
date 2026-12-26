@@ -26,21 +26,14 @@ def create_system_router(settings: Settings, platform_version: str) -> APIRouter
         # Async route remains responsive when blocking venue calls occupy workers.
         return {
             "watchdog": monitor_health.watchdog_snapshot(),
-            "dataAudit": monitor_health.snapshot("data_audit", enabled=True, deadline=900),
-            "accountSync": monitor_health.snapshot("account_sync", enabled=True, deadline=180),
-            "accountHistory": monitor_health.snapshot(
-                "account_history", enabled=True, deadline=600
-            ),
-            "managementProjection": monitor_health.snapshot(
-                "management_projection", enabled=True, deadline=120
-            ),
-            "fundingRunner": monitor_health.snapshot("funding_runner", enabled=True, deadline=60),
-            "fundingExit": monitor_health.snapshot("funding_exit", enabled=True, deadline=60),
-            "crossExit": monitor_health.snapshot(
-                "cross_exit",
-                enabled=settings.cross_spread_exit_monitor_enabled,
-                deadline=60,
-            ),
+            **{
+                field: monitor_health.snapshot(
+                    name,
+                    enabled=name != "cross_exit" or settings.cross_spread_exit_monitor_enabled,
+                    deadline=deadline,
+                )
+                for field, (name, deadline) in monitor_health.MONITORS.items()
+            },
             "crossExitExecutionEnabled": (
                 settings.cross_spread_exit_monitor_enabled and settings.live_trading_enabled
             ),

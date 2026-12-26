@@ -506,10 +506,69 @@ def strategy_instance_from_row(row) -> StrategyInstanceResponse:
     )
 
 
+BETA_INSTANCE = "strategy_bottom_fishing_instance_default"
+
+
+def beta_account_code(name: str) -> str:
+    code = f"Bybit · {name}"
+    with read_only_connection() as db:
+        taken = db.execute(
+            "SELECT 1 FROM accounts WHERE account_code=? COLLATE NOCASE", (code,)
+        ).fetchone()
+    if taken or name == "主账户":
+        raise HTTPException(409, "该账户名称已使用，请换一个名称")
+    return code
+
+
+def bind_beta_monitor(
+    account_id: str, name: str, code: str, *, user_id: str, request_id: str
+) -> StrategyAccountBindingResponse:
+    from app.user_repository import insert_audit_event
+
+    now = now_iso()
+    reference = f"secret://windows-credential-manager/{account_id}"
+    binding_id = f"binding_{account_id}"
+    with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute(
+            "SELECT 1 FROM accounts WHERE id=? OR account_code=? COLLATE NOCASE "
+            "OR credential_ref=?", (account_id, code, reference)
+        ).fetchone():
+            raise HTTPException(409, "该账户或名称已绑定，请刷新账户列表")
+        db.execute(
+            "INSERT INTO credential_references "
+            "(id,credential_ref,venue_id,environment,purpose,status,created_at) "
+            "VALUES (?,?,'venue_bybit','live','monitoring','active',?)",
+            (f"credential_{account_id}", reference, now),
+        )
+        db.execute(
+            "INSERT INTO accounts (id,venue_id,account_code,name,account_type,environment,"
+            "base_currency,credential_ref,status,data_quality_state,created_at) "
+            "VALUES (?,'venue_bybit',?,?,'crypto','live','USD',?,'active','unavailable',?)",
+            (account_id, code, name, reference, now),
+        )
+        db.execute(
+            "INSERT INTO strategy_account_bindings "
+            "(id,strategy_instance_id,account_id,role,capability,status,created_at) "
+            "VALUES (?,?,?,'monitor','read_only','active',?)",
+            (binding_id, BETA_INSTANCE, account_id, now),
+        )
+        insert_audit_event(
+            db, event_type="strategy.beta_monitor_bound", subject_type="account",
+            subject_id=account_id, actor_user_id=user_id, auth_method="session", result="success",
+            details={"strategyInstanceId": BETA_INSTANCE, "capability": "read_only"},
+            request_id=request_id, ip_address=None, now=now,
+        )
+    return StrategyAccountBindingResponse(
+        bindingId=binding_id, strategyInstanceId=BETA_INSTANCE, accountId=account_id,
+        accountCode=code, role="monitor", capability="read_only", status="active", maxNotional=None,
+    )
+
+
 def list_strategy_account_bindings(
     strategy_instance_id: str,
 ) -> list[StrategyAccountBindingResponse]:
-    get_strategy_instance(strategy_instance_id)
+    strategy = get_strategy_instance(strategy_instance_id)
     with connection() as db:
         rows = db.execute(
             """
@@ -518,9 +577,13 @@ def list_strategy_account_bindings(
             FROM strategy_account_bindings sab
             JOIN accounts a ON a.id = sab.account_id
             WHERE sab.strategy_instance_id = ?
-            ORDER BY sab.role
+              AND (? != 'bottom_fishing' OR (
+                  a.status = 'active' AND a.environment = 'live'
+                  AND sab.capability = 'read_only' AND sab.role != 'local_test'
+              ))
+            ORDER BY sab.role, a.account_code
             """,
-            (strategy_instance_id,),
+            (strategy_instance_id, strategy.strategy_key),
         ).fetchall()
     return [
         StrategyAccountBindingResponse(
@@ -627,6 +690,33 @@ def monitor_position_valued(
             }
         )
     return valued, position_exposure(rows)
+
+
+def _cross_risk_closes(db, account_id, scope, currency):
+    # Seek backwards once per occupied hour/day. CROSS JOIN keeps the
+    # small set of closes outermost, with one (account_id, as_of) lookup each.
+    return db.execute(
+        """
+        WITH RECURSIVE closes(at) AS (
+            SELECT max(as_of) FROM account_risk_snapshots
+            WHERE account_id=:account AND asset_scope=:scope AND currency=:currency
+              AND equity IS NOT NULL AND as_of>=date('now','-400 days')
+            UNION ALL
+            SELECT (
+                SELECT max(as_of) FROM account_risk_snapshots
+                WHERE account_id=:account AND asset_scope=:scope AND currency=:currency
+                  AND equity IS NOT NULL AND as_of>=date('now','-400 days')
+                  AND as_of<substr(closes.at,1,
+                      CASE WHEN closes.at>=date('now','-14 days') THEN 13 ELSE 10 END)
+            ) FROM closes WHERE at IS NOT NULL
+        )
+        SELECT r.as_of,r.currency,r.equity,r.asset_scope,r.total_assets
+        FROM closes CROSS JOIN account_risk_snapshots r
+          ON r.account_id=:account AND r.as_of=closes.at
+        ORDER BY r.as_of
+        """,
+        {"account": account_id, "scope": scope, "currency": currency},
+    ).fetchall()
 
 
 def get_strategy_account_snapshot(
@@ -740,14 +830,9 @@ def get_strategy_account_snapshot(
             (binding.account_id, binding.account_id, binding.account_id),
         ).fetchall()
         if is_cross_spread and risk_row is not None:
-            archive = db.execute(
-                "SELECT max(as_of) AS as_of,currency,equity,asset_scope,total_assets "
-                "FROM account_risk_snapshots WHERE account_id=? AND asset_scope=? "
-                "AND currency=? AND equity IS NOT NULL AND as_of>=date('now','-400 days') "
-                "GROUP BY CASE WHEN as_of>=date('now','-14 days') "
-                "THEN substr(as_of,1,13) ELSE substr(as_of,1,10) END ORDER BY as_of",
-                (binding.account_id, risk_row["asset_scope"], risk_row["currency"]),
-            ).fetchall()
+            archive = _cross_risk_closes(
+                db, binding.account_id, risk_row["asset_scope"], risk_row["currency"]
+            )
             risk_history_rows = sorted(
                 {r["as_of"]: r for r in [*archive, *risk_history_rows]}.values(),
                 key=lambda r: r["as_of"],
@@ -796,6 +881,8 @@ def get_strategy_account_snapshot(
 
     account = get_account(binding.account_id)
     sync_status = str(sync_row["status"]) if sync_row is not None else None
+    if account.status == "paused" and binding.capability == "read_only":
+        sync_status = "paused"
     snapshot_usable = risk_row is not None or balance_row is not None
     snapshot_time = venue_row["as_of"] if venue_row else risk_row["as_of"] if risk_row else None
     is_stale = (
@@ -1037,7 +1124,7 @@ def get_strategy_account_snapshot(
         fills=fills,
         pnl=pnl,
         syncStatus=sync_status,
-        syncErrorCode=sync_error,
+        syncErrorCode=None if sync_status == "paused" else sync_error,
         **financial_sync,
         snapshotScope="account" if account_scope else "strategy",
         isStale=is_stale,

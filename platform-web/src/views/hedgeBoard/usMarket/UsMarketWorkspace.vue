@@ -239,7 +239,7 @@
   const loading = ref(!data.value);
   const error = ref(false);
   let controller: AbortController | undefined;
-  const search = ref('');
+  const search = useResearchViewState('us-search', '');
   const instruments = computed(() => data.value?.[props.pool] || []);
   const selected = computed(() =>
     [...(data.value?.sectors || []), ...(data.value?.styles || [])].find(

@@ -105,6 +105,9 @@ class FreeResearchProvider:
     async def shenwan_memberships(self) -> list[ShenwanMembership]:
         return await self._a_share.shenwan_memberships()
 
+    async def limit_pools(self, day):
+        return await self._a_share.limit_pools(day)
+
     async def short_term_emotion(self) -> ShortTermEmotionSnapshot:
         return await self._a_share.short_term_emotion()
 

@@ -31,10 +31,11 @@
         <div class="audit-toolbar"
           ><div
             ><h3 v-if="impact === 'notice'">数据提示</h3>
-            <h3 v-else>待核查问题 {{ report?.issueCount ?? '—' }}</h3>
+            <h3 v-else-if="filter === 'issues'">{{ priorityFilter }} 待核查问题</h3>
+            <h3 v-else>全部待核查问题 {{ report?.issueCount ?? '—' }}</h3>
             <small role="status"
-              ><template v-if="grouped">{{ rows.length }} 组 · </template
-              >{{ matching.length }} 项检查</small
+              >{{ matching.length }} 项检查 · {{ issueScope.count }} 个去重问题 · 影响
+              {{ issueScope.affected }} 项 / {{ issueScope.modules }} 个模块</small
             ></div
           >
           <Button size="small" @click="grouped = !grouped">{{
@@ -118,7 +119,13 @@
               ></template
             >
             <template v-if="column.key === 'freshness'">
-              <small v-if="record.count > 1">按明细查看各项时间</small>
+              <small v-if="record.count > 1">影响 {{ record.count }} 项，时间见各项证据</small>
+              <template v-else-if="record.key.startsWith('account.')">
+                <div>上次成功 {{ evidenceDate(record.evidence.lastSuccessAt) }}</div>
+                <small class="audit-key"
+                  >最近尝试 {{ evidenceDate(record.evidence.lastAttemptAt) }}</small
+                >
+              </template>
               <template v-else
                 ><div
                   >数据：{{
@@ -147,7 +154,10 @@
               ><Tag :color="tones[record.status]">{{
                 record.evidence.noticeKind || labels[record.status]
               }}</Tag>
-              <small class="audit-key">{{ impactText(record) }}</small></template
+              <small class="audit-key">{{ impactText(record) }}</small>
+              <small v-if="record.count === 1 && duration(record as DataCheck)" class="audit-key">{{
+                duration(record as DataCheck)
+              }}</small></template
             >
             <template v-else-if="column.key === 'name'"
               ><b>{{ record.name }}</b
@@ -215,7 +225,20 @@
         ><b>{{ selected.name }}</b
         ><p>本项检查时间 {{ displayTime(selected.checkedAt) }}</p
         ><p v-if="selected.dataPriority">{{ impactText(selected) }}</p> <p>{{ selected.message }}</p
-        ><p v-if="selected.evidence.rows != null">历史记录 {{ selected.evidence.rows }} 条</p
+        ><p v-if="duration(selected)"
+          >{{ duration(selected) }} · 本轮首次观测
+          {{ evidenceDate(selected.evidence.unresolvedSince) }}</p
+        >
+        <p v-if="selected.evidence.lastSuccessAt || selected.key.startsWith('account.')"
+          >上次成功 {{ evidenceDate(selected.evidence.lastSuccessAt) }}</p
+        >
+        <p v-if="selected.evidence.lastAttemptAt"
+          >最近尝试 {{ evidenceDate(selected.evidence.lastAttemptAt) }}</p
+        >
+        <p v-if="selected.key.startsWith('account.') && selected.evidence.errorCode"
+          >错误代码 {{ selected.evidence.errorCode }}</p
+        >
+        <p v-if="selected.evidence.rows != null">历史记录 {{ selected.evidence.rows }} 条</p
         ><p v-if="selected.evidence.sourceDate"
           >{{ selected.evidence.reason === 'source_value_missing' ? '报告期' : '最新观测' }}
           {{ observationLabel(selected.evidence.sourceDate) }}
@@ -319,7 +342,7 @@
 <script setup lang="ts">
   import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
   import { Alert, Button, Input, Modal, Table, Tag, Select } from 'ant-design-vue';
-  import { RouterLink } from 'vue-router';
+  import { RouterLink, useRoute } from 'vue-router';
   import { useUserStore } from '@/store/modules/user';
   import { holdingMeasure } from '@/views/dashboard/workspace/seriesQuality';
   import { hasPermission } from '@/access/userAccess';
@@ -375,6 +398,20 @@
   const grouped = ref(true);
   const priorityFilter = ref('');
   const impact = ref('');
+  const route = useRoute();
+  watch(
+    () => route.query.issues,
+    (priority) => {
+      if (route.path !== '/risk/data-audit') return;
+      if (typeof priority === 'string' && ['P0', 'P1', 'P2'].includes(priority)) {
+        clearFilters();
+        priorityFilter.value = priority;
+        filter.value = 'issues';
+        grouped.value = true;
+      } else if (filter.value === 'issues') clearFilters();
+    },
+    { immediate: true },
+  );
   const impactLabels = {
     impact: '影响使用',
     action: '需要处理',
@@ -490,15 +527,37 @@
   const matching = computed(() => {
     const status = filter.value;
     const triage = impact.value;
+    if (status === 'issues')
+      return scopedChecks.value.filter(
+        (item) => item.status === 'error' || item.status === 'warning',
+      );
     if (triage === 'notice') return scopedChecks.value.filter(isNotice);
     if (!status && !triage) return scopedChecks.value;
     return scopedChecks.value.filter(
       (item) => (!status || item.status === status) && (!triage || item.triage === triage),
     );
   });
+  const issueScope = computed(() => {
+    const affected = matching.value.filter((x) => x.status === 'error' || x.status === 'warning');
+    return {
+      count: new Set(affected.map((x) => x.evidence.issueKey || x.key)).size,
+      affected: affected.length,
+      modules: new Set(affected.map((x) => x.group)).size,
+    };
+  });
+  function duration(item: DataCheck) {
+    if (!item.evidence.unresolvedSince || !['error', 'warning'].includes(item.status)) return '';
+    const minutes = Math.floor(
+      (Date.parse(item.checkedAt) - Date.parse(String(item.evidence.unresolvedSince))) / 60000,
+    );
+    if (!Number.isFinite(minutes) || minutes < 0) return '';
+    return minutes === 0
+      ? '本轮首次发现'
+      : '未恢复 ≥ ' + (minutes >= 60 ? Math.floor(minutes / 60) + '小时' : minutes + '分钟');
+  }
   function groupKey(item: DataCheck) {
     return grouped.value && item.evidence.issueKey
-      ? item.status + '-' + item.evidence.issueKey
+      ? (filter.value === 'issues' ? 'issue' : item.status) + '-' + item.evidence.issueKey
       : item.key;
   }
   const groups = computed(() => {

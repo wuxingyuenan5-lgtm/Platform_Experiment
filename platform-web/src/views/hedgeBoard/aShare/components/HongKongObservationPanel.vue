@@ -1,6 +1,17 @@
 <template>
   <section class="hk-observation" aria-label="港股观察">
-    <header class="hk-heading"><h2>港股观察</h2><span>指数强弱 · A/H联动</span></header>
+    <header class="hk-heading">
+      <h2>港股观察</h2>
+      <label
+        >指数比较
+        <select v-model="basis" aria-label="港股指数比较日期">
+          <option value="common"
+            >共同交易日{{ data.commonClose ? ' · ' + data.commonClose.date : '' }}</option
+          >
+          <option value="latest">各自最新</option>
+        </select>
+      </label>
+    </header>
     <div class="hk-index-grid" aria-label="港股指数概览">
       <button
         v-for="row in indices"
@@ -28,7 +39,13 @@
         >
       </button>
     </div>
-    <p v-if="!indices.length" role="status">暂无港股指数数据</p>
+    <p v-if="!indices.length" role="status">
+      {{
+        basis === 'common' && data.indices?.length
+          ? '暂无共同交易日，可切换至各自最新。'
+          : '暂无港股指数数据'
+      }}
+    </p>
     <template v-if="selected">
       <div class="hk-chart-grid">
         <div>
@@ -171,7 +188,18 @@
   const selectedId = ref('hk_hsi'),
     priceDays = ref(365),
     comparisonDays = ref(365);
-  const indices = computed(() => props.data.indices || []);
+  const basis = ref<'common' | 'latest'>('common');
+  const indices = computed(() => {
+    const rows = props.data.indices || [];
+    if (basis.value === 'latest') return rows;
+    const common = props.data.commonClose;
+    if (!common || !rows.every((row) => common.metrics[row.id])) return [];
+    return rows.map((row) => ({
+      ...row,
+      ...common.metrics[row.id],
+      history: row.history.filter((point) => point.date <= common.date),
+    }));
+  });
   const selected = computed(
     () => indices.value.find((row) => row.id === selectedId.value) || indices.value[0],
   );
@@ -225,7 +253,16 @@
     font-size: 20px;
   }
 
-  .hk-heading > span,
+  .hk-heading select {
+    margin-left: 6px;
+    padding: 4px 8px;
+    border: 1px solid var(--strategy-border);
+    border-radius: 4px;
+    background: var(--strategy-surface);
+    color: var(--strategy-text-1);
+  }
+
+  .hk-heading > label,
   small,
   .source,
   .definition {

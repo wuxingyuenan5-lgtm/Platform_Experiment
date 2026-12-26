@@ -10,6 +10,41 @@ const output = { exports: {} };
 vm.runInNewContext(`(function(exports){${compiled}\n})`, {})(output.exports);
 const { buildSourceSeriesOptions, buildSourceCurveOptions, buildIndependentSeriesOptions, buildBinanceOptions, unitText } = output.exports;
 
+test('research CSV keeps raw precision, the trading day, zeroes and safe text', () => {
+  const helper = fs.readFileSync(path.join(__dirname, '../src/views/hedgeBoard/exportResearch.ts'), 'utf8');
+  const mod = {};
+  vm.runInNewContext('(function(exports){'+ts.transpileModule(helper, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText+'})', {})(mod);
+  const csv = mod.researchCsv([
+    ['观测日','价格 (USDT)','资金费率 (%)','来源','缺失','名称'],
+    ['2026-12-21','0.000123456789123456',0,'Provider, "A"',null,'=2+2'],
+  ]);
+  assert.ok(csv.startsWith('\uFEFF"观测日","价格 (USDT)","资金费率 (%)"'));
+  assert.equal(csv.split('\r\n')[1], `"2026-12-21","0.000123456789123456","0","Provider, ""A""","","'=2+2"`);
+});
+
+test('late spot or funding never inherits OI dates or fills a missing point', () => {
+  const sample = (id,date,value) => ({
+    seriesId:'binance_btc_'+id,label:id,unit:id==='funding'?'percent':'usd',
+    observationDate: date, latestValue:value, frequency:'daily',timezone:'UTC',
+    observations:[{date,value,source:'Binance'}]
+  });
+  const spot=sample('spot','2026-12-20',46442.97);
+  const oi=sample('open_interest','2026-12-21',5255185575.550529);
+  const funding=sample('funding','2026-12-20',0);
+  const option=buildBinanceOptions([spot,oi,funding],['black','blue','red']);
+  assert.equal(output.exports.sharedObservationDay([spot,funding]),spot.observationDate);
+  assert.equal(output.exports.sharedObservationDay([spot,oi]),'');
+  assert.equal(output.exports.sharedObservationDay([spot,{...funding,isStale:true}]),'');
+  assert.equal(output.exports.sharedObservationDay([spot,{...funding,frequency:'weekly'}]),'');
+  assert.equal(output.exports.contractUnit(spot),'USDT');
+  assert.equal(option.series[0].data[1][1],null);
+  assert.equal(option.series[2].data[0][1],0);
+  assert.equal(option.series[1].data[1][1],oi.latestValue);
+  assert.match(option.tooltip.formatter([{seriesIndex:0,data:option.series[0].data[1]}]),/— USDT/);
+});
+
 test('Binance OI keeps missing calendar days empty on the USDT axis', () => {
   const option = buildBinanceOptions([{
     seriesId: 'binance_btc_open_interest',

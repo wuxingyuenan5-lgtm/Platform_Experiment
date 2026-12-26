@@ -1,3 +1,5 @@
+import { shallowRef } from 'vue';
+
 import { createStrategyClient } from './strategyClient';
 
 export interface DataCheck {
@@ -16,6 +18,8 @@ export interface DataAuditReport {
   monitorStale: boolean;
   summary: Record<string, number>;
   issueCount?: number;
+  highestIssuePriority?: DataCheck['dataPriority'] | null;
+  highestIssueCount?: number;
   checks: DataCheck[];
   alerts: {
     id: string;
@@ -29,6 +33,9 @@ export interface DataAuditReport {
     resolution_reason?: string;
   }[];
 }
+export const dashboardAudit = shallowRef<
+  Awaited<ReturnType<typeof getDataAuditSummary>> | 'unavailable' | null
+>(null);
 const client = createStrategyClient();
 export type MaintenanceAction = 'refresh' | 'backfill' | 'minutes';
 export async function maintainEtf(action: MaintenanceAction): Promise<{ message: string }> {
@@ -40,7 +47,15 @@ export async function getDataAudit(): Promise<DataAuditReport> {
   return (await client.get('/risk/data-audit')).data;
 }
 export async function getDataAuditSummary(): Promise<
-  Pick<DataAuditReport, 'checkedAt' | 'monitorStale' | 'summary' | 'issueCount'>
+  Pick<
+    DataAuditReport,
+    | 'checkedAt'
+    | 'monitorStale'
+    | 'summary'
+    | 'issueCount'
+    | 'highestIssuePriority'
+    | 'highestIssueCount'
+  >
 > {
   return (await client.get('/risk/data-audit', { params: { summary_only: true } })).data;
 }

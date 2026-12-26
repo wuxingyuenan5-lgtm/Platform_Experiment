@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings
 from app.cross_spread_market import build_cross_spread_snapshot
@@ -13,6 +14,11 @@ from app.models import (
 )
 from app.secret_resolver import inspect_credential_reference
 from app.venue_readiness import get_venue_readiness
+
+
+class MonitorEnrollment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(pattern=r"^[\p{Han}a-zA-Z0-9 _-]{1,18}$")
 
 
 def _credential_required_fields(
@@ -29,6 +35,24 @@ def _credential_required_fields(
 
 def create_gateway_router(*, settings: Settings, gateway: VenueGateway) -> APIRouter:
     router = APIRouter()
+
+    @router.post("/gateway/bybit-monitor", tags=["gateway"])
+    def bybit_monitor(payload: MonitorEnrollment, request: Request) -> dict[str, str]:
+        from app.bybit_monitor import EnrollmentError, open_dialog
+
+        if (
+            not request.client
+            or request.client.host not in {"127.0.0.1", "::1"}
+            or "origin" in request.headers
+            or "sec-fetch-site" in request.headers
+            or gateway.name != "bybit_mt5"
+            or settings.live_write_enabled
+        ):
+            raise HTTPException(403, "unavailable")
+        try:
+            return {"accountId": open_dialog(settings, payload.name)}
+        except EnrollmentError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     @router.get(
         "/gateway/capabilities",

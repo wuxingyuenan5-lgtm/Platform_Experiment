@@ -2,7 +2,7 @@
   <PageWrapper title="对冲基金看板 / 工具库">
     <div class="tool-library">
       <section class="strategy-top-toolbar">
-        <CompactSegmentTabs
+        <ResearchMarketTabs
           :items="boardTabs"
           model-value="tradingTools"
           @update:model-value="selectBoard"
@@ -31,7 +31,7 @@
   import { computed } from 'vue';
   import { RouterLink, useRoute, useRouter } from 'vue-router';
   import { PageWrapper } from '@/components/Page';
-  import CompactSegmentTabs from '@/views/strategy/shared/CompactSegmentTabs.vue';
+  import ResearchMarketTabs from '../components/ResearchMarketTabs.vue';
   import { hedgeBoardNav } from '../composables/useHedgeBoardPage';
   import ToolGroupSection from './components/ToolGroupSection.vue';
   import { tradingToolCategoryMap } from './data/marketTools';

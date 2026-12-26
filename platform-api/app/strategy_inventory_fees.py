@@ -59,15 +59,22 @@ def rollover_basis(event, observed):
     ):
         return None
     try:
-        tick = max(payload["ticks"], key=lambda row: int(row["time_msc"]))
-        native = int(tick["time_msc"])
+        if event.get("kind") == "mt5_fee_sample":
+            native = int(payload["nativeTimeMs"])
+            mid = Decimal(payload["referencePrice"])
+        else:
+            tick = max(payload["ticks"], key=lambda row: int(row["time_msc"]))
+            native = int(tick["time_msc"])
+            bid, ask = Decimal(tick["bid"]), Decimal(tick["ask"])
+            if not (bid.is_finite() and ask.is_finite() and 0 < bid <= ask):
+                return None
+            mid = (bid + ask) / 2
         delay = int(observed.timestamp() * 1000) - (native - int(clock["nativeUtcOffsetMs"]))
-        bid, ask = Decimal(tick["bid"]), Decimal(tick["ask"])
         point = Decimal(spec["point"])
         contract = Decimal(spec["trade_contract_size"])
-        if not all(x.is_finite() and x > 0 for x in (bid, ask, point, contract)):
+        if not all(x.is_finite() and x > 0 for x in (mid, point, contract)):
             return None
-        if bid > ask or not 0 <= delay <= 120_000:
+        if not 0 <= delay <= 120_000:
             return None
         native_midnight = (native // 86_400_000 + 1) * 86_400
         cutoff = utc_open(native_midnight)
@@ -81,7 +88,7 @@ def rollover_basis(event, observed):
         "weekday": (trade_day.weekday() + 1) % 7,
         "point": str(point),
         "contractSize": str(contract),
-        "referencePrice": str((bid + ask) / 2),
+        "referencePrice": str(mid),
     }
 
 

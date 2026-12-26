@@ -4,6 +4,18 @@ from datetime import UTC, datetime
 from threading import Lock
 from time import monotonic
 
+# Public status field -> worker name and heartbeat deadline in seconds.
+# The release verifier and the API use this same inventory.
+MONITORS = {
+    "dataAudit": ("data_audit", 900),
+    "accountSync": ("account_sync", 180),
+    "accountHistory": ("account_history", 600),
+    "managementProjection": ("management_projection", 120),
+    "fundingRunner": ("funding_runner", 60),
+    "fundingExit": ("funding_exit", 60),
+    "crossExit": ("cross_exit", 60),
+}
+
 _boot = monotonic()
 _lock = Lock()
 _states: dict[str, dict] = {}

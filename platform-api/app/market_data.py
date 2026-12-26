@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from threading import Lock
@@ -56,11 +57,11 @@ def save_cross_spread_market_snapshot(
                 snapshot.mt5.venue,
                 snapshot.mt5.symbol,
                 snapshot.status,
-                _decimal_text(snapshot.bybit.quote.bid if snapshot.bybit.quote else None),
-                _decimal_text(snapshot.bybit.quote.ask if snapshot.bybit.quote else None),
+                None,
+                None,
                 _decimal_text(snapshot.bybit.quote.mid if snapshot.bybit.quote else None),
-                _decimal_text(snapshot.mt5.quote.bid if snapshot.mt5.quote else None),
-                _decimal_text(snapshot.mt5.quote.ask if snapshot.mt5.quote else None),
+                None,
+                None,
                 _decimal_text(snapshot.mt5.quote.mid if snapshot.mt5.quote else None),
                 _decimal_text(snapshot.long_spread),
                 _decimal_text(snapshot.short_spread),
@@ -68,7 +69,12 @@ def save_cross_spread_market_snapshot(
                 _decimal_text(snapshot.metrics.usdt_usd),
                 _decimal_text(snapshot.metrics.buyer_inventory_fee),
                 _decimal_text(snapshot.metrics.seller_inventory_fee),
-                snapshot.model_dump_json(by_alias=True),
+                snapshot.model_dump_json(
+                    by_alias=True,
+                    exclude={
+                        venue: {"quote": {"bid", "ask", "last"}} for venue in ("bybit", "mt5")
+                    },
+                ),
                 snapshot.as_of.isoformat(),
                 created_at.isoformat(),
             ),
@@ -127,7 +133,13 @@ def get_latest_cross_spread_market_snapshot(
     if row is None or not row["payload_json"]:
         return None
     try:
-        return CrossSpreadSnapshotResponse.model_validate_json(row["payload_json"])
+        payload = json.loads(row["payload_json"])
+        # Marks are sufficient for reporting. Never recreate a tradable quote from them.
+        for venue in ("mt5", "bybit"):
+            quote = payload[venue].get("quote")
+            if quote and "bid" not in quote:
+                payload[venue]["quote"] = None
+        return CrossSpreadSnapshotResponse.model_validate(payload)
     except Exception:
         return None
 

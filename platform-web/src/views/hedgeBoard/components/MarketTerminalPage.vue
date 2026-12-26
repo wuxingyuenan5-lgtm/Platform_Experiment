@@ -57,6 +57,7 @@
       <article class="market-terminal__overview-panel">
         <div class="market-terminal__panel-head">
           <h3>{{ displayConfig.id === 'us' && !isSummaryMode ? '市场总览' : '大盘表现' }}</h3>
+          <small v-if="commonWindow">最近 {{ commonWindow }} 个收盘观测</small>
           <div v-if="displayConfig.overviewChip" class="market-terminal__mini-chip">{{
             displayConfig.overviewChip
           }}</div>
@@ -94,7 +95,7 @@
                 :class="sparkStrokeClass(item.change)"
               />
             </svg>
-            <small v-if="displayConfig.id === 'aShare' && item.spark?.length"
+            <small v-if="displayConfig.id === 'aShare' && !commonWindow && item.spark?.length"
               >最近 {{ item.spark.length }} 个收盘观测</small
             >
           </button>
@@ -168,7 +169,7 @@
             </slot>
             <slot name="info-extra"></slot>
             <article
-              v-for="item in displayConfig.breadthCards"
+              v-for="item in displayConfig.breadthCards?.filter((card) => card.value !== '—')"
               :key="item.id"
               class="market-terminal__info-card market-terminal__breadth-card"
             >
@@ -177,7 +178,9 @@
               <small>{{ item.tag }}</small>
             </article>
             <article
-              v-for="item in overviewIndicatorCards.filter((item) => item.id !== 'a-vix50')"
+              v-for="item in overviewIndicatorCards.filter(
+                (item) => item.id !== 'a-vix50' && item.value !== '—',
+              )"
               :key="item.id"
               class="market-terminal__info-card market-terminal__vol-card"
               :title="item.description"
@@ -186,6 +189,10 @@
               <strong>{{ item.value }}</strong>
               <small>{{ item.badge }}</small>
             </article>
+            <details v-if="missingSecondary.length" class="secondary-missing">
+              <summary>{{ missingSecondary.length }} 项辅助指标暂无数据</summary>
+              <span>{{ missingSecondary.join('、') }}</span>
+            </details>
           </div>
           <template v-else>
             <slot name="breadth"></slot>
@@ -676,6 +683,10 @@
       ),
     );
   });
+  const commonWindow = computed(() => {
+    const lengths = new Set(displayOverviewCards.value.map((item) => item.spark?.length || 0));
+    return props.config.id === 'aShare' && lengths.size === 1 ? [...lengths][0] : 0;
+  });
   const isOverviewConsolidated = computed(() => ['aShare', 'us'].includes(props.config.id));
   const overviewIndicatorCards = computed(() =>
     isOverviewConsolidated.value
@@ -685,6 +696,14 @@
           ),
         )
       : [],
+  );
+  const missingSecondary = computed(() =>
+    [
+      ...(displayConfig.value.breadthCards || []),
+      ...overviewIndicatorCards.value.filter((c) => c.id !== 'a-vix50'),
+    ]
+      .filter((c) => c.value === '—')
+      .map((c) => c.title),
   );
   const displayMoverCards = computed(() =>
     isOverviewConsolidated.value ? [] : displayConfig.value.moverCards || [],
@@ -1093,6 +1112,18 @@
     gap: 12px;
   }
 
+  .secondary-missing {
+    grid-column: 1 / -1;
+    align-self: start;
+    padding: 6px 10px;
+    color: var(--strategy-text-3);
+    font-size: 12px;
+  }
+
+  .secondary-missing summary {
+    cursor: pointer;
+  }
+
   .market-terminal__info-grid {
     display: grid;
     grid-auto-rows: 1fr;
@@ -1104,6 +1135,10 @@
   .market-terminal__overview-strip--a-share .market-terminal__side-panel {
     display: flex;
     flex-direction: column;
+  }
+
+  .market-terminal__info-grid:has(.secondary-missing) {
+    grid-template-rows: 1fr 1fr auto;
   }
 
   .market-terminal__info-grid :deep(.overview-meta-grid) {
@@ -1175,6 +1210,18 @@
   }
 
   @media (max-width: 560px) {
+    .secondary-missing {
+      grid-column: 1 / -1;
+      align-self: start;
+      padding: 6px 10px;
+      color: var(--strategy-text-3);
+      font-size: 12px;
+    }
+
+    .secondary-missing summary {
+      cursor: pointer;
+    }
+
     .market-terminal__info-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }

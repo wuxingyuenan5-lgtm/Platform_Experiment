@@ -69,7 +69,7 @@ def seed_reference_data(db: sqlite3.Connection) -> None:
         (
             "strategy_bottom_fishing",
             "bottom_fishing",
-            "抄底",
+            "贝塔",
             "read_only",
             "active",
             "Bybit 只读账户：策略损益、账户资金与订单信息。",
@@ -355,7 +355,7 @@ def seed_reference_data(db: sqlite3.Connection) -> None:
             "account_bybit_bottom_fishing",
             "venue_bybit",
             "BYBIT-BOTTOM-FISHING",
-            "抄底账户",
+            "贝塔账户",
             "crypto",
             "live",
             "USD",

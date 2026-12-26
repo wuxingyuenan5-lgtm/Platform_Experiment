@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     cross_spread_exit_monitor_interval_seconds: float = 1.0
     # Persist a low-frequency read-only market series independently of page visits.
     # The snapshot contains executable spread, funding rate and inventory-fee inputs.
-    cross_spread_market_snapshot_interval_seconds: float = 60.0
+    cross_spread_market_snapshot_interval_seconds: float = 300.0
     cross_spread_preferred_account_environment: str = "simulation"
 
     # A-share research is refreshed out-of-band and persisted before the page reads it.

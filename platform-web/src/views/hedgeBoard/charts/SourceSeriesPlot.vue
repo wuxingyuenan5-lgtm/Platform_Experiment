@@ -11,13 +11,18 @@
     }"
     role="img"
     :aria-label="description"
+    @pointermove="syncCursor"
+    @pointerleave="clearCursor"
     @click="selectObservation"
   ></div>
+  <output v-if="syncTime && cursor" class="linked-reading" aria-live="off">{{
+    linkedLabel
+  }}</output>
 </template>
 
 <script setup lang="ts">
   import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue';
-  import { useResearchViewState } from '../composables/researchWorkspace';
+  import { useResearchCursor, useResearchViewState } from '../composables/researchWorkspace';
   import type { EChartsOption } from 'echarts';
   import type { MacroDashboardSeries } from '@/api/hedgeResearch';
   import { useECharts } from '@/hooks/web/useECharts';
@@ -31,10 +36,12 @@
     buildDistributionOptions,
     buildBinanceOptions,
     buildStablecoinOptions,
+    readableValue,
     unitText,
   } from './sourceSeriesOptions';
 
   const props = defineProps<{
+    syncTime?: boolean;
     stateKey?: string;
     series: MacroDashboardSeries[];
     colors: string[];
@@ -72,6 +79,53 @@
   });
   const chartRef = ref<HTMLDivElement | null>(null);
   const chart = useECharts(chartRef as Ref<HTMLDivElement>, 'light');
+  const cursor = useResearchCursor();
+  let ownsCursor = false;
+  const indexed = computed(() =>
+    props.series.map((s) => new Map(s.observations.map((p) => [Date.parse(p.date), p.value]))),
+  );
+  const linkedLabel = computed(() => {
+    if (!props.syncTime || cursor?.value == null) return '';
+    const stamp = cursor.value;
+    const day = new Date(stamp).toISOString();
+    return [
+      day.endsWith('T00:00:00.000Z') ? day.slice(0, 10) : day,
+      ...props.series.map(
+        (s, i) =>
+          s.label + ' ' + readableValue(indexed.value[i].get(stamp)) + ' ' + unitText(s.unit),
+      ),
+    ].join(' · ');
+  });
+  function clearCursor() {
+    if (ownsCursor && cursor) cursor.value = undefined;
+    ownsCursor = false;
+  }
+  onBeforeUnmount(clearCursor);
+  const timeline = computed(() =>
+    [...new Set(indexed.value.flatMap((map) => [...map.keys()]))]
+      .filter(Number.isFinite)
+      .sort((a, b) => a - b),
+  );
+  function syncCursor(event: PointerEvent) {
+    if (!props.syncTime || !cursor || !chartRef.value) return;
+    const instance = chart.getInstance();
+    const rect = chartRef.value.getBoundingClientRect();
+    const pixel = [event.clientX - rect.left, event.clientY - rect.top];
+    if (!instance || !instance.containPixel({ seriesIndex: 'all' }, pixel)) return clearCursor();
+    const x = Number(instance.convertFromPixel({ xAxisIndex: 0 }, pixel[0]));
+    if (!Number.isFinite(x)) return clearCursor();
+    const times = timeline.value;
+    if (!times.length) return clearCursor();
+    let lo = 0,
+      hi = times.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (times[mid] < x) lo = mid + 1;
+      else hi = mid;
+    }
+    ownsCursor = true;
+    cursor.value = lo && x - times[lo - 1] < times[lo] - x ? times[lo - 1] : times[lo];
+  }
   const emit = defineEmits<{ pick: [date: string] }>();
   function selectObservation(event: MouseEvent) {
     if (!props.pickDate || !chartRef.value) return;
@@ -178,6 +232,15 @@
 </script>
 
 <style scoped>
+  .linked-reading {
+    display: block;
+    min-height: 24px;
+    font-size: 12px;
+    line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
   .source-series-plot {
     width: 100%;
     min-width: 0;

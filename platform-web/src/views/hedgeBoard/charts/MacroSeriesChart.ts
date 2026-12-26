@@ -14,7 +14,15 @@ import {
 import SourceSeriesPlot from './SourceSeriesPlot.vue';
 import { curveAtDate, curveDates } from './curveHistory';
 import { initialChartYears, macroDisplayLabel } from './macroChartDefaults';
-import { unitText, frequencyText, regionalFlowColor } from './sourceSeriesOptions';
+import { exportResearch } from '../exportResearch';
+import {
+  contractUnit,
+  sharedObservationDay,
+  readableValue,
+  unitText,
+  frequencyText,
+  regionalFlowColor,
+} from './sourceSeriesOptions';
 
 const SeriesExplorer = defineAsyncComponent(
   () => import('@/views/dashboard/workspace/SeriesExplorer.vue'),
@@ -88,6 +96,7 @@ export default defineComponent({
       initialChartYears(props.groupId, props.dataDomain, props.presentation),
     );
     const hidden = useResearchViewState<Set<string> | null>(`macro:${props.groupId}:hidden`, null);
+    const showUnreported = ref(false);
     const search = useResearchViewState(`macro:${props.groupId}:search`, '');
     const tableView = useResearchViewState(
       `macro:${props.groupId}:tableView`,
@@ -138,6 +147,7 @@ export default defineComponent({
           : group;
         series.value = series.value.map((item) => ({
           ...item,
+          unit: contractUnit(item),
           label: macroDisplayLabel(props.groupId, item.seriesId, item.label),
         }));
         if (props.presentation === 'regional-stack') {
@@ -291,9 +301,16 @@ export default defineComponent({
       ) {
         const isTreasury = ['treasuries', 'ethReserves'].includes(props.groupId);
         const asset = props.groupId === 'ethReserves' ? 'ETH' : 'BTC';
-        const rows = series.value.filter((item) =>
+        const isGold = ['wgcReserves', 'wgcPurchases'].includes(props.groupId);
+        const matches = series.value.filter((item) =>
           item.label.toLowerCase().includes(search.value.toLowerCase()),
         );
+        const hasValue = (item: MacroDashboardSeries) =>
+          item.latestValue != null &&
+          item.latestValue !== '' &&
+          Number.isFinite(Number(item.latestValue));
+        const omitted = isGold ? matches.filter((item) => !hasValue(item)).length : 0;
+        const rows = !omitted || showUnreported.value ? matches : matches.filter(hasValue);
         const changes = new Map(treasuryChanges.value.map((item) => [item.seriesId, item]));
         const costs = new Map(treasuryCosts.value.map((item) => [item.seriesId, item]));
         const balances = new Map(
@@ -349,6 +366,20 @@ export default defineComponent({
                 search.value = (event.target as HTMLInputElement).value;
               },
             }),
+            omitted
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: controlStyle,
+                    'aria-pressed': showUnreported.value,
+                    onClick: () => {
+                      showUnreported.value = !showUnreported.value;
+                    },
+                  },
+                  (showUnreported.value ? '收起' : '展开') + omitted + ' 项无值记录',
+                )
+              : null,
             ['wgcReserves', 'wgcPurchases'].includes(props.groupId)
               ? h(
                   'button',
@@ -595,8 +626,10 @@ export default defineComponent({
         .flatMap((item) => item.points)
         .filter((point): point is ChartPoint & { value: number } => point.value !== null);
 
+      const sharedDay = props.groupId === 'cnyUsdt' ? '' : sharedObservationDay(series.value);
       const controls = h('div', { class: 'chart-legend source-chart-controls' }, [
         slots.controls?.(),
+        sharedDay ? h('small', '共同观测日 · ' + sharedDay) : null,
         ...(
           props.rangeOptions ??
           (props.dataDomain === 'macro' ? [0.25, 1, 3, 5, 10, 0] : [0.25, 1, 3, 0])
@@ -691,25 +724,27 @@ export default defineComponent({
                   item.unit,
                 )}`,
               ),
-              h(
-                'small',
-                {},
-                `${item.observationDate ?? '—'}${
-                  props.groupId === 'cnyUsdt' &&
-                  item.seriesId.startsWith('okx_') &&
-                  item.retrievedAt
-                    ? ' · 采集 ' +
-                      new Date(item.retrievedAt).toLocaleString('zh-CN', {
-                        timeZone: 'Asia/Shanghai',
-                        month: '2-digit',
-                        day: '2-digit',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        hour12: false,
-                      })
-                    : ''
-                }${item.isStale ? ' · 数据待更新' : ''}`,
-              ),
+              sharedDay && props.groupId !== 'cnyUsdt'
+                ? null
+                : h(
+                    'small',
+                    {},
+                    `${item.observationDate ?? '—'}${
+                      props.groupId === 'cnyUsdt' &&
+                      item.seriesId.startsWith('okx_') &&
+                      item.retrievedAt
+                        ? ' · 采集 ' +
+                          new Date(item.retrievedAt).toLocaleString('zh-CN', {
+                            timeZone: 'Asia/Shanghai',
+                            month: '2-digit',
+                            day: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: false,
+                          })
+                        : ''
+                    }${item.isStale ? ' · 数据待更新' : ''}`,
+                  ),
             ],
           ),
         ),
@@ -788,6 +823,36 @@ export default defineComponent({
           availability,
           controls,
           legend,
+          h(
+            'button',
+            {
+              type: 'button',
+              style: controlStyle,
+              disabled: !allDates.length,
+              onClick: () => {
+                const byDay = tableSeries.map(
+                  ({ item }) => new Map(item.observations.map((r) => [r.date, r])),
+                );
+                exportResearch(props.groupId, [
+                  [
+                    '观测日',
+                    ...tableSeries.flatMap(({ item }) => [
+                      item.label + ' (' + unitText(item.unit) + ')',
+                      item.label + ' 来源',
+                    ]),
+                  ],
+                  ...allDates.map((day) => [
+                    day,
+                    ...byDay.flatMap((points, i) => {
+                      const point = points.get(day);
+                      return [point?.value, point?.source ?? tableSeries[i].item.source];
+                    }),
+                  ]),
+                ]);
+              },
+            },
+            '导出当前区间（全部页）',
+          ),
           h('div', { style: { overflow: 'auto', maxHeight: '320px' } }, [
             h('table', { style: { width: '100%', textAlign: 'right', fontSize: '12px' } }, [
               h('caption', `${allDates.length} 个观测日 · — 表示缺失`),
@@ -806,7 +871,11 @@ export default defineComponent({
                   h('tr', [
                     h('td', date),
                     ...values.map((rows) =>
-                      h('td', rows.get(date) == null ? '—' : String(rows.get(date))),
+                      h(
+                        'td',
+                        { title: String(rows.get(date) ?? '—') },
+                        readableValue(rows.get(date)),
+                      ),
                     ),
                     sources.size ? h('td', sources.get(date) ?? '—') : null,
                   ]),
@@ -851,6 +920,7 @@ export default defineComponent({
         allPoints.length
           ? h(SourceSeriesPlot, {
               stateKey: props.groupId,
+              syncTime: props.dataDomain === 'crypto',
               compactTimeAxis: [
                 'stablecoinComposition',
                 'stablecoins',

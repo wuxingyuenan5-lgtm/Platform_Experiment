@@ -66,13 +66,13 @@ export const strategyRegistry: readonly StrategyManifest[] = [
   },
   {
     id: 'dip',
-    name: '抄底',
-    shortName: '抄底',
+    name: '贝塔',
+    shortName: '贝塔',
     category: 'directional',
     order: 40,
     platform: { enabled: false, analysis: false, execution: false },
     management: { enabled: true, pnl: true, capital: true, orders: true },
-    structure: { legModel: 'single', accountModel: 'single' },
+    structure: { legModel: 'single', accountModel: 'multi' },
   },
   {
     id: 'shortLineTraderL',

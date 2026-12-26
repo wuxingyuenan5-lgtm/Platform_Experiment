@@ -101,7 +101,7 @@ Data Transfer Object。描述 API、外部系统、导入文件或 Mock 的传�
 | 资费套利 | `funding` |
 | 跨所价差 | `crossSpread` |
 | 海内外价差 | `domesticOverseas` |
-| 抄底 | `dip` |
+| 贝塔 | `dip` |
 | 短线交易员 WW | `shortLineTraderL` |
 | 短线交易员 BL | `shortLineTraderW` |
 
@@ -127,7 +127,7 @@ Data Transfer Object。描述 API、外部系统、导入文件或 Mock 的传�
 
 ### 非平台执行策略
 
-不通过当前交易平台下单，但进入策略管理的策略：抄底、短线交易员 WW、短线交易员 BL。
+不通过当前交易平台下单，但进入策略管理的策略：贝塔、短线交易员 WW、短线交易员 BL。
 
 ### 纳管策略
 

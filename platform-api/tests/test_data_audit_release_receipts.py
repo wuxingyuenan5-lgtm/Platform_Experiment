@@ -169,13 +169,152 @@ def test_quota_group_keeps_the_individual_warnings_and_unrelated_failures():
 
 
 def test_weekly_quota_evidence_decays_at_beijing_monday():
-    from app.data_audit_quality import group_choice_quota
-    from datetime import datetime
     def check(day):
-        item = dict(key="research.producer.choice-edb-refresh", status="warning",
-                    evidence=dict(errorCode="10001029", quotaStopDay="2026-12-16",
-                                  quotaResetDate="2026-12-21", checkedAt="2026-12-16T04:25:41+00:00"))
+        item = dict(
+            key="research.producer.choice-edb-refresh",
+            status="warning",
+            evidence=dict(
+                errorCode="10001029",
+                quotaStopDay="2026-12-16",
+                quotaResetDate="2026-12-21",
+                checkedAt="2026-12-16T04:25:41+00:00",
+            ),
+        )
         group_choice_quota([item], datetime.fromisoformat(day))
         return item
+
     assert "2026-12-21" in check("2026-12-20T15:59:59+00:00")["message"]
     assert "issueKey" not in check("2026-12-20T16:00:00+00:00")["evidence"]
+
+
+@pytest.mark.parametrize("sid", sorted(fred._WEEKLY_RELEASE))
+def test_weekly_fred_requires_the_correct_issue_and_expires_at_next_release(monkeypatch, sid):
+    claims = sid == "us_continued_claims"
+    day = "2026-12-05" if claims else "2026-12-15"
+    published = "2026-12-17" if claims else "2026-12-16"
+    deadline = (
+        datetime(2026, 12, 24, 13, 30, tzinfo=UTC)
+        if claims
+        else datetime(2026, 12, 23, 20, 35, tzinfo=UTC)
+    )
+    code, unit = fred._WEEKLY_RELEASE[sid][:2]
+    row = dict(
+        seriesId=sid,
+        source="fred",
+        sourceSeriesId=code,
+        unit=unit,
+        sourceUrl=f"https://fred.stlouisfed.org/data/{code}",
+        status="ready",
+        frequency="weekly" if claims else "daily_business_day",
+        latestValue=2,
+        observationDate=day,
+        observations=[dict(date=day, value=2)],
+    )
+    meta = dict(
+        seriesId=code,
+        observationDate=day,
+        latestValue=2,
+        lastUpdated=published + " 2:35 PM CST",
+        frequency="Weekly, Ending Saturday" if claims else "Daily",
+        retrievedAt=(deadline - timedelta(hours=1)).isoformat(),
+    )
+    monkeypatch.setattr(fred, "_raw_table", lambda *_: (meta, b""))
+
+    def check(at=deadline - timedelta(seconds=1), conflict=False, **overrides):
+        item = overdue(day, "2026-12-22")
+        item["status"] = "error"
+        item["evidence"]["dateConflict"] = conflict
+        fred.classify_fred(item, {**row, **overrides}, at)
+        return item["status"]
+
+    assert check() == "info"
+    assert check(deadline) == "error"
+    assert check(conflict=True) == "error"
+    assert check(unit="other") == "error"
+    assert check(qualityFlags=["upstream_refresh_failed"]) == "error"
+    assert check(sourceSeriesId="OTHER") == "error"
+    meta["lastUpdated"] = "2026-12-18 2:35 PM CST"
+    assert check() == "error"
+
+
+PAPER_DAILY = b"""
+<div id="lastUpdate">Last Update: December 18, 2026</div>
+<table>
+<tr><th id="h1_1">AA nonfinancial</th><th id="h2_5">90-day</th></tr>
+<tr><th>Weekly (Friday) average</th></tr>
+<tr><th>Dec. 18*</th><td headers="w h1_1 h2_5">4.31</td></tr>
+<tr><th id="b">Daily</th></tr>
+<tr><th>Dec. 15</th><td headers="b h1_1 h2_5">4.31</td></tr>
+<tr><th>Dec. 16</th><td headers="b h1_1 h2_5">n.a.</td></tr>
+<tr><th>Dec. 17</th><td headers="b h1_1 h2_5">n.a.</td></tr>
+</table>
+"""
+
+
+def test_paper_requires_contiguous_explicit_daily_na_and_expires():
+    paper = dict(observationDate="2026-12-15", latestValue=4.31)
+    assert fred._paper_days(PAPER_DAILY, NOW, paper) == ["2026-12-16", "2026-12-17"]
+    assert not fred._paper_days(PAPER_DAILY, datetime(2026, 12, 21, 18, tzinfo=UTC), paper)
+    for before, after in [
+        (b"n.a.", b"4.22"),
+        (b"90-day", b"60-day"),
+        (b"Dec. 16", b"Dec. 15"),
+        (b"AA nonfinancial", b"AA financial"),
+        (b"4.31", b"4.29"),
+        (b"Daily", b"Weekly"),
+    ]:
+        assert not fred._paper_days(PAPER_DAILY.replace(before, after), NOW, paper)
+
+
+def test_paper_spread_needs_verified_fred_and_same_day_sofr(monkeypatch):
+    stamp = NOW.isoformat()
+    day = "2026-12-15"
+    paper = dict(
+        seriesId="us_nonfinancial_cp_3m",
+        source="fred",
+        sourceSeriesId="DCPN3M",
+        sourceUrl="https://fred.stlouisfed.org/data/DCPN3M",
+        frequency="daily_business_day",
+        status="ready",
+        unit="percent",
+        observationDate=day,
+        latestValue=4.31,
+        observations=[dict(date=day, value=4.31)],
+    )
+    spread = dict(
+        paper,
+        seriesId="nonfinancial_cp_sofr_spread",
+        source="derived",
+        sourceSeriesId="us_nonfinancial_cp_3m;sofr",
+        unit="basis_points",
+        qualityFlags=["exact_date_join_no_fill"],
+        latestValue=11,
+        observations=[dict(date=day, value=11)],
+    )
+    sofr = dict(
+        paper,
+        seriesId="sofr",
+        sourceSeriesId="SOFR",
+        observationDate="2026-12-17",
+        latestValue=4.17,
+        observations=[dict(date=day, value=4.2), dict(date="2026-12-17", value=4.17)],
+    )
+    monkeypatch.setattr(
+        fred, "read_local_json", lambda path: sofr if path.endswith("/sofr.json") else paper
+    )
+    meta = dict(seriesId="DCPN3M", observationDate=day, latestValue=4.31, retrievedAt=stamp)
+    monkeypatch.setattr(fred, "_raw_table", lambda *_: (meta, PAPER_DAILY))
+
+    def status(row):
+        item = overdue(day, "2026-12-17")
+        item["evidence"].update(reason="no_new_quote", sourceCheckedAt=stamp)
+        fred.classify_fred(item, row, NOW)
+        return item["status"]
+
+    assert status(paper) == status(spread) == "info"
+    sofr["observations"][0]["value"] = 4.21
+    assert status(spread) == "warning"
+    sofr["observations"].pop(0)
+    assert status(spread) == "warning"
+    meta["latestValue"] = 4.30
+    assert status(paper) == status(spread) == "warning"

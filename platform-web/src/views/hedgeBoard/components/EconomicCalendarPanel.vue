@@ -11,6 +11,7 @@
         >
       </div>
       <div class="calendar-controls">
+        <button type="button" @click="jumpToMarket">跳至行情 ↓</button>
         <div class="calendar-pager" role="group" aria-label="日历视图">
           <button type="button" :aria-pressed="mode === 'week'" @click="mode = 'week'">周览</button>
           <button type="button" :aria-pressed="mode === 'month'" @click="mode = 'month'"
@@ -80,6 +81,22 @@
         </small>
       </button>
     </nav>
+    <nav
+      v-if="mode === 'week' && weekDays.length > 1"
+      class="calendar-pager calendar-days"
+      aria-label="按日查看事件"
+    >
+      <button type="button" :aria-pressed="!selectedDay" @click="selectedDay = ''">全部</button>
+      <button
+        v-for="item in weekDays"
+        :key="item.date"
+        type="button"
+        :aria-pressed="selectedDay === item.date"
+        @click="selectedDay = selectedDay === item.date ? '' : item.date"
+      >
+        {{ shortDate(item.date) }} {{ weekday(item.date) }} · {{ item.rows.length }}
+      </button>
+    </nav>
     <div
       v-if="groups.length"
       class="calendar-table"
@@ -104,7 +121,12 @@
               ></tr
             >
           </tbody>
-          <tbody v-for="day in group.days" :key="day.date" class="calendar-day">
+          <tbody
+            v-for="day in group.days"
+            v-show="!selectedDay || day.date === selectedDay"
+            :key="day.date"
+            class="calendar-day"
+          >
             <tr
               v-for="(row, index) in day.rows"
               :key="index"
@@ -299,6 +321,25 @@
       return [{ ...window, days, preview }];
     });
   });
+  const selectedDay = ref('');
+  const weekDays = computed(() => groups.value.flatMap((group) => group.days));
+  watch([weekDays, mode], () => {
+    if (
+      mode.value !== 'week' ||
+      weekDays.value.length <= 1 ||
+      !weekDays.value.some((day) => day.date === selectedDay.value)
+    ) {
+      selectedDay.value = '';
+    }
+  });
+  function jumpToMarket(event: MouseEvent) {
+    const panel = (event.currentTarget as HTMLElement).closest('.macro-calendar-panel');
+    const market = panel?.parentElement?.querySelector<HTMLElement>('#macro-market');
+    if (!market) return;
+    market.tabIndex = -1;
+    market.focus({ preventScroll: true });
+    market.scrollIntoView({ block: 'start', inline: 'nearest' });
+  }
   function jumpToWeek(day: string) {
     document.getElementById('calendar-week-' + day)?.scrollIntoView({
       block: 'start',
@@ -535,6 +576,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .calendar-days {
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 6px 0;
   }
 
   .calendar-table {

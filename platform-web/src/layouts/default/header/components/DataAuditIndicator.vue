@@ -1,9 +1,14 @@
 <template>
   <Tooltip v-if="allowed" :title="title">
-    <RouterLink class="data-audit-indicator" to="/risk/data-audit" :aria-label="title">
-      <Badge :count="unavailable ? undefined : count" :dot="unavailable" :overflow-count="99">
+    <RouterLink
+      class="data-audit-indicator"
+      :to="{ path: '/risk/data-audit', query: priority ? { issues: priority } : {} }"
+      :aria-label="title"
+    >
+      <Badge :count="unavailable ? undefined : count" :dot="unavailable" :overflow-count="9999">
         <DatabaseOutlined />
       </Badge>
+      <span v-if="priority" class="issue-priority">{{ priority }}</span>
     </RouterLink>
   </Tooltip>
 </template>
@@ -12,22 +17,24 @@
   import { RouterLink } from 'vue-router';
   import { Badge, Tooltip } from 'ant-design-vue';
   import { DatabaseOutlined } from '@ant-design/icons-vue';
-  import { usePermissionStore } from '@/store/modules/permission';
+  import { hasPermission } from '@/access/userAccess';
   import { useUserStore } from '@/store/modules/user';
-  import { getDataAuditSummary } from '@/api/platform/dataAudit';
+  import { dashboardAudit, getDataAuditSummary } from '@/api/platform/dataAudit';
 
-  const permissions = usePermissionStore();
   const user = useUserStore();
   const allowed = computed(() =>
-    permissions.getPermCodeList.some((value) => value === 'risk.read'),
+    hasPermission(user.getAuthentication?.permissions ?? [], 'risk.read'),
   );
+  const priority = ref('');
   const count = ref(0);
   const unavailable = ref(false);
   const title = ref('');
   watch(
     [allowed, () => user.getAuthentication?.session.sessionId],
     ([permitted, sessionId], _, onCleanup) => {
+      dashboardAudit.value = null;
       count.value = 0;
+      priority.value = '';
       unavailable.value = false;
       title.value = '数据质量 · 等待检查结果';
       if (!permitted || !sessionId) return;
@@ -48,15 +55,24 @@
           const report = await getDataAuditSummary();
           if (!active) return;
           unavailable.value = false;
-          count.value =
-            (report.issueCount ?? (report.summary.error ?? 0) + (report.summary.warning ?? 0)) +
-            Number(report.monitorStale);
-          title.value = report.monitorStale
-            ? '数据质量 · 后台未按时报告'
-            : `数据质量 · ${count.value} 个待核查问题`;
+          dashboardAudit.value = report;
+          priority.value = report.highestIssuePriority || '';
+          count.value = report.highestIssueCount ?? report.issueCount ?? 0;
+          unavailable.value = report.monitorStale && !count.value;
+          title.value = [
+            '数据质量',
+            report.monitorStale ? '后台未按时报告' : '',
+            report.checkedAt
+              ? [priority.value, count.value + ' 个待核查问题'].filter(Boolean).join(' ')
+              : '等待检查结果',
+          ]
+            .filter(Boolean)
+            .join(' · ');
         } catch {
           if (!active) return;
+          dashboardAudit.value = 'unavailable';
           count.value = 0;
+          priority.value = '';
           unavailable.value = true;
           title.value = '暂时无法读取数据质量报告';
         } finally {
@@ -68,6 +84,7 @@
       document.addEventListener('visibilitychange', schedule);
       onCleanup(() => {
         active = false;
+        dashboardAudit.value = null;
         clearTimeout(timer);
         document.removeEventListener('visibilitychange', schedule);
       });
@@ -77,6 +94,12 @@
   );
 </script>
 <style scoped>
+  .issue-priority {
+    margin-left: 14px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
   .data-audit-indicator {
     display: inline-flex;
     align-items: center;

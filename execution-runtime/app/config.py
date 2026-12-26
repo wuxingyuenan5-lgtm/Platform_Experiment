@@ -3,7 +3,7 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MT5_BRIDGE_FILENAME = "variable_global_mt5_bridge.json"
@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     # balance used for venue execution and cross-venue leg accounting.
     bybit_total_asset_account_ids: str = ""
     bybit_read_only_account_ids: str = ""
+    _beta_monitors: frozenset[str] = PrivateAttr(default_factory=frozenset)
     bybit_instrument_map: str = ""
     bybit_category: str = "linear"
     bybit_settle_coin: str = "USDT"
@@ -142,11 +143,17 @@ class Settings(BaseSettings):
 
     @property
     def allowed_live_accounts(self) -> set[str]:
-        return set(self._csv(self.live_account_allowlist))
+        return set(self._csv(self.live_account_allowlist)) - self._beta_monitors
+
+    def load_beta_monitors(self, ids: frozenset[str]) -> None:
+        configured = set(self._csv(self.bybit_account_ids)) | self.mt5_accounts
+        if ids.intersection(configured):
+            raise ValueError("Beta monitor conflicts with a configured venue account")
+        self._beta_monitors = ids
 
     @property
     def bybit_accounts(self) -> set[str]:
-        return set(self._csv(self.bybit_account_ids))
+        return set(self._csv(self.bybit_account_ids)) | self._beta_monitors
 
     @property
     def bybit_account_credentials(self) -> dict[str, str]:
@@ -161,13 +168,15 @@ class Settings(BaseSettings):
 
     @property
     def bybit_read_only_accounts(self) -> set[str]:
-        return set(self._csv(self.bybit_read_only_account_ids))
+        return set(self._csv(self.bybit_read_only_account_ids)) | self._beta_monitors
 
     @property
     def bybit_total_asset_accounts(self) -> set[str]:
-        return set(self._csv(self.bybit_total_asset_account_ids))
+        return set(self._csv(self.bybit_total_asset_account_ids)) | self._beta_monitors
 
     def bybit_credential_for_account(self, account_id: str) -> str:
+        if account_id in self._beta_monitors:
+            return f"secret://windows-credential-manager/{account_id}"
         return self.bybit_account_credentials.get(account_id, self.bybit_credential_ref)
 
     @property
@@ -198,6 +207,8 @@ class Settings(BaseSettings):
         return mapping
 
     def bybit_categories_for_account(self, account_id: str) -> tuple[str, ...]:
+        if account_id in self._beta_monitors:
+            account_id = "account_bybit_bottom_fishing"
         return self.bybit_account_category_sets.get(
             account_id,
             (self.bybit_category.lower(),),

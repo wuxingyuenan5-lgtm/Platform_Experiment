@@ -3,10 +3,15 @@
     <main class="page">
       <section class="hero"
         ><div
-          ><p class="eyebrow">RESEARCH INTELLIGENCE</p><h2>资讯雷达</h2
           ><p>{{
-            loaded
-              ? '汇总时间 · ' + generatedAt + '（北京时间）'
+            loading
+              ? '正在更新资讯…'
+              : feedFailed
+              ? generatedAt === '—'
+                ? '赛道资讯读取失败'
+                : '赛道资讯更新失败，上次汇总 · ' + generatedAt + '（北京时间）'
+              : loaded
+              ? '赛道汇总 · ' + generatedAt + '（北京时间）'
               : '点击刷新全部，读取公开资讯、事件概率和自选股动态。'
           }}</p></div
         ><div class="actions"
@@ -17,14 +22,18 @@
           ><button
             v-else
             class="primary"
-            :disabled="loading || !currentContext.length"
+            :disabled="loading || unavailable(tab) || !currentContext.length"
             @click="summarize"
             >提炼当前列表</button
           ><button
             v-if="tab === 'investment-news'"
             class="quiet"
             :disabled="
-              aiLoading || bulk.running || loading || !industries.some((item) => item.items.length)
+              aiLoading ||
+              bulk.running ||
+              loading ||
+              feedFailed ||
+              !industries.some((item) => item.items.length)
             "
             @click="summarizeAllIndustries"
             >{{
@@ -41,7 +50,10 @@
           :class="{ active: tab === item.key }"
           :disabled="aiLoading"
           @click="tab = item.key"
-          >{{ item.name }}<small>{{ item.count }}</small></button
+          >{{ item.name
+          }}<small v-if="loaded && !loading">{{
+            unavailable(item.key) ? '—' : item.count
+          }}</small></button
         ></nav
       >
       <div v-if="loaded && tab !== 'investment-news'" class="filters">
@@ -90,7 +102,13 @@
               >Polymarket ↗</a
             ></article
           ><p v-if="!visibleEvents.length" class="empty">{{
-            loading ? '正在读取事件…' : loaded ? '没有匹配的事件。' : '刷新后可查看关键事件。'
+            loading
+              ? '正在读取事件…'
+              : unavailable(tab)
+              ? '事件概率暂不可用。'
+              : loaded
+              ? '没有匹配的事件。'
+              : '刷新后可查看关键事件。'
           }}</p></div
         ></section
       >
@@ -132,7 +150,9 @@
             ><div
               ><p class="eyebrow">WATCHLIST FEED</p
               ><h3>{{ tab === 'filings' ? '自选股公告' : '自选股公开新闻' }}</h3></div
-            ><span>{{ visibleWatchItems.length }} 条</span></header
+            ><span v-if="loaded && !loading && !unavailable(tab)"
+              >{{ visibleWatchItems.length }} 条</span
+            ></header
           ><a
             v-for="item in visibleWatchItems"
             :key="item.id"
@@ -144,9 +164,15 @@
             ><span>{{ item.stockName }} · {{ item.stockCode }}</span
             ><strong>{{ item.title }}</strong
             ><em>{{ item.source }}</em></a
-          ><p v-if="!visibleWatchItems.length" class="empty"
-            >当前筛选条件下无数据。先在 A 股研究中加入自选股，再刷新本页。</p
-          ></section
+          ><p v-if="!visibleWatchItems.length" class="empty">{{
+            loading
+              ? '正在读取自选股动态…'
+              : unavailable(tab)
+              ? '自选股数据暂不可用。'
+              : loaded
+              ? '暂无匹配动态，请检查筛选条件和 A 股自选股。'
+              : '刷新后查看自选股动态。'
+          }}</p></section
         >
       </template>
 
@@ -159,7 +185,7 @@
             :disabled="aiLoading"
             @click="industryKey = item.key"
             ><i :style="{ background: item.accent }"></i>{{ item.name
-            }}<small>{{ item.items.length }}</small></button
+            }}<small v-if="loaded && !loading">{{ item.items.length }}</small></button
           ></nav
         >
         <section class="card"
@@ -168,7 +194,8 @@
               ><p class="eyebrow">INVESTMENT NEWS</p
               ><h3>{{ activeIndustry?.name || '公开资讯' }}</h3></div
             ><div class="industry-actions"
-              ><span>{{ activeIndustry?.items.length || 0 }} 条 · 仅根据标题与来源提炼</span
+              ><span v-if="loaded && !loading"
+                >{{ activeIndustry?.items.length || 0 }} 条 · 仅根据标题与来源提炼</span
               ><button
                 class="quiet"
                 :disabled="loading || aiLoading || !activeIndustry?.items.length"
@@ -198,6 +225,8 @@
           ><p v-if="!activeIndustry?.items.length" class="empty">{{
             loading
               ? '正在汇总来源…'
+              : feedFailed
+              ? '赛道资讯暂不可用。'
               : loaded
               ? '该赛道暂无可用资讯。'
               : '刷新后可查看十二个赛道的公开资讯。'
@@ -290,6 +319,14 @@
     url: string;
   }
   const records = ref<InstanceType<typeof ResearchRecords>>();
+  const feedFailed = ref(false);
+  const watchFailed = ref(false);
+  const eventsFailed = ref(false);
+  function unavailable(key: string) {
+    if (key === 'investment-news') return feedFailed.value;
+    if (key === 'events') return eventsFailed.value;
+    return watchFailed.value;
+  }
   const loaded = ref(false),
     progress = ref(''),
     search = ref('');
@@ -465,8 +502,13 @@
       ]);
       const feed = radar.status === 'fulfilled' ? radar.value : null;
       const predictions = macro.status === 'fulfilled' ? macro.value : null;
-      industries.value = feed?.industries || [];
-      generatedAt.value = formatDate(feed?.generatedAt);
+      feedFailed.value = !feed;
+      watchFailed.value = account.status === 'rejected';
+      eventsFailed.value = !predictions || predictions.status === 'error';
+      if (feed) {
+        industries.value = feed.industries || [];
+        generatedAt.value = formatDate(feed.generatedAt);
+      }
       partialFailures.value = [...(feed?.partialFailures || [])];
       if (!feed) failed('赛道资讯');
       events.value = predictions?.events || [];
@@ -488,8 +530,8 @@
       filings.value = [];
       stockNews.value = [];
       stockSnapshots.value = {};
-      loaded.value = true;
       await hydrateWatchlist(watchlist.value.slice(0, 20));
+      loaded.value = true;
     } finally {
       loading.value = false;
     }

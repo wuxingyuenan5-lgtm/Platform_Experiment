@@ -58,6 +58,25 @@ platform-api/scripts/data/
 platform-web/CHANGELOG*.md
 
 # Binary/data artifacts
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.duckdb
+*.duckdb.wal
+*.bak
+*.backup
+*.dump
+*.sql.gz
+*.pem
+*.key
+*.p12
+*.pfx
+backups/
+backup/
+credentials/
 **/*.zip
 **/*.whl
 **/*.feather

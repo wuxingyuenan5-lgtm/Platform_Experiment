@@ -23,7 +23,7 @@ SEED_TABLES = (
     "contract_specifications",
     "instrument_mappings",
 )
-EXPECTED_SEED_SHA256 = "65f9fda6af22bcc0d12f34ca7237e3713dd3cd0223c651f65d7a91fbc1bc51db"
+EXPECTED_SEED_SHA256 = "e5ab85454db5cb27ebec56d027aa98a72d42b1c7d7eaf43f6e7d7b0a10998c1f"
 
 
 def canonical_seed_snapshot(database_file: Path) -> tuple[str, dict[str, list[dict[str, object]]]]:

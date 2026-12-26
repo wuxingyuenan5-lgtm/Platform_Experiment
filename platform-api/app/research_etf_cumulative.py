@@ -1,6 +1,10 @@
 """Five-minute cumulative ETF turnover, with fixed 5/20-session windows."""
 
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+
+from app.research_local_data import read_local_json
+from app.research_provider_errors import ResearchProviderError
 
 SLOTS = tuple(
     f"{minute // 60:02d}:{minute % 60:02d}"
@@ -46,16 +50,49 @@ def day_curve(rows, day, interval):
     return result
 
 
-def build_cumulative(read, basket, dates, today):
+def _archived_curve(history, symbol, day, quote):
+    """Use one complete same-session recording, never splice partial rows."""
+    from app.research_etf_audit import _closed_amount
+
+    try:
+        if (
+            history.get("status") != "ready"
+            or history["observationDate"] != day
+            or history["observationTime"] != day + " 15:00:00"
+            or history["retrievedAt"] != quote["retrievedAt"]
+            or not quote.get("sourceSha256")
+            or history.get("quoteSha256", quote["sourceSha256"]) != quote["sourceSha256"]
+        ):
+            return None
+        total = _closed_amount(history, symbol, day)
+        rows = history["data"]["klines"][symbol]
+        daily = Decimal(quote["amount"])
+        if (
+            total is not None
+            and daily > 0
+            and daily.is_finite()
+            and abs(total - daily) <= daily * Decimal("0.001")
+            and Decimal(rows[-1]["close"]) == Decimal(quote["close"])
+        ):
+            return day_curve(rows, day, history["minuteCoverage"][symbol].get("intervalMinutes", 1))
+    except (InvalidOperation, KeyError, TypeError, ValueError, IndexError):
+        return None
+    return None
+
+
+def build_cumulative(read, basket, dates, today, *, markets=None):
     """Combine the same members on exact recent sessions, excluding today."""
     days = sorted({day for day in dates if day < today})[-20:]
     members = list(basket[1:])
     archives = {
-        symbol: (read("minutes-5m/" + symbol), read("minutes/" + symbol))
-        for symbol in members
+        symbol: (read("minutes-5m/" + symbol), read("minutes/" + symbol)) for symbol in members
     }
+    from app.research_etf_sse import matches, verified_sessions
+
     curves, sources = {}, {}
     for day in days:
+        exchange = verified_sessions(day, datetime.now(UTC)) if markets else {}
+        history = None
         parts, methods = [], []
         for symbol in members:
             five, one = archives[symbol]
@@ -64,6 +101,21 @@ def build_cumulative(read, basket, dates, today):
             if curve is None:
                 curve = day_curve(one.get("days", {}).get(day, []), day, 1)
                 method = "aggregated_original_1min"
+            official = exchange.get(symbol)
+            quote = (markets or {}).get(symbol, {}).get(day)
+            if official:
+                # A changed daily observation invalidates the exchange review.
+                curve = day_curve(official["rows"], day, 1) if matches(official, quote) else None
+                method = "sse_verified_1min"
+            elif curve is None and quote and quote.get("sourceSha256"):
+                if history is None:
+                    try:
+                        history = read_local_json(f"history/research/etf-observation/{day}.json")
+                    except ResearchProviderError:
+                        history = {}
+                curve = _archived_curve(history, symbol, day, quote)
+                method = ("archived_session_5min" if history.get("minuteCoverage", {}).get(
+                    symbol, {}).get("intervalMinutes") == 5 else "archived_session_1min")
             if curve is None:
                 break
             parts.append(curve)
@@ -76,8 +128,10 @@ def build_cumulative(read, basket, dates, today):
         selected = days[-window:]
         if len(selected) != window or any(day not in curves for day in selected):
             return []
-        return [float(sum(values, Decimal(0)) / window)
-                for values in zip(*(curves[day] for day in selected), strict=True)]
+        return [
+            float(sum(values, Decimal(0)) / window)
+            for values in zip(*(curves[day] for day in selected), strict=True)
+        ]
 
     previous = days[-1] if days else None
     avg5, avg20 = average(5), average(20)

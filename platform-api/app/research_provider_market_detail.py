@@ -12,6 +12,14 @@ from pydantic import Field, ValidationError, field_validator
 from app.research_data_schemas import ResearchApiModel
 from app.research_equity_catalog import US_EXTRA_SYMBOLS
 from app.research_local_data import read_local_json
+from app.research_market_close_sources import (
+    CMC_CLOSE,
+    ICE_CLOSE,
+    ICE_PRODUCTS,
+    cmc_day_close,
+    fetch_bcom,
+    ice_contract_close,
+)
 from app.research_provider_errors import ResearchProviderError
 
 MarketDetailStatus = Literal["ready", "partial", "degraded", "stale", "no_data", "error"]
@@ -182,6 +190,10 @@ class MarketDetailProvider:
                 async with semaphore:
                     if market_id == "gold" and symbol in {"AU0", "AG0", "LC0"}:
                         return await _fetch_sina_futures(client, row_id, symbol)
+                    if market_id == "gold" and row_id == "gold-bcom-row":
+                        return await fetch_bcom(
+                            client, self._user_agent, previous_rows.get(row_id), datetime.now(UTC)
+                        )
                     if market_id == "global" and row_id == "global-rsx":
                         from app.research_source_moex import fetch_imoex
 
@@ -231,6 +243,9 @@ class MarketDetailProvider:
             row.volume_average20 = metadata.get("volume_average20")
             row.volume_20_total = metadata.get("volume_20_total")
             row.as_of = metadata.get("as_of") or row.as_of
+            if ICE_CLOSE in row.quality_flags:
+                contract = metadata["close_details"][row.observation_date]["contract"]
+                row.source_url = f"https://finance.yahoo.com/quote/{contract}/history/"
             if metadata.get("source"):
                 row.source = metadata["source"]
                 row.source_url = metadata["source_url"]
@@ -245,12 +260,14 @@ class MarketDetailProvider:
             history_limit = research_history_limit(market_id, row.id, symbol)
             if history_limit:
                 recovered = metadata.get("minute_close_dates", ())
+                close_details = metadata.get("close_details", {})
                 closed = completed_market_history(series[row.id], today, metadata)
                 row.history = [
                     {
                         "date": day,
                         "value": str(value),
                         **({"closeSource": YAHOO_UTC_MINUTE_CLOSE} if day in recovered else {}),
+                        **close_details.get(day, {}),
                     }
                     for day, value in closed
                 ][-history_limit:]
@@ -266,9 +283,10 @@ class MarketDetailProvider:
                 row.unit = "index"
             if row.id in GOLD_DERIVED or row.id in CRYPTO_DERIVED:
                 row.unit = "ratio"
-            futures_label = FUTURES_LABELS.get(row.id) or COMMODITY_INDUSTRY_FUTURES.get(
-                row.id, (None, None)
-            )[1]
+            futures_label = (
+                FUTURES_LABELS.get(row.id)
+                or COMMODITY_INDUSTRY_FUTURES.get(row.id, (None, None))[1]
+            )
             if futures_label:
                 row.name = futures_label
                 row.quality_flags.append("continuous_futures_not_spot")
@@ -392,6 +410,12 @@ class MarketDetailProvider:
                     quote_flags.append("daily_close_from_regular_session_close_quote")
         now = datetime.now(timezone)
         minute_close_dates: set[str] = set()
+        close_details: dict[str, dict[str, str]] = {}
+        prior = (
+            previous.history
+            if previous and previous.symbol == symbol and previous.source == "Yahoo Finance"
+            else []
+        )
         if (
             row_id in CRYPTO_YAHOO_SYMBOLS
             and meta.get("instrumentType") == "CRYPTOCURRENCY"
@@ -401,25 +425,56 @@ class MarketDetailProvider:
             midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
             latest_closed = (midnight.date() - timedelta(days=1)).isoformat()
             earliest = min(points)
-            if previous and previous.symbol == symbol and previous.source == "Yahoo Finance":
-                for point in previous.history:
-                    day = point["date"]
-                    if (
-                        earliest <= day <= latest_closed
-                        and day not in points
-                        and point.get("closeSource") == YAHOO_UTC_MINUTE_CLOSE
-                    ):
-                        points[day] = Decimal(point["value"])
-                        minute_close_dates.add(day)
             if latest_closed not in points:
                 close = await self._fetch_yahoo_utc_day_end(client, url, symbol, midnight)
                 if close is not None:
                     points[latest_closed] = close
                     minute_close_dates.add(latest_closed)
                 else:
-                    quote_flags.append("latest_utc_daily_close_missing")
+                    close = await cmc_day_close(
+                        client, self._user_agent, symbol, meta, midnight, points
+                    )
+                    if close is not None:
+                        points[latest_closed] = close
+                        close_details[latest_closed] = {"closeSource": CMC_CLOSE}
+            for point in prior:
+                day = point["date"]
+                if earliest <= day <= latest_closed and day not in points:
+                    source = point.get("closeSource")
+                    if source == YAHOO_UTC_MINUTE_CLOSE:
+                        points[day] = Decimal(point["value"])
+                        minute_close_dates.add(day)
+                    elif source == CMC_CLOSE:
+                        points[day] = Decimal(point["value"])
+                        close_details[day] = {"closeSource": CMC_CLOSE}
+            if latest_closed not in points:
+                quote_flags.append("latest_utc_daily_close_missing")
+            if close_details:
+                quote_flags.append(CMC_CLOSE)
             if minute_close_dates:
                 quote_flags.append(YAHOO_UTC_MINUTE_CLOSE)
+        if symbol in ICE_PRODUCTS and points:
+            if (
+                meta.get("symbol") != symbol
+                or meta.get("instrumentType") != "FUTURE"
+                or meta.get("exchangeName") != "NYB"
+                or meta.get("dataGranularity") != "1d"
+                or meta.get("currency") != ICE_PRODUCTS[symbol][1]
+                or timezone.key != "America/New_York"
+            ):
+                raise ResearchProviderError("ice_series_identity_mismatch")
+            # A dated contract is evidence only for the day we saw it selected.
+            last = max(points)
+            for point in prior:
+                day = point["date"]
+                if (
+                    day < last
+                    and day not in points
+                    and point.get("closeSource") == ICE_CLOSE
+                    and point.get("contract")
+                ):
+                    points[day] = Decimal(point["value"])
+                    close_details[day] = {"closeSource": ICE_CLOSE, "contract": point["contract"]}
         ordered = sorted(points.items())
         today = now.date().isoformat()
         latest_day = ordered[-1][0] if ordered else None
@@ -433,7 +488,7 @@ class MarketDetailProvider:
         if (
             latest_day
             and symbol.endswith("=F")
-            and GOLD_YAHOO_SYMBOLS.get(row_id) == symbol
+            and (GOLD_YAHOO_SYMBOLS.get(row_id) == symbol or symbol in ICE_PRODUCTS)
             and meta.get("instrumentType") == "FUTURE"
             and meta.get("dataGranularity") == "1d"
             and timezone.key == "America/New_York"
@@ -448,6 +503,9 @@ class MarketDetailProvider:
                 and timestamps[-1] == quote_time
                 and quote_time > daily_stamp
             )
+            if symbol in ICE_PRODUCTS and timestamps and timestamps[-1] != daily_stamp:
+                if timestamps[-1] != quote_time:
+                    raise ResearchProviderError("ice_quote_time_mismatch")
             open_bar = open_bar or has_live_tail
             # 18:00 ET is after the regular close of the tracked US commodity
             # sessions. The chart's placeholder 23:59 ET is not a trading close.
@@ -465,8 +523,20 @@ class MarketDetailProvider:
                                 if volume.is_finite() and volume > 0:
                                     volume_points[latest_day] = volume
                 if native_futures_close is None and has_live_tail:
-                    quote_flags.append("native_futures_daily_close_missing")
-        quote_time = meta.get("regularMarketTime")
+                    match = await ice_contract_close(
+                        client, self._user_agent, symbol, meta, latest_day
+                    )
+                    if match is None:
+                        quote_flags.append("native_futures_daily_close_missing")
+                    else:
+                        contract, close = match
+                        native_futures_close = (latest_day, close)
+                        ordered[-1] = native_futures_close
+                        open_bar = False
+                        quote_time = None
+                        volume_points.pop(latest_day, None)
+                        close_details[latest_day] = {"closeSource": ICE_CLOSE, "contract": contract}
+                        quote_flags.append(ICE_CLOSE)
         as_of = datetime.fromtimestamp(quote_time, tz=timezone).isoformat() if quote_time else None
         if as_of and as_of[:10] != latest_day:
             as_of = None
@@ -494,6 +564,7 @@ class MarketDetailProvider:
                 "quote_quality_flags": quote_flags,
                 "rejected_spot_closes": rejected_spot_closes,
                 "minute_close_dates": minute_close_dates,
+                "close_details": close_details,
                 "closed_volume": closed_volume,
                 "closed_volume_date": completed[-1] if closed_volume is not None else None,
                 "volume_average20": volume_average20,
@@ -564,7 +635,7 @@ GOLD_YAHOO_SYMBOLS = {
     "gold-copper-row": "HG=F",
     "gold-plat-row": "PL=F",
     "gold-pall-row": "PA=F",
-    "gold-bcom-row": "%5EBCOM",
+    "gold-bcom-row": "BCOM",
     "gold-spgsci-row": "%5ESPGSCI",
     "gold-wti-row": "CL=F",
     "gold-brent-row": "BZ=F",
@@ -666,6 +737,8 @@ def research_history_limit(market_id: str, row_id: str, symbol: str) -> int:
         return 520
     if market_id == "crypto" and symbol.endswith("-USD"):
         return 730
+    if row_id == "gold-bcom-row":
+        return 320
     if market_id == "us" or row_id in {"gold-gld-row", "global-rsx"}:
         return 260
     return 0
@@ -827,9 +900,7 @@ def _ratio_series(
 def moving_average_signals(closes: list[Decimal]) -> dict[str, str | None]:
     latest = closes[-1] if closes else None
     averages = {
-        days: sum(closes[-days:], Decimal(0)) / days
-        if len(closes) >= days
-        else None
+        days: sum(closes[-days:], Decimal(0)) / days if len(closes) >= days else None
         for days in (10, 20, 50, 200)
     }
 

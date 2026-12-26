@@ -15,7 +15,7 @@ const T = {
   funding: '\u8d44\u8d39',
   cross: '\u8de8\u6240\u4ef7\u5dee',
   domestic: '\u6d77\u5185\u5916\u4ef7\u5dee',
-  dip: '\u6284\u5e95',
+  dip: '\u8d1d\u5854',
   shortA: '\u77ed\u7ebf\u4ea4\u6613\u5458A',
   shortB: '\u77ed\u7ebf\u4ea4\u6613\u5458B',
   analysis: '\u884c\u60c5\u5206\u6790',

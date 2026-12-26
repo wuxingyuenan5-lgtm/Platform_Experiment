@@ -273,6 +273,7 @@ def test_tencent_hk_quote_uses_native_amount_and_hk_timestamp(monkeypatch):
 
 
 def test_short_term_emotion_preserves_pool_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.research_limit_board.archived_pools", lambda _: None)
     provider = _provider()
 
     async def fake_pool(
@@ -306,6 +307,7 @@ def test_short_term_emotion_preserves_pool_mapping(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.parametrize("missing", [True, False])
 def test_empty_limit_pool_needs_same_day_confirmation(monkeypatch, missing):
+    monkeypatch.setattr("app.research_limit_board.archived_pools", lambda _: None)
     provider = _provider()
     day = date.today()
 
@@ -328,6 +330,25 @@ def test_invalid_limit_pool_is_not_a_verified_zero(monkeypatch, pool):
     monkeypatch.setattr(_Response, "json", lambda self: {"data": {"qdate": 20260731, "pool": pool}})
     result = asyncio.run(_provider()._limit_pool("getTopicDTPool", "20260731", "fund:asc"))
     assert result == (None, [])
+
+
+@pytest.mark.parametrize(
+    ("data", "valid"),
+    [
+        ({"qdate": 20260731, "tc": 0, "pool": []}, True),
+        ({"qdate": 20260731, "pool": []}, False),
+        ({"qdate": 20260731, "tc": 12, "pool": []}, False),
+        ({"qdate": 20260803, "tc": 0, "pool": []}, False),
+        ({"qdate": 20260731, "tc": False, "pool": []}, False),
+        ({"qdate": 20260731, "tc": 2, "pool": [{"c": "600000"}]}, False),
+        ({"qdate": 20260731, "tc": 2, "pool": [{"c":"600000"},{"c":"600000"}]}, False),
+    ],
+)
+def test_limit_pool_requires_exact_date_and_consistent_total(monkeypatch, data, valid):
+    monkeypatch.setattr(a_share.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(_Response, "json", lambda self: {"rc": 0, "data": data})
+    result = asyncio.run(_provider()._limit_pool("getTopicDTPool", "20260731", "fund:asc"))
+    assert result == (date(2026, 7, 31) if valid else None, [])
 
 
 def test_limit_pool_preserves_eastmoney_http_contract(

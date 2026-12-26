@@ -49,7 +49,18 @@ def read_local_json(relative_path: str) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
-        raise ResearchProviderError(f"local_data_not_found:{relative_path}") from exc
+        # Compacted source receipts keep their original names and byte checksums.
+        archived = None
+        relative = path.relative_to(root).as_posix()
+        if relative.startswith(("raw/research/etf-observation/", "raw/research/polymarket-fomc/")):
+            from app.research_raw_cache import read_raw
+
+            name = relative.removeprefix("raw/research/")
+            store = "etf-minutes" if name.startswith("etf-observation/") else "polymarket-fomc"
+            archived = read_raw(root / "raw/research" / (store + ".sqlite3"), name)
+        if archived is None:
+            raise ResearchProviderError(f"local_data_not_found:{relative_path}") from exc
+        payload = json.loads(archived)
     except (OSError, json.JSONDecodeError) as exc:
         raise ResearchProviderError(
             f"local_data_unavailable:{relative_path}:{type(exc).__name__}"

@@ -5,6 +5,9 @@
         :group="industryGroup"
         :as-of="isPrimary ? industryValuation?.date || industryDate : industryDate"
         :charts="isPrimary ? valuationCharts : undefined"
+        :key="industryLevel"
+        :comparison-date="industryDate"
+        :crowding-date="isPrimary ? crowdingSnapshot.date : undefined"
         :industry-comparison="industryComparison"
         @select="openValuation"
       >
@@ -475,9 +478,9 @@
     retry: [];
   }>();
   const industries = computed(() => props.data.structure?.industries || []);
-  const industryLevel = ref<'primary' | 'secondary'>('primary');
+  const industryLevel = useResearchViewState<'primary' | 'secondary'>('industry-level', 'primary');
   const isPrimary = computed(() => industryLevel.value === 'primary');
-  const primaryScope = ref<'focus' | 'all'>('all');
+  const primaryScope = useResearchViewState<'focus' | 'all'>('industry-scope', 'all');
   const industryValuation = shallowRef<EquityObservatory>();
   const valuationLoading = ref(false);
   const valuationError = ref(false);
@@ -588,7 +591,7 @@
   );
   const strengthStats = computed(() => strengthScatterStats(strengthPoints.value));
   const snapshotView = ref<'market' | 'growth'>('market');
-  const industrySearch = ref('');
+  const industrySearch = useResearchViewState('industry-search', '');
   const showWatchlist = ref(false);
   const watchlist = useResearchViewState<string[]>('industry-l2-watchlist', []);
   const levelTwo = shallowRef<AShareDashboardResponse['shenwan']>();
@@ -694,9 +697,14 @@
       if (!current.signal.aborted) levelTwoLoading.value = false;
     }
   }
-  watch([industryLevel, () => props.refreshKey], ([level, refreshKey]) => {
-    if (level === 'secondary' && levelTwoRefreshKey !== refreshKey) void loadLevelTwo();
-  });
+  watch(
+    [industryLevel, () => props.refreshKey],
+    ([level, refreshKey]) => {
+      if (level === 'secondary' && (!levelTwo.value || levelTwoRefreshKey !== refreshKey))
+        void loadLevelTwo();
+    },
+    { immediate: true },
+  );
   function openLevelTwo(code: string) {
     emit('industry', code);
     showWatchlist.value = false;
